@@ -8579,6 +8579,11 @@ export function buildFantasyArenaDecor(
     islandD: number;
     specRows?: number;
     oceanSegments?: number;
+    trackStartX?: number;
+    trackEndX?: number;
+    foodZoneCenter?: { x: number; z: number };
+    onsenCenter?: { x: number; z: number };
+    sportsCourtyardX?: number;
   }
 ): {
   decorGroup: THREE.Group;
@@ -9083,30 +9088,40 @@ export function buildFantasyArenaDecor(
   });
 
   // 4. Snow-Laden Hokkaido Pine Forest Perimeter & Guard Snowmen + Otaru Snow Light Path
-  const edgeZ = islandD / 2 - 3.0;
-  const leftEdgeX = islandCenterX - islandW / 2 + 3.2;
-  const rightEdgeX = islandCenterX + islandW / 2 - 3.2;
+  const tStartX = arenaBounds?.trackStartX ?? -halfLen;
+  const tEndX = arenaBounds?.trackEndX ?? halfLen;
+  const foodCenter = arenaBounds?.foodZoneCenter ?? { x: -halfLen - 8.5, z: 0 };
+  const onsenCenter = arenaBounds?.onsenCenter ?? {
+    x: -halfLen * 0.22,
+    z: -(trackWidth / 2 + 8.5 + Math.max(0, specRows - 1) * 3.4),
+  };
+  const sportsCourtyardX = arenaBounds?.sportsCourtyardX ?? halfLen + 21.4;
+
+  const edgeZ = islandD / 2 - 2.6;
+  const leftEdgeX = islandCenterX - islandW / 2 + 2.8;
+  const rightEdgeX = islandCenterX + islandW / 2 - 2.8;
+  const spanHalfW = Math.max(18, islandW / 2 - 6.5);
   const pinePlacements: [number, number, number, number, number][] = [
-    [leftEdgeX, -edgeZ + 0.8, 0.2, 0.15, 1.15],
-    [leftEdgeX, edgeZ - 0.8, 0.2, -0.15, 1.1],
-    [-halfLen * 0.58, -edgeZ, 0.1, 0.2, 1.22],
-    [-halfLen * 0.18, -edgeZ, -0.08, 0.15, 1.05],
-    [halfLen * 0.22, -edgeZ, 0.08, 0.18, 1.16],
-    [halfLen * 0.62, -edgeZ, -0.15, 0.2, 1.12],
-    [halfLen + 9.5, -edgeZ, 0.12, 0.18, 1.14],
-    [halfLen + 20.5, -edgeZ, -0.1, 0.2, 1.2],
-    [halfLen + 31.2, -edgeZ, -0.16, 0.16, 1.12],
-    [rightEdgeX, -edgeZ + 0.8, -0.2, 0.15, 1.15],
-    [rightEdgeX, -edgeZ * 0.38, -0.18, 0.08, 1.08],
-    [rightEdgeX, edgeZ * 0.38, -0.18, -0.08, 1.12],
-    [rightEdgeX, edgeZ - 0.8, -0.2, -0.15, 1.08],
-    [-halfLen * 0.58, edgeZ, 0.12, -0.2, 1.08],
-    [-halfLen * 0.12, edgeZ, -0.05, -0.18, 1.14],
-    [halfLen * 0.35, edgeZ, -0.12, -0.18, 1.06],
-    [halfLen * 0.68, edgeZ, -0.15, -0.2, 1.12],
-    [halfLen + 9.5, edgeZ, 0.1, -0.18, 1.1],
-    [halfLen + 20.5, edgeZ, -0.08, -0.2, 1.18],
-    [halfLen + 31.2, edgeZ, -0.16, -0.16, 1.1],
+    [leftEdgeX, -edgeZ + 1.0, 0.2, 0.15, 1.15],
+    [leftEdgeX, -edgeZ * 0.45, 0.18, 0.08, 1.1],
+    [leftEdgeX, edgeZ * 0.45, 0.18, -0.08, 1.12],
+    [leftEdgeX, edgeZ - 1.0, 0.2, -0.15, 1.1],
+    [islandCenterX - spanHalfW * 0.78, -edgeZ, 0.1, 0.2, 1.2],
+    [islandCenterX - spanHalfW * 0.48, -edgeZ, -0.08, 0.15, 1.08],
+    [islandCenterX - spanHalfW * 0.16, -edgeZ, 0.08, 0.18, 1.16],
+    [islandCenterX + spanHalfW * 0.16, -edgeZ, -0.12, 0.2, 1.12],
+    [islandCenterX + spanHalfW * 0.48, -edgeZ, 0.12, 0.18, 1.14],
+    [islandCenterX + spanHalfW * 0.78, -edgeZ, -0.1, 0.2, 1.18],
+    [rightEdgeX, -edgeZ + 1.0, -0.2, 0.15, 1.15],
+    [rightEdgeX, -edgeZ * 0.45, -0.18, 0.08, 1.08],
+    [rightEdgeX, edgeZ * 0.45, -0.18, -0.08, 1.12],
+    [rightEdgeX, edgeZ - 1.0, -0.2, -0.15, 1.08],
+    [islandCenterX - spanHalfW * 0.78, edgeZ, 0.12, -0.2, 1.1],
+    [islandCenterX - spanHalfW * 0.48, edgeZ, -0.05, -0.18, 1.14],
+    [islandCenterX - spanHalfW * 0.16, edgeZ, -0.12, -0.18, 1.08],
+    [islandCenterX + spanHalfW * 0.16, edgeZ, -0.15, -0.2, 1.12],
+    [islandCenterX + spanHalfW * 0.48, edgeZ, 0.1, -0.18, 1.1],
+    [islandCenterX + spanHalfW * 0.78, edgeZ, -0.08, -0.2, 1.16],
   ];
   pinePlacements.forEach(([px, pz, lx, lz, sc]) => {
     const pine = buildHokkaidoPineTree(lx, lz, sc);
@@ -9114,11 +9129,11 @@ export function buildFantasyArenaDecor(
     decorGroup.add(pine);
   });
 
-  // Guard Snowmen (Yuki-Daruma พี่ยาม) greeting runners & spectators
+  // Guard Snowmen (Yuki-Daruma พี่ยาม) greeting runners & spectators inside the Central Plaza
   [
-    [-halfLen - 2.6, -(trackWidth / 2 + 2.8), 0.45, 1.05],
-    [halfLen - 3.4, -(trackWidth / 2 + 3.6), -0.35, 1.0],
-    [0, edgeZ - 1.8, Math.PI, 0.95],
+    [tStartX - 1.4, -(trackWidth / 2 + 2.2), 0.45, 1.05],
+    [tEndX - 2.2, -(trackWidth / 2 + 2.5), -0.35, 1.0],
+    [0, 18.6, Math.PI, 0.95],
   ].forEach(([sx, sz, rotY, sc]) => {
     const snowman = buildGuardSnowman(sc);
     snowman.position.set(sx, 0.02, sz);
@@ -9126,47 +9141,50 @@ export function buildFantasyArenaDecor(
     decorGroup.add(snowman);
   });
 
-  // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม)
-  const lampRowZ = trackWidth / 2 + 3.8 + Math.max(0, specRows - 1) * 1.5;
+  // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม ขนาบลู่วิ่งกลางเกาะ)
+  const lampRowZ = trackWidth / 2 + 1.55;
+  const lampSpan = tEndX - tStartX;
   [-1, 1].forEach((zSide) => {
-    [-halfLen * 0.72, -halfLen * 0.24, halfLen * 0.24, halfLen * 0.72].forEach((lx, li) => {
-      buildOtaruGasLamp(lx, zSide * lampRowZ, 0.96);
-      buildSnowCandleDome(lx + (li % 2 === 0 ? 2.1 : -2.1), zSide * (lampRowZ + 0.65));
+    [0.14, 0.38, 0.64, 0.88].forEach((ratio, li) => {
+      const lx = tStartX + lampSpan * ratio;
+      buildOtaruGasLamp(lx, zSide * lampRowZ, 0.94);
+      buildSnowCandleDome(lx + (li % 2 === 0 ? 1.65 : -1.65), zSide * (lampRowZ + 0.55));
     });
   });
 
-  // 5. Left Side: ตลาดซัปโปโร & ตรอกราเม็งจุดเริ่มต้น (Sapporo Ramen Yokocho & Winter Market Stall)
+  // 5. Upper-Left Central Plaza: ตลาดซัปโปโร & ตรอกราเม็งสายตบะแตก (หันเฉียง 3/4 เข้าหาลานกลางและมุมกล้องหลัก!)
   const foodZoneGroup = new THREE.Group();
+  foodZoneGroup.position.set(foodCenter.x, 0, foodCenter.z);
+  foodZoneGroup.rotation.y = -0.26;
   const cedarDarkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 });
   const cedarWarmMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.78 });
   const deckTrimMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.82 });
 
-  const foodDeckW = 14.8;
-  const foodDeckD = trackWidth + 11.5;
-  const foodDeckX = -halfLen - 8.5;
+  const foodDeckW = 13.6;
+  const foodDeckD = 8.8;
   const foodDeck = new THREE.Mesh(new THREE.BoxGeometry(foodDeckW, 0.1, foodDeckD), cedarWarmMat);
-  foodDeck.position.set(foodDeckX, 0.04, 0);
+  foodDeck.position.set(0, 0.04, 0);
   foodDeck.receiveShadow = true;
   foodZoneGroup.add(foodDeck);
 
-  for (let p = -6; p <= 6; p++) {
+  for (let p = -5; p <= 5; p++) {
     const groove = new THREE.Mesh(
       new THREE.BoxGeometry(0.06, 0.11, foodDeckD - 0.3),
       deckTrimMat
     );
-    groove.position.set(foodDeckX + p * 1.12, 0.045, 0);
+    groove.position.set(p * 1.15, 0.045, 0);
     foodZoneGroup.add(groove);
   }
 
   // Cozy Winter Kotatsu / Wool Picnic Mats on the Sapporo Food Deck
   const matColors = [0xb91c1c, 0x0369a1, 0xd97706, 0x4338ca, 0x0f766e, 0xbe123c];
   const matPositions: [number, number, number][] = [
-    [-halfLen - 4.2, -trackWidth * 0.32, 0.08],
-    [-halfLen - 4.2, 0, -0.04],
-    [-halfLen - 4.2, trackWidth * 0.32, -0.1],
-    [-halfLen - 7.4, -trackWidth * 0.24, -0.06],
-    [-halfLen - 7.4, trackWidth * 0.24, 0.12],
-    [-halfLen - 10.4, 0, 0.05],
+    [3.8, -2.4, 0.08],
+    [3.8, 0, -0.04],
+    [3.8, 2.4, -0.1],
+    [0.8, -1.9, -0.06],
+    [0.8, 1.9, 0.12],
+    [-2.0, 0, 0.05],
   ];
   matPositions.forEach(([mx, mz, mrot], mi) => {
     const loungeMat = new THREE.Group();
@@ -9326,7 +9344,7 @@ export function buildFantasyArenaDecor(
   foodSignBoard.rotation.y = -0.38;
   mainStall.add(foodSignBoard);
 
-  mainStall.position.set(-halfLen - 14.2, 0.08, 0);
+  mainStall.position.set(-5.4, 0.08, 0);
   foodZoneGroup.add(mainStall);
 
   // Side Sizzling Sapporo Jingisukan BBQ Grill & Yaki-imo Roasted Sweet Potatoes
@@ -9370,7 +9388,7 @@ export function buildFantasyArenaDecor(
     bbqGroup.add(leg);
   });
   bbqGroup.add(grillBox, coals, jingisukanDome);
-  bbqGroup.position.set(-halfLen - 8.5, 0.08, -trackWidth / 2 - 3.6);
+  bbqGroup.position.set(0.4, 0.08, -4.95);
   bbqGroup.rotation.y = 0.28;
   foodZoneGroup.add(bbqGroup);
 
@@ -9381,16 +9399,16 @@ export function buildFantasyArenaDecor(
     emissiveIntensity: 0.7,
   });
   [-1, 1].forEach((zSide) => {
-    const zPos = zSide * (trackWidth / 2 + 5.0);
+    const zPos = zSide * 4.45;
     const poleFront = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 3.4, 7), cedarDarkMat);
-    poleFront.position.set(-halfLen - 2.0, 1.7, zPos);
+    poleFront.position.set(5.8, 1.7, zPos);
     const poleBack = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 3.4, 7), cedarDarkMat);
-    poleBack.position.set(-halfLen - 13.6, 1.7, zPos);
+    poleBack.position.set(-5.6, 1.7, zPos);
     foodZoneGroup.add(poleFront, poleBack);
 
     for (let b = 0; b <= 8; b++) {
       const bt = b / 8;
-      const bx = -halfLen - 2.0 - bt * 11.6;
+      const bx = 5.8 - bt * 11.4;
       const sag = Math.sin(bt * Math.PI) * 0.45;
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), bulbMat);
       bulb.position.set(bx, 3.25 - sag, zPos);
@@ -9398,11 +9416,13 @@ export function buildFantasyArenaDecor(
     }
   });
 
-  // Hokkaido Start Line Signpost
+  decorGroup.add(foodZoneGroup);
+
+  // Hokkaido Start Line Signpost right beside the Central Step Track Start Line
   const signPost = new THREE.Group();
   const sPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.5, 6), cedarDarkMat);
   sPost.position.y = 0.75;
-  const signTex = makeArenaSignTexture('❄️ จุดสตาร์ท', 'Hokkaido Start', '#0369a1', '#bae6fd', '#ffffff');
+  const signTex = makeArenaSignTexture('❄️ จุดสตาร์ทก้าวเดิน', 'Step Track Start', '#0369a1', '#bae6fd', '#ffffff');
   const sBoard = new THREE.Mesh(
     new THREE.BoxGeometry(0.12, 0.95, 2.35),
     new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.55 })
@@ -9411,21 +9431,20 @@ export function buildFantasyArenaDecor(
   const signSnow = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 2.42), snowCapMat);
   signSnow.position.y = 2.46;
   signPost.add(sPost, sBoard, signSnow);
-  signPost.position.set(-halfLen - 1.4, 0.05, trackWidth / 2 + 2.2);
+  signPost.position.set(tStartX - 0.8, 0.05, trackWidth / 2 + 1.85);
   signPost.rotation.y = -0.45;
-  foodZoneGroup.add(signPost);
+  decorGroup.add(signPost);
 
-  decorGroup.add(foodZoneGroup);
-
-  // 6. Outdoor Rotenburo Onsen Zone (บ่อออนเซ็นหินกลางแจ้งควันกรุ่น) + Winter Ski Chalet Shelters
-  const beachOuterZ = trackWidth / 2 + 8.5 + Math.max(0, specRows - 1) * 3.4;
+  // 6. Outdoor Rotenburo Onsen Zone (บ่อออนเซ็นหินกลางแจ้งควันกรุ่น) + Outer Shore Winter Chalet Shelters
+  const beachOuterZ = edgeZ - 1.4;
 
   // 6A. Steaming Volcanic-Rock Rotenburo Hot Spring Bath with Yuzu Capybaras!
   {
-    const onsenX = -halfLen * 0.22;
-    const onsenZ = -beachOuterZ;
+    const onsenX = onsenCenter.x;
+    const onsenZ = onsenCenter.z;
     const onsenGroup = new THREE.Group();
     onsenGroup.position.set(onsenX, 0.02, onsenZ);
+    onsenGroup.rotation.y = 0.14;
 
     const rockDarkMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.88 });
     const rockMidMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.84 });
@@ -9575,7 +9594,7 @@ export function buildFantasyArenaDecor(
   ];
 
   [-1, 1].forEach((zSign, sideIdx) => {
-    [-halfLen * 0.66, halfLen * 0.26, halfLen * 0.68].forEach((ux, uIdx) => {
+    [islandCenterX - spanHalfW * 0.62, islandCenterX, islandCenterX + spanHalfW * 0.62].forEach((ux, uIdx) => {
       const chaletSet = new THREE.Group();
       const [colA, colB] = skiPalette[(uIdx + sideIdx) % skiPalette.length];
 
@@ -9636,7 +9655,11 @@ export function buildFantasyArenaDecor(
       snowboard.add(ski);
     });
     snowboard.add(boardMesh);
-    snowboard.position.set(sideIdx === 0 ? -halfLen * 0.22 : halfLen * 0.02, 0, zSign * (beachOuterZ + 2.1));
+    snowboard.position.set(
+      islandCenterX + (sideIdx === 0 ? -spanHalfW * 0.32 : spanHalfW * 0.32),
+      0,
+      zSign * (beachOuterZ + 1.4)
+    );
     snowboard.rotation.y = sideIdx === 0 ? -0.25 : 0.25;
     decorGroup.add(snowboard);
 
@@ -9659,7 +9682,11 @@ export function buildFantasyArenaDecor(
       yukiBunny.add(berryEye);
     });
     yukiBunny.add(bBody);
-    yukiBunny.position.set(sideIdx === 0 ? halfLen * 0.48 : -halfLen * 0.48, 0.02, zSign * (beachOuterZ - 1.9));
+    yukiBunny.position.set(
+      islandCenterX + (sideIdx === 0 ? spanHalfW * 0.32 : -spanHalfW * 0.32),
+      0.02,
+      zSign * (beachOuterZ - 1.2)
+    );
     decorGroup.add(yukiBunny);
   });
 
@@ -9789,13 +9816,13 @@ export function buildFantasyArenaDecor(
     propDumbbellGroup.add(plate);
   });
   propDumbbellGroup.add(barMesh);
-  propDumbbellGroup.position.set(halfLen - 2.2, 0.95, trackWidth / 2 + 5.2);
-  propDumbbellGroup.rotation.y = -0.42;
+  propDumbbellGroup.position.set(tEndX - 1.8, 0.95, -(trackWidth / 2 + 2.9));
+  propDumbbellGroup.rotation.y = 0.42;
   decorGroup.add(propDumbbellGroup);
 
   // 9. Sapporo Snow Festival Crystal Ice Sculpture Monument (แลนด์มาร์กใจกลางลานกีฬาฮอกไกโด 2×2)
   {
-    const plazaCenterX = halfLen + 21.4;
+    const plazaCenterX = sportsCourtyardX;
     const iceMonument = new THREE.Group();
     iceMonument.position.set(plazaCenterX, 0.02, 0);
 

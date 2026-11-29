@@ -103,6 +103,20 @@ const FortuneTellerModal = dynamic(
   { ssr: false }
 );
 import { createFortuneBoothController } from '@/lib/fortune_booth_3d';
+import {
+  createIslandTycoonBoardController,
+  getIslandPawnBoardSlotPos,
+  type IslandTycoonBoardController,
+} from '@/lib/island_tycoon_board_3d';
+import { IslandTycoonOverlay } from '@/components/island_tycoon_overlay';
+import {
+  TYCOON_BOARD_TILES,
+  selectTopActiveStepChasers,
+  type TycoonCardId,
+  type TycoonPlayerView,
+  type TycoonTileState,
+} from '@/lib/tycoon_rules';
+import type { TycoonRollSummary } from '@/lib/tycoon_db';
 import { formatCountdownTh, type QuestBoardItem } from '@/lib/quest_board';
 import {
   fetchHokkaidoHybridWeather,
@@ -379,6 +393,12 @@ export default function Arena3DPage() {
   const [isNearFoodStall, setIsNearFoodStall] = useState(false);
   const [isNearQuestBoard, setIsNearQuestBoard] = useState(false);
   const [isNearFortune, setIsNearFortune] = useState(false);
+  const [tycoonPlayers, setTycoonPlayers] = useState<TycoonPlayerView[]>([]);
+  const [tycoonTiles, setTycoonTiles] = useState<TycoonTileState[]>([]);
+  const [tycoonRolling, setTycoonRolling] = useState(false);
+  const [tycoonBusy, setTycoonBusy] = useState(false);
+  const [tycoonInspectedTile, setTycoonInspectedTile] = useState<number | null>(null);
+  const [tycoonAdminUnlocked, setTycoonAdminUnlocked] = useState(false);
   const [isPetCafeOpen, setIsPetCafeOpen] = useState(false);
   const [isQuestBoardOpen, setIsQuestBoardOpen] = useState(false);
   const [isFortuneOpen, setIsFortuneOpen] = useState(false);
@@ -444,6 +464,17 @@ export default function Arena3DPage() {
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
+  const tycoonPlayersRef = useRef<TycoonPlayerView[]>([]);
+  const tycoonTilesRef = useRef<TycoonTileState[]>([]);
+  const islandTycoonCtrlRef = useRef<IslandTycoonBoardController | null>(null);
+  const roamMarkersRef = useRef<
+    Array<{
+      id: number;
+      parts: TrackMarkerParts;
+      tagEl: HTMLElement;
+      pos: THREE.Vector3;
+    }>
+  >([]);
   const isNearOceanRef = useRef<boolean>(false);
   const oceanDirRef = useRef<{ dx: number; dz: number }>({ dx: 0, dz: 1 });
   const fishingPhaseRef = useRef<'idle' | 'waiting' | 'bite' | 'reeling'>('idle');
@@ -668,6 +699,197 @@ export default function Arena3DPage() {
     setToast({ show: true, emoji, title, text });
     setTimeout(() => setToast((t) => ({ ...t, show: false })), 4000);
   }, []);
+
+  const syncIslandBoardPawnTargets = useCallback((nextTycoonPlayers: TycoonPlayerView[]) => {
+    const meshes = charMeshesRef.current || [];
+    const roamMarkers = roamMarkersRef.current || [];
+    if (meshes.length === 0 && roamMarkers.length === 0) return;
+
+    type BoardOccupant =
+      | { kind: 'mesh'; id: number; mesh: any }
+      | { kind: 'marker'; id: number; marker: (typeof roamMarkers)[number] };
+
+    const occupantsByTile = new Map<number, BoardOccupant[]>();
+    for (const m of meshes) {
+      if (m.isSpectator || m.isInFoodStall || m.rootGroup?.userData?.tycoonHopping) continue;
+      const tp = nextTycoonPlayers.find((x) => x.userId === m.id);
+      const tileIdx = tp ? tp.currentTile : 0;
+      const arr = occupantsByTile.get(tileIdx) || [];
+      arr.push({ kind: 'mesh', id: m.id, mesh: m });
+      occupantsByTile.set(tileIdx, arr);
+    }
+    for (const rm of roamMarkers) {
+      const tp = nextTycoonPlayers.find((x) => x.userId === rm.id);
+      const tileIdx = tp ? tp.currentTile : 0;
+      const arr = occupantsByTile.get(tileIdx) || [];
+      arr.push({ kind: 'marker', id: rm.id, marker: rm });
+      occupantsByTile.set(tileIdx, arr);
+    }
+
+    for (const [tileIdx, group] of occupantsByTile.entries()) {
+      group.sort((a, b) => a.id - b.id);
+      const tileDef = TYCOON_BOARD_TILES[tileIdx] || TYCOON_BOARD_TILES[0];
+      group.forEach((occ, slotIdx) => {
+        const slot = getIslandPawnBoardSlotPos(tileIdx, slotIdx, group.length);
+        if (occ.kind === 'mesh') {
+          occ.mesh.targetPos.set(slot.x, slot.y, slot.z);
+          occ.mesh.rootGroup.rotation.y = slot.facingY;
+        } else {
+          occ.marker.pos.set(slot.x, slot.y - 0.14, slot.z);
+          occ.marker.parts.group.position.copy(occ.marker.pos);
+          occ.marker.parts.group.rotation.y = -Math.PI * 0.42;
+          const tileSpan = occ.marker.tagEl.querySelector('[data-roam-tile]');
+          if (tileSpan) {
+            tileSpan.textContent = `#${tileIdx} ${tileDef.shortName}`;
+          }
+        }
+      });
+    }
+  }, []);
+
+  const applyTycoonSnapshot = useCallback(
+    (nextPlayers: TycoonPlayerView[], nextTiles: TycoonTileState[]) => {
+      tycoonPlayersRef.current = nextPlayers;
+      tycoonTilesRef.current = nextTiles;
+      setTycoonPlayers(nextPlayers);
+      setTycoonTiles(nextTiles);
+      islandTycoonCtrlRef.current?.syncTiles(nextTiles, nextPlayers);
+      syncIslandBoardPawnTargets(nextPlayers);
+    },
+    [syncIslandBoardPawnTargets]
+  );
+
+  const fetchTycoonState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/tycoon', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.players) && Array.isArray(data.tiles)) {
+        applyTycoonSnapshot(data.players, data.tiles);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [applyTycoonSnapshot]);
+
+  useEffect(() => {
+    void fetchTycoonState();
+
+    const bc =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('waist-tycoon-local') : null;
+    if (bc) {
+      bc.onmessage = () => void fetchTycoonState();
+    }
+
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!sbUrl || !sbKey) {
+      return () => bc?.close();
+    }
+
+    const sb = createClient(sbUrl, sbKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const ch = sb.channel('waist-tycoon-live');
+    ch.on('broadcast', { event: 'tycoon_roll' }, async ({ payload }) => {
+      const roll = payload?.roll as TycoonRollSummary | undefined;
+      if (roll && roll.actorId !== currentUserIdRef.current) {
+        showToast('🎲', roll.headline, roll.detail);
+        const actorMesh = charMeshesRef.current.find((m) => m.id === roll.actorId && !m.isSpectator);
+        if (islandTycoonCtrlRef.current) {
+          await islandTycoonCtrlRef.current.playRollOnIsland(roll, actorMesh);
+        }
+      }
+      void fetchTycoonState();
+    });
+    ch.on('broadcast', { event: 'tycoon_sync' }, ({ payload }) => {
+      if (payload?.message && payload?.actorId !== currentUserIdRef.current) {
+        showToast('🏰', String(payload.message), '');
+      }
+      void fetchTycoonState();
+    });
+    ch.subscribe();
+
+    return () => {
+      bc?.close();
+      void sb.removeChannel(ch);
+    };
+  }, [fetchTycoonState, showToast]);
+
+  const handleIslandTycoonRoll = useCallback(
+    async (opts: { chargePower: number; isTestRoll?: boolean; forcedTotal?: number }) => {
+      if (!currentUserId || currentUserId <= 0 || tycoonRolling || tycoonBusy) return;
+      setTycoonRolling(true);
+      try {
+        const res = await fetch('/api/tycoon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: opts.isTestRoll ? 'test_roll' : 'roll_dice',
+            userId: currentUserId,
+            chargePower: opts.chargePower,
+            adminPin: opts.isTestRoll ? '9999' : undefined,
+            forcedTotal: opts.forcedTotal,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast('⚠️', 'ทอยลูกเต๋าไม่ได้', data.error || '');
+          return;
+        }
+        const roll = data.roll as TycoonRollSummary;
+        showToast('🎲', roll.headline, roll.detail);
+        const myMesh = charMeshesRef.current.find((m) => m.id === currentUserId && !m.isSpectator);
+        if (islandTycoonCtrlRef.current) {
+          await islandTycoonCtrlRef.current.playRollOnIsland(roll, myMesh);
+        }
+        if (data.snapshot) {
+          applyTycoonSnapshot(data.snapshot.players, data.snapshot.tiles);
+        }
+        if (roll.isDouble || roll.passedStart) {
+          confetti({ particleCount: 55, spread: 70, origin: { y: 0.65 } });
+        }
+      } catch {
+        showToast('⚠️', 'เชื่อมต่อกระดานไม่สำเร็จ', 'กรุณาลองอีกครั้ง');
+      } finally {
+        setTycoonRolling(false);
+      }
+    },
+    [applyTycoonSnapshot, currentUserId, showToast, tycoonBusy, tycoonRolling]
+  );
+
+  const handleIslandTycoonAction = useCallback(
+    async (body: Record<string, unknown>, celebrate = false) => {
+      if (!currentUserId || currentUserId <= 0 || tycoonBusy || tycoonRolling) return;
+      setTycoonBusy(true);
+      try {
+        const res = await fetch('/api/tycoon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: currentUserId, ...body }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast('⚠️', 'ดำเนินการไม่สำเร็จ', data.error || '');
+          return;
+        }
+        if (data.message) {
+          showToast('✨', data.message, '');
+        }
+        if (data.snapshot) {
+          applyTycoonSnapshot(data.snapshot.players, data.snapshot.tiles);
+        }
+        if (celebrate) {
+          confetti({ particleCount: 50, spread: 65, origin: { y: 0.6 } });
+        }
+      } catch {
+        showToast('⚠️', 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', '');
+      } finally {
+        setTycoonBusy(false);
+      }
+    },
+    [applyTycoonSnapshot, currentUserId, showToast, tycoonBusy, tycoonRolling]
+  );
 
   const fetchArenaData = useCallback(
     async (opts?: { force?: boolean; viewerId?: number | null }) => {
@@ -2578,10 +2800,10 @@ export default function Arena3DPage() {
 
   const getOverviewCameraPos = () => {
     const isPortrait = typeof window !== 'undefined' && window.innerWidth < window.innerHeight;
-    const extra = Math.min(6, Math.max(0, players.length - 6) * 0.35);
+    const extra = Math.min(8, Math.max(0, players.length - 6) * 0.25);
     return isPortrait
-      ? new THREE.Vector3(-2, 26 + extra, 40 + extra * 0.9)
-      : new THREE.Vector3(-2, 19 + extra, 29 + extra * 0.8);
+      ? new THREE.Vector3(0, 82 + extra, 86 + extra * 0.9)
+      : new THREE.Vector3(0, 62 + extra, 66 + extra * 0.85);
   };
 
   const setCameraView = (mode: 'overview' | 'leader' | 'loser') => {
@@ -2621,18 +2843,25 @@ export default function Arena3DPage() {
     scene.fog = new THREE.FogExp2(initWeather.targetHex, initWeather.fogDensity);
 
     const roamingList = players.filter((pl) => pl.isRoaming || pl.role === 'spectator');
-    // ล็อกความกว้างลู่วิ่งสวยๆ ที่ 7 ช่องหลัก (Top 7 ตัวใหญ่เต็มลู่ • อันดับ #8 ลงไปย่อเป็นจิบิมินิวิ่งตามหลัง!)
+    // ผังเกาะ 2.5D แบบ A (40 ช่องมาตรฐานเกมเศรษฐี):
+    // วงแหวนรอบเกาะ = กระดานเกมเศรษฐีทัวร์ทั่วไทย 40 ช่อง ขอบนูน + ป้ายจังหวัด Pop-up (112m × 78m)
+    // ถนนกลางเกาะ = ลู่วิ่งใหญ่ 7 เลน (52m × 10.8m) ส่งสัตว์เลี้ยง 3D ออกวิ่งแทน (ไม่มีสัตว์เลี้ยง = วางป้ายประจำตัว!)
     const laneCount = 7;
-    const halfLen = Math.min(
-      28,
-      Math.max(22, 20 + Math.floor(Math.max(competitors.length, roamingList.length) * 0.25))
-    );
-    const trackWidth = laneCount * 2.2 + 1.2;
+    const trackStartX = -40.0;
+    const trackEndX = 12.0;
+    const trackCenterX = (trackStartX + trackEndX) / 2;
+    const halfLen = (trackEndX - trackStartX) / 2;
+    const sideTrackZ = 0;
+    const trackWidth = 10.8;
+    const arenaClearWidth = trackWidth;
+    const foodZoneCenter = { x: -31.5, z: -20.5 };
+    const onsenCenter = { x: -15.5, z: -20.8 };
+    const sportsCourtyardX = 34.8;
     const specPerSide = Math.max(1, Math.ceil(roamingList.length / 2));
     const specRows = Math.max(1, Math.ceil(specPerSide / 14));
-    const islandCenterX = 11.5;
-    const islandW = halfLen * 2 + 58;
-    const islandD = Math.max(58, trackWidth + 42 + (specRows - 1) * 5.0);
+    const islandCenterX = 0;
+    const islandW = 142;
+    const islandD = 108;
     islandBoundsRef.current = { centerX: islandCenterX, w: islandW, d: islandD };
 
     // Adaptive quality profile (Desktop = High unchanged, iPad = Medium, Mobile = Lite)
@@ -2770,7 +2999,7 @@ export default function Arena3DPage() {
       initialVisible: initWeather.showNight,
     });
 
-    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 340);
+    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 560);
     if (savedCameraPosRef.current) {
       camera.position.copy(savedCameraPosRef.current);
     } else {
@@ -2790,7 +3019,7 @@ export default function Arena3DPage() {
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
     controls.minDistance = 4.5;
-    controls.maxDistance = 210;
+    controls.maxDistance = 310;
     controls.target.copy(cameraLookAtRef.current);
     controlsRef.current = controls;
 
@@ -2849,11 +3078,11 @@ export default function Arena3DPage() {
     island.receiveShadow = true;
     scene.add(island);
 
-    // Long straight track (stretches automatically when there are more players)
+    // Central Boulevard 4-Lane Step-Progress Track (ลู่วิ่งก้าวเดิน Top 4 ผู้ไล่ล่าเส้นชัย < 100% กลางลานกิจกรรม!)
     const trackCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-halfLen, 0.14, 0),
-      new THREE.Vector3(0, 0.14, 0),
-      new THREE.Vector3(halfLen, 0.14, 0),
+      new THREE.Vector3(trackStartX, 0.14, sideTrackZ),
+      new THREE.Vector3(trackCenterX, 0.14, sideTrackZ),
+      new THREE.Vector3(trackEndX, 0.14, sideTrackZ),
     ]);
 
     const segments = 120;
@@ -2996,14 +3225,94 @@ export default function Arena3DPage() {
       palmCrowns,
       otaruLamps,
       onsenSteamPuffs,
-    } = buildFantasyArenaDecor(halfLen, trackWidth, endPt, endTan, {
-      islandCenterX,
-      islandW,
-      islandD,
-      specRows,
-      oceanSegments: qCfg.oceanSegments,
-    });
+    } = buildFantasyArenaDecor(
+      halfLen,
+      trackWidth,
+      new THREE.Vector3(trackEndX, 0.14, sideTrackZ),
+      new THREE.Vector3(1, 0, 0),
+      {
+        islandCenterX,
+        islandW,
+        islandD,
+        specRows,
+        oceanSegments: qCfg.oceanSegments,
+        trackStartX,
+        trackEndX,
+        foodZoneCenter,
+        onsenCenter,
+        sportsCourtyardX,
+      }
+    );
     scene.add(decorGroup);
+
+    // Outer Island Ring: Grand 28-Tile Thailand 3D Tycoon Boardwalk + Central Dice Fountain & Castle!
+    const islandTycoonBoard = createIslandTycoonBoardController({
+      scene,
+      onSelectTile: (idx) => setTycoonInspectedTile(idx),
+    });
+    islandTycoonBoard.syncTiles(tycoonTilesRef.current, tycoonPlayersRef.current);
+    islandTycoonCtrlRef.current = islandTycoonBoard;
+
+    const stepTrackBannerTagEl = document.createElement('div');
+    stepTrackBannerTagEl.className = 'player-tag pointer-events-none';
+    stepTrackBannerTagEl.innerHTML = `
+      <div class="bg-[#1e3a5f]/95 text-[#fde047] border-2 border-sky-300 rounded-full px-3 py-0.5 shadow-md text-[10px] font-black whitespace-nowrap">
+        🐾 ลู่วิ่งสัตว์เลี้ยง &amp; ป้าย Top 7 ไล่ล่าเส้นชัย (&lt;100%)
+      </div>
+    `;
+    labelsContainer.appendChild(stepTrackBannerTagEl);
+
+    // 3D Golden Finishers 100% Hall-of-Fame Podium right past the Finish Arch!
+    const finishersPodiumPos = new THREE.Vector3(trackEndX + 5.2, 0.12, sideTrackZ);
+    const finishersPodiumGroup = new THREE.Group();
+    finishersPodiumGroup.position.copy(finishersPodiumPos);
+    const podiumMarbleMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    const podiumGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.3,
+      metalness: 0.72,
+      roughness: 0.2,
+    });
+    const podStep1 = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.24, 3.8), podiumMarbleMat);
+    podStep1.position.y = 0.12;
+    podStep1.receiveShadow = true;
+    const podStep2 = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.38, 2.6), podiumGoldMat);
+    podStep2.position.y = 0.38;
+    podStep2.castShadow = true;
+    const podCupStem = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 0.52, 12), podiumGoldMat);
+    podCupStem.position.y = 0.82;
+    const podCupBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.24, 0.72, 16), podiumGoldMat);
+    podCupBowl.position.y = 1.38;
+    finishersPodiumGroup.add(podStep1, podStep2, podCupStem, podCupBowl);
+    scene.add(finishersPodiumGroup);
+
+    const { activeChasers, finishers } = selectTopActiveStepChasers(rankedPlayers, laneCount);
+    const escHtmlTop = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const finishersSummary =
+      finishers.length > 0
+        ? `🏆 พิชิตเส้นชัย 100% (${finishers.length}): ${finishers
+            .slice(0, 3)
+            .map((f) => `${f.emoji}${escHtmlTop(f.name)}`)
+            .join(' • ')}${finishers.length > 3 ? ` +${finishers.length - 3}` : ''}`
+        : '🏆 แท่นผู้พิชิต 100% (รอแชมป์คนแรก!)';
+    const finishersPodiumTagEl = document.createElement('div');
+    finishersPodiumTagEl.className = 'player-tag cursor-pointer';
+    finishersPodiumTagEl.onclick = () => {
+      cameraLookAtRef.current.set(finishersPodiumPos.x, 1.4, finishersPodiumPos.z);
+      cameraTargetPosRef.current = new THREE.Vector3(
+        finishersPodiumPos.x + 1.5,
+        4.2,
+        finishersPodiumPos.z + 6.4
+      );
+    };
+    finishersPodiumTagEl.innerHTML = `
+      <div class="bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 text-slate-950 border-2 border-white rounded-full px-2.5 py-0.5 shadow-[0_3px_8px_rgba(0,0,0,0.45)] text-[10px] font-black whitespace-nowrap hover:scale-105 transition">
+        ${finishersSummary}
+      </div>
+    `;
+    labelsContainer.appendChild(finishersPodiumTagEl);
 
     // Zebra crossing (ทางม้าลาย) at center of S-curve (t = 0.5)
     const crosswalkPt = trackCurve.getPointAt(0.5);
@@ -3062,12 +3371,13 @@ export default function Arena3DPage() {
       return { onTrack, onCrosswalk, t, pt: trackSamples[nearestIdx] };
     };
 
-    // 3D Real-Person Full-Body Arena Guard (พี่ยามคุมลู่สายกิน) patrolling near the crosswalk
-    const guardPostPos = crosswalkPt.clone().addScaledVector(crosswalkNorm, -(trackWidth / 2 + 2.2));
+    // 3D Real-Person Full-Body Arena Guard (พี่ยามคุมลู่สายกิน) หันเฉียง 3/4 มองทางม้าลายและกล้องหลักพร้อมกัน!
+    const guardPostPos = crosswalkPt.clone().addScaledVector(crosswalkNorm, trackWidth / 2 + 1.9);
     guardPostPos.y = 0.2;
+    const guardIdleRotY = -Math.PI * 0.34;
     const guardParts = buildCustomGuardCharacter('/images/guard_face_tex.jpg');
     guardParts.rootGroup.position.copy(guardPostPos);
-    guardParts.rootGroup.rotation.y = Math.atan2(-crosswalkNorm.z, crosswalkNorm.x);
+    guardParts.rootGroup.rotation.y = guardIdleRotY;
     scene.add(guardParts.rootGroup);
     const guardPrankRig = createGuardPrankFxRig(scene);
 
@@ -3088,17 +3398,11 @@ export default function Arena3DPage() {
     let currentGuardBadgeKey = 'idle';
     let lastGuardWarnAt = 0;
 
-    // 3D Pet Café Building (โซนอาหาร ใกล้จุดเริ่มต้น — เดินเข้าไปใกล้แล้วกดเข้าคาเฟ่เล่นกับน้องๆ ได้!)
-    const rawCafeX = -halfLen - 8.5;
-    const rawCafeZ = trackWidth / 2 + 5.2;
-    const cafePos = new THREE.Vector3(
-      Math.max(islandCenterX - islandW / 2 + 4.2, Math.min(islandCenterX + islandW / 2 - 4.2, rawCafeX)),
-      0.2,
-      Math.max(-(islandD / 2 - 4.2), Math.min(islandD / 2 - 4.2, rawCafeZ))
-    );
+    // 3D Pet Café Building (โซนลานกลางฝั่งซ้ายล่าง — หันเฉียง 3/4 รับทั้งลานกลางและมุมกล้องหลัก!)
+    const cafePos = new THREE.Vector3(-31.5, 0.2, 20.5);
     const petCafeGroup = new THREE.Group();
     petCafeGroup.position.copy(cafePos);
-    petCafeGroup.rotation.y = Math.PI * 0.85; // หันหน้าร้านเข้าหาลานอาหารและจุดเริ่มต้น
+    petCafeGroup.rotation.y = 0.28;
 
     // Wooden Deck
     const cafeDeck = new THREE.Mesh(
@@ -3201,19 +3505,13 @@ export default function Arena3DPage() {
     `;
     labelsContainer.appendChild(cafeTagEl);
 
-    // 3D Fortune Teller Booth (ซุ้มโต๊ะแม่หมอพยากรณ์ ตรงจุดเริ่มต้น — คลิกที่โต๊ะหรือเดินเข้าไปใกล้แล้วกดดูดวงฟรีได้ทันที!)
-    const rawFortuneX = -halfLen + 1.2;
-    const rawFortuneZ = -(trackWidth / 2 + 6.2);
-    const fortunePos = new THREE.Vector3(
-      Math.max(islandCenterX - islandW / 2 + 3.8, Math.min(islandCenterX + islandW / 2 - 3.8, rawFortuneX)),
-      0.2,
-      Math.max(-(islandD / 2 - 3.8), Math.min(islandD / 2 - 3.8, rawFortuneZ))
-    );
+    // 3D Fortune Teller Booth (ซุ้มโต๊ะแม่หมอพยากรณ์ ลานกลางฝั่งซ้ายล่าง ข้าง Pet Café!)
+    const fortunePos = new THREE.Vector3(-17.5, 0.2, 20.5);
     const fortuneBoothController = createFortuneBoothController({
       scene,
       labelsContainer,
       position: fortunePos,
-      rotationY: Math.PI * 0.12,
+      rotationY: 0.2,
       onSelectBooth: () => {
         cameraLookAtRef.current.set(fortunePos.x, 1.85, fortunePos.z);
         cameraTargetPosRef.current = new THREE.Vector3(fortunePos.x + 1.8, 4.2, fortunePos.z + 6.4);
@@ -3221,9 +3519,9 @@ export default function Arena3DPage() {
       },
     });
 
-    // Spacious Hokkaido 2×2 Grand Sports Park behind Finish Line (modular 3D zones via `@/games`)
-    const sportsPlazaX = Math.min(islandCenterX + islandW / 2 - 24.5, halfLen + 13.0);
-    const sportsPlazaBackX = Math.min(islandCenterX + islandW / 2 - 7.5, halfLen + 29.8);
+    // Spacious Hokkaido 2×2 Grand Sports Park on the Right Plaza inside the 40-Tile Ring (`@/games`)
+    const sportsPlazaX = 27.5;
+    const sportsPlazaBackX = 41.5;
     const gameZonesController = createIslandGameZonesController({
       scene,
       labelsContainer,
@@ -3247,19 +3545,11 @@ export default function Arena3DPage() {
       openGame: (opts) => openGameRef.current(opts),
     });
 
-    // 3D Ragnarok Mobile Style Wooden Quest Board (วางไว้ใกล้พี่ยามแบบมีระยะห่างกำลังดี — กดเปิดกระดานเควสได้ทันที!)
-    const rawBoardPos = guardPostPos
-      .clone()
-      .addScaledVector(crosswalkTan, 6.2)
-      .addScaledVector(crosswalkNorm, -1.2);
-    const questBoardPos = new THREE.Vector3(
-      Math.max(islandCenterX - islandW / 2 + 3.8, Math.min(islandCenterX + islandW / 2 - 3.8, rawBoardPos.x)),
-      0.2,
-      Math.max(-(islandD / 2 - 3.8), Math.min(islandD / 2 - 3.8, rawBoardPos.z))
-    );
+    // 3D Ragnarok Mobile Style Wooden Quest Board (วางไว้ใกล้พี่ยามในลานกลางเกาะ — กดเปิดกระดานเควสได้ทันที!)
+    const questBoardPos = new THREE.Vector3(-5.8, 0.2, 18.2);
     const questBoardGroup = new THREE.Group();
     questBoardGroup.position.copy(questBoardPos);
-    questBoardGroup.rotation.y = -0.18;
+    questBoardGroup.rotation.y = 0.14;
 
     const roWoodDarkMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.82 });
     const roWoodMidMat = new THREE.MeshStandardMaterial({ color: 0x7c4821, roughness: 0.78 });
@@ -3694,8 +3984,102 @@ export default function Arena3DPage() {
       tagEl: HTMLElement;
       pos: THREE.Vector3;
     }> = [];
-    const foodStallCompetitorList = rankedPlayers.filter((r) => r.isInFoodStall);
+    const stepChaserTokens: Array<{
+      id: number;
+      group: THREE.Group;
+      petParts: ReturnType<typeof buildPetMesh>;
+      markerParts: TrackMarkerParts | null;
+      ringMat: THREE.MeshBasicMaterial;
+      tagEl: HTMLElement;
+      pos: THREE.Vector3;
+    }> = [];
+
+    // ลู่วิ่งก้าวเดิน 7 เลนกลางเกาะ (เฉพาะ Top 7 ที่ยังไม่ถึงเส้นชัย < 100% จัดเรียงเลนสไตล์โอลิมปิกให้ #1 อยู่เลนกลาง!):
+    // - หากผู้เล่นมีสัตว์เลี้ยง -> ส่งน้องสัตว์เลี้ยง 3D ออกมาวิ่งในลู่แทน!
+    // - หากยังไม่มีสัตว์เลี้ยง -> วางป้ายประจำตัว 3D ในลู่แทน!
     const TOP7_LANE_ORDER = [3, 2, 4, 1, 5, 0, 6];
+    activeChasers.forEach((chaser, slotIdx) => {
+      const trueRankIdx = rankedPlayers.findIndex((r) => r.id === chaser.id);
+      const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
+      const pt = trackCurve.getPointAt(t);
+      const tan = trackCurve.getTangentAt(t);
+      const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+      const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
+      const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
+      const laneSpread = laneCenterRatio * (trackWidth - 1.35);
+      const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
+      tokenPos.y = 0.2;
+      const laneFacing = Math.atan2(-tan.z, tan.x);
+
+      const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
+      const tokenGroup = new THREE.Group();
+      tokenGroup.position.copy(tokenPos);
+
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: tokenColor,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+      });
+      const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
+      laneRing.rotation.x = -Math.PI / 2;
+      laneRing.position.y = 0.03;
+      tokenGroup.add(laneRing);
+
+      const resolvedPetType =
+        chaser.equipPetGear && chaser.equipPetGear !== 'pet_none' && chaser.equipPetGear !== 'none'
+          ? chaser.equipPetGear
+          : chaser.petType && chaser.petType !== 'none' && chaser.petType !== 'pet_none'
+            ? chaser.petType
+            : 'none';
+      const runnerPetParts =
+        resolvedPetType !== 'none' ? buildPetMesh(resolvedPetType, chaser.propColors?.pet) : null;
+      let runnerMarkerParts: TrackMarkerParts | null = null;
+
+      if (runnerPetParts) {
+        runnerPetParts.petGroup.scale.setScalar(1.42);
+        runnerPetParts.petGroup.rotation.y = laneFacing;
+        tokenGroup.add(runnerPetParts.petGroup);
+      } else {
+        runnerMarkerParts = buildTrackMarkerMesh(
+          chaser.equipMarker || 'marker_wood',
+          chaser.bandColor || chaser.colorHex || '#FFE600'
+        );
+        runnerMarkerParts.group.scale.setScalar(1.02);
+        runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
+        tokenGroup.add(runnerMarkerParts.group);
+      }
+      scene.add(tokenGroup);
+
+      const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
+      const repIcon = runnerPetParts ? '🐾' : '🪧';
+      const pctVal = Math.round(chaser.progressPct ?? 0);
+      const tokenTagEl = document.createElement('div');
+      tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
+      tokenTagEl.onclick = () => {
+        openEditModal(chaser);
+      };
+      tokenTagEl.innerHTML = `
+        <div class="bg-slate-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border-2 border-sky-300 shadow-[0_2px_8px_rgba(0,0,0,0.6)] hover:scale-105 transition">
+          <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-200">
+            ${repIcon} ${rankBadge} ${chaser.emoji} ${escHtmlTop(chaser.name)} <span class="text-emerald-300">${pctVal}%</span>
+          </span>
+        </div>
+      `;
+      labelsContainer.appendChild(tokenTagEl);
+
+      stepChaserTokens.push({
+        id: chaser.id,
+        group: tokenGroup,
+        petParts: runnerPetParts,
+        markerParts: runnerMarkerParts,
+        ringMat,
+        tagEl: tokenTagEl,
+        pos: tokenPos,
+      });
+    });
+
+    const foodStallCompetitorList = rankedPlayers.filter((r) => r.isInFoodStall);
     let foodStallIdx = 0;
     let specIdx = 0;
 
@@ -3707,7 +4091,7 @@ export default function Arena3DPage() {
       const rankIndex = !isLegacySpectator ? rankedPlayers.findIndex((r) => r.id === p.id) : -1;
       const isTop7 = !isLegacySpectator && rankIndex >= 0 && rankIndex < 7;
       const isMiniRank = !isLegacySpectator && !isTop7;
-      const rankScale = isMiniRank ? (isBeachWalker ? 0.78 : 0.62) : 1.0;
+      const rankScale = isMiniRank ? 0.88 : 1.0;
       const isInFoodStall = Boolean(!isLegacySpectator && rankedInfo?.isInFoodStall);
       const style = STYLES[idx % STYLES.length];
 
@@ -3732,93 +4116,81 @@ export default function Arena3DPage() {
         if (isInFoodStall) {
           const slot = foodStallIdx++;
           slackerAct = getFoodStallSlackerActivity(p.id, slot);
-          const perRow = Math.max(6, Math.floor((trackWidth + 4) / 2.6));
+          const perRow = 4;
           const row = Math.floor(slot / perRow);
           const col = slot % perRow;
           const countInThisRow = Math.min(perRow, foodStallCompetitorList.length - row * perRow);
-          const zSpan = trackWidth + 2.5;
+          const zSpan = 6.2;
           const zOff =
             countInThisRow > 1
               ? (col / (countInThisRow - 1) - 0.5) * zSpan
-              : (slot % 2 === 0 ? -1 : 1) * 1.8;
-          const xPos = -halfLen - 4.2 - row * 2.85;
-          laneTargetPos.set(xPos, 0.2, zOff);
-          laneFacingY = zOff > 0.5 ? 0.38 : zOff < -0.5 ? -0.38 : -0.18;
-          laneTrackT = 0.04;
+              : (slot % 2 === 0 ? -1 : 1) * 1.6;
+          const xPos = foodZoneCenter.x + 3.6 - row * 2.4;
+          laneTargetPos.set(xPos, 0.2, foodZoneCenter.z + zOff);
+          laneFacingY = -Math.PI * 0.62;
+          laneTrackT = 0.12;
         } else {
-          const laneSlot = isTop7
-            ? TOP7_LANE_ORDER[rankIndex] ?? rankIndex % laneCount
-            : (Math.max(0, rankIndex - 7) % laneCount);
-          const tierInLane = isTop7 ? 0 : Math.floor(Math.max(0, rankIndex - 7) / laneCount) + 1;
-          const baseT = Math.max(
-            0.03,
-            Math.min(0.95, 0.04 + (rankedInfo?.progressRatio ?? 0) * 0.9)
-          );
-          const staggerBack = tierInLane > 0 ? Math.min(0.032, tierInLane * 0.011) : 0;
-          const t = Math.max(0.02, Math.min(0.96, baseT - staggerBack));
-          laneTrackT = t;
-          const pt = trackCurve.getPointAt(t);
-          const tan = trackCurve.getTangentAt(t);
-          const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-          const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
-          const miniSideJitter = tierInLane > 0 ? ((tierInLane % 2 === 0 ? 1 : -1) * 0.42) : 0;
-          const laneSpread = laneCenterRatio * (trackWidth - 0.8) + miniSideJitter;
-          laneTargetPos = pt.clone().addScaledVector(normal, laneSpread);
-          laneTargetPos.y = 0.2;
-          laneFacingY = Math.atan2(-tan.z, tan.x);
+          laneTrackT = Math.max(0.08, Math.min(0.92, 0.08 + (rankedInfo?.progressRatio ?? 0) * 0.84));
         }
       }
 
       const escapeHtml = (s: string) =>
         s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-      // หากผู้เข้าแข่งขันกด "ปักป้ายเดินเล่น" ให้วางป้าย 3D ประจำตัวไว้ตรงตำแหน่งลู่แข่งของตัวเอง!
-      if (isRoamingCompetitor) {
+      // คำนวณช่องจังหวัดปัจจุบันบนกระดานเกมเศรษฐีทัวร์ทั่วไทย 28 ช่องรอบเกาะ (ใช้ร่วมกันทั้งตัวละครที่ยืนบนช่อง และป้ายปักจองช่องตอนเดินเล่น!)
+      let myBoardSlot = { x: 0, y: 0.46, z: 0, facingY: 0 };
+      let myTileIdx = 0;
+      if (!isLegacySpectator && !isInFoodStall) {
+        const myTycoon = tycoonPlayersRef.current.find((tp) => tp.userId === p.id);
+        myTileIdx = myTycoon ? myTycoon.currentTile : 0;
+        const boardOccupants = players
+          .filter((peer) => {
+            if (peer.role === 'spectator') return false;
+            const rPeer = rankedPlayers.find((r) => r.id === peer.id);
+            if (rPeer?.isInFoodStall) return false;
+            const tpPeer = tycoonPlayersRef.current.find((tp) => tp.userId === peer.id);
+            return (tpPeer ? tpPeer.currentTile : 0) === myTileIdx;
+          })
+          .sort((a, b) => a.id - b.id);
+        const slotIdx = Math.max(0, boardOccupants.findIndex((peer) => peer.id === p.id));
+        myBoardSlot = getIslandPawnBoardSlotPos(myTileIdx, slotIdx, Math.max(1, boardOccupants.length));
+      }
+
+      // เมื่อผู้เล่นกด "🚩 ปักป้ายเดินเที่ยว" ออกมาเดินเล่นลานกลางเกาะ -> ปักป้าย 3D ประจำตัวจองไว้บนช่องจังหวัดของตัวเอง!
+      if (isRoamingCompetitor && !isInFoodStall) {
         const markerParts = buildTrackMarkerMesh(
           p.equipMarker || 'marker_wood',
           p.bandColor || p.colorHex || '#FFE600'
         );
-        markerParts.group.position.copy(laneTargetPos);
-        markerParts.group.rotation.y = laneFacingY - Math.PI * 0.38;
+        const signPos = new THREE.Vector3(myBoardSlot.x, myBoardSlot.y - 0.14, myBoardSlot.z);
+        markerParts.group.position.copy(signPos);
+        markerParts.group.scale.setScalar(0.88);
+        markerParts.group.rotation.y = -Math.PI * 0.42;
         markerParts.group.userData.markerOwnerId = p.id;
         markerParts.group.traverse((ch) => {
           ch.userData.markerOwnerId = p.id;
         });
         scene.add(markerParts.group);
 
-        const rankLabel =
-          rankIndex === 0
-            ? '👑 #1'
-            : rankIndex === rankedPlayers.length - 1 && rankedPlayers.length > 1
-              ? '💀 รั้งท้าย'
-              : `#${rankIndex + 1}`;
-        const pctVal = rankedInfo?.progressPct ?? 0;
-        const pctColorClass = pctVal < 0 ? 'text-rose-300' : 'text-emerald-300';
-
+        const tileDef = TYCOON_BOARD_TILES[myTileIdx] || TYCOON_BOARD_TILES[0];
         const markerTagEl = document.createElement('div');
         markerTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
         markerTagEl.onclick = () => {
-          openEditModal(p);
+          focusOnCharacter(p.id);
         };
         markerTagEl.innerHTML = `
-          <div class="rpg-panel-wood rounded-xl px-2.5 py-1 text-center whitespace-nowrap border-2 border-amber-400/90 hover:scale-105 transition">
-            <div class="flex items-center justify-center gap-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] text-amber-200">
-              <span>🚩 ${rankLabel}</span>
-              <span>${p.emoji} ${escapeHtml(p.name)}</span>
-              <span class="${pctColorClass}">(${pctVal}%)</span>
-            </div>
-            <div class="text-[9.5px] font-bold text-cyan-200">
-              🏖️ ปักป้ายจองที่ • เดินเล่นริมหาด
-            </div>
+          <div class="bg-amber-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border border-amber-300 shadow-md hover:scale-105 transition">
+            <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[9.5px] text-amber-200">
+              🚩 ปักป้าย ${p.emoji} ${escapeHtml(p.name)} • <span data-roam-tile class="text-cyan-300">#${myTileIdx} ${escapeHtml(tileDef.shortName)}</span>
+            </span>
           </div>
-          <div class="w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[5px] border-t-amber-400 mx-auto"></div>
         `;
         labelsContainer.appendChild(markerTagEl);
         trackMarkers.push({
           id: p.id,
           parts: markerParts,
           tagEl: markerTagEl,
-          pos: laneTargetPos.clone(),
+          pos: signPos,
         });
       }
 
@@ -3829,25 +4201,25 @@ export default function Arena3DPage() {
         const currentSpec = specIdx++;
         const side = currentSpec % 2 === 0 ? 1 : -1;
         const sideIdx = Math.floor(currentSpec / 2);
-        const maxPerRow = 14;
+        const maxPerRow = 10;
         const row = Math.floor(sideIdx / maxPerRow);
         const idxInRow = sideIdx % maxPerRow;
         const rowTotal = Math.min(maxPerRow, Math.max(1, specPerSide - row * maxPerRow));
-        const staggerT = (row % 2) * 0.025;
+        const staggerT = (row % 2) * 0.03;
         const defaultT = isRoamingCompetitor
-          ? Math.max(0.06, Math.min(0.94, laneTrackT))
+          ? Math.max(0.08, Math.min(0.92, laneTrackT))
           : Math.min(
-            0.95,
-            0.05 + staggerT + (rowTotal > 1 ? idxInRow / (rowTotal - 1) : 0.5) * 0.88
+            0.94,
+            0.06 + staggerT + (rowTotal > 1 ? idxInRow / (rowTotal - 1) : 0.5) * 0.86
           );
-        const pt = trackCurve.getPointAt(defaultT);
-        const tan = trackCurve.getTangentAt(defaultT);
-        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-        const dist = trackWidth / 2 + 3.0 + row * 3.4;
-        targetPos = pt.clone().addScaledVector(normal, side * dist);
-        targetPos.y = 0.2;
-        const inward = normal.clone().multiplyScalar(-side);
-        facingY = Math.atan2(-inward.z, inward.x);
+        const ptX = trackStartX + 2.0 + defaultT * (trackEndX - trackStartX - 2.0);
+        const dist = trackWidth / 2 + 3.4 + row * 2.6;
+        targetPos.set(ptX, 0.2, side * dist);
+        facingY = side > 0 ? -Math.PI * 0.36 : -Math.PI * 0.56;
+      } else if (!isInFoodStall) {
+        // วางตัวละคร 3D จริงของผู้เล่นลงบนช่องจังหวัดกว้างพิเศษบนกระดานเกมเศรษฐีรอบเกาะ!
+        targetPos.set(myBoardSlot.x, myBoardSlot.y, myBoardSlot.z);
+        facingY = myBoardSlot.facingY;
       }
 
       const activePropType = dailyAct
@@ -3884,7 +4256,19 @@ export default function Arena3DPage() {
       const { rootGroup, bounceGroup, bodyMesh, legL, legR, armL, armR, normalEyes, happyFace, angryFace } = charParts;
       const savedPos = isBeachWalker ? savedSpectatorPosRef.current[p.id] : undefined;
       if (savedPos) {
-        targetPos.set(savedPos.x, savedPos.y, savedPos.z);
+        let safeZ = savedPos.z;
+        if (
+          savedPos.x > trackStartX - 1.0 &&
+          savedPos.x < trackEndX + 1.0 &&
+          Math.abs(safeZ - sideTrackZ) < trackWidth / 2 + 0.8
+        ) {
+          safeZ = safeZ >= sideTrackZ ? sideTrackZ + trackWidth / 2 + 2.4 : sideTrackZ - trackWidth / 2 - 2.4;
+        }
+        targetPos.set(
+          Math.max(islandCenterX - islandW / 2 + 2.0, Math.min(islandCenterX + islandW / 2 - 2.0, savedPos.x)),
+          0.2,
+          Math.max(-(islandD / 2 - 2.0), Math.min(islandD / 2 - 2.0, safeZ))
+        );
         facingY = savedPos.rotY;
       }
       rootGroup.position.copy(targetPos);
@@ -4080,6 +4464,7 @@ export default function Arena3DPage() {
     });
 
     charMeshesRef.current = meshes;
+    roamMarkersRef.current = trackMarkers;
 
     // Immediately focus camera on the signed-in player once their 3D character mesh spawns
     const curUid = currentUserIdRef.current;
@@ -4636,10 +5021,10 @@ export default function Arena3DPage() {
           }
 
           const distToFoodStall = Math.hypot(
-            c.rootGroup.position.x - (-halfLen - 10.5),
-            c.rootGroup.position.z
+            c.rootGroup.position.x - foodZoneCenter.x,
+            c.rootGroup.position.z - foodZoneCenter.z
           );
-          const nearFoodStallNow = distToFoodStall < 7.2;
+          const nearFoodStallNow = distToFoodStall < 8.2;
           if (nearFoodStallNow !== isNearFoodStallRef.current) {
             isNearFoodStallRef.current = nearFoodStallNow;
             setIsNearFoodStall(nearFoodStallNow);
@@ -4875,7 +5260,7 @@ export default function Arena3DPage() {
             while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
             while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
             c.rootGroup.rotation.y += rotDiff * (1 - Math.exp(-18 * Math.min(0.05, delta)));
-          } else {
+          } else if (!c.rootGroup.userData.tycoonHopping) {
             c.rootGroup.position.lerp(c.targetPos, 1 - Math.exp(-6 * Math.min(0.05, delta)));
           }
           c.currentBellyScale += (c.targetBellyScale - c.currentBellyScale) * 0.08;
@@ -5479,8 +5864,7 @@ export default function Arena3DPage() {
             guardParts.legR.rotation.z = 0;
             guardParts.armR.rotation.z = Math.max(0, Math.sin(elapsed * 1.8)) * 0.26;
             guardParts.armL.rotation.z = 0;
-            guardParts.rootGroup.rotation.y =
-              Math.atan2(-crosswalkNorm.z, crosswalkNorm.x) + Math.sin(elapsed * 0.9) * 0.12;
+            guardParts.rootGroup.rotation.y = guardIdleRotY + Math.sin(elapsed * 0.9) * 0.12;
           }
         }
       }
@@ -5529,7 +5913,7 @@ export default function Arena3DPage() {
 
       trackMarkers.forEach((tm, tmIdx) => {
         animateTrackMarkerMesh(tm.parts, elapsed, tmIdx);
-        tempProjVec.set(tm.pos.x, tm.pos.y + 2.55, tm.pos.z);
+        tempProjVec.set(tm.pos.x, tm.pos.y + 2.65, tm.pos.z);
         tempProjVec.project(camera);
         if (tempProjVec.z < 1) {
           tm.tagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
@@ -5540,6 +5924,41 @@ export default function Arena3DPage() {
           tm.tagEl.style.opacity = '0';
         }
       });
+
+      stepChaserTokens.forEach((tk, tkIdx) => {
+        tk.ringMat.opacity = 0.6 + Math.sin(elapsed * 3.8 + tkIdx) * 0.24;
+        if (tk.petParts) {
+          tk.petParts.mixer?.update(delta * 1.25);
+          tk.petParts.petGroup.position.y = Math.abs(Math.sin(elapsed * 9.2 + tkIdx * 1.3)) * 0.17;
+          tk.petParts.petGroup.rotation.z = Math.sin(elapsed * 9.2 + tkIdx * 1.3) * 0.06;
+          if (tk.petParts.tailMesh) {
+            tk.petParts.tailMesh.rotation.x = Math.sin(elapsed * 14 + tkIdx) * 0.45;
+          }
+        } else if (tk.markerParts) {
+          animateTrackMarkerMesh(tk.markerParts, elapsed, tkIdx + 20);
+        }
+        const tagHeight = tk.petParts ? 2.15 : 2.85;
+        tempProjVec.set(tk.pos.x, tk.pos.y + tagHeight, tk.pos.z);
+        tempProjVec.project(camera);
+        if (tempProjVec.z < 1) {
+          tk.tagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
+          tk.tagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
+          tk.tagEl.style.opacity = '1';
+          tk.tagEl.style.zIndex = String(Math.max(1, Math.round((1 - tempProjVec.z) * 98)));
+        } else {
+          tk.tagEl.style.opacity = '0';
+        }
+      });
+
+      tempProjVec.set(finishersPodiumPos.x, finishersPodiumPos.y + 2.35, finishersPodiumPos.z);
+      tempProjVec.project(camera);
+      if (tempProjVec.z < 1) {
+        finishersPodiumTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
+        finishersPodiumTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
+        finishersPodiumTagEl.style.opacity = '1';
+      } else {
+        finishersPodiumTagEl.style.opacity = '0';
+      }
 
       tempProjVec.set(
         guardParts.rootGroup.position.x,
@@ -5571,6 +5990,18 @@ export default function Arena3DPage() {
         viewportWidth: cachedVw,
         viewportHeight: cachedVh,
       });
+
+      islandTycoonBoard.update(elapsed, now);
+
+      tempProjVec.set(trackCenterX, 1.35, sideTrackZ - trackWidth / 2 - 0.65);
+      tempProjVec.project(camera);
+      if (tempProjVec.z < 1) {
+        stepTrackBannerTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
+        stepTrackBannerTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
+        stepTrackBannerTagEl.style.opacity = '1';
+      } else {
+        stepTrackBannerTagEl.style.opacity = '0';
+      }
 
       const gameZoneWalkerId = walkingSpectatorIdRef.current;
       const gameZoneWalkerMesh =
@@ -5758,6 +6189,10 @@ export default function Arena3DPage() {
         return;
       }
 
+      if (islandTycoonBoard.onPointerTap(raycaster)) {
+        return;
+      }
+
       if (festivalSceneController?.onPointerTap?.(raycaster)) {
         return;
       }
@@ -5821,6 +6256,16 @@ export default function Arena3DPage() {
       }
       cancelAnimationFrame(frameId);
       fortuneBoothController.dispose();
+      stepTrackBannerTagEl.remove();
+      finishersPodiumTagEl.remove();
+      stepChaserTokens.forEach((tk) => {
+        if (tk.petParts) tk.petParts.petGroup.userData.disposed = true;
+        if (tk.markerParts) tk.markerParts.group.userData.disposed = true;
+        tk.tagEl.remove();
+      });
+      roamMarkersRef.current = [];
+      islandTycoonBoard.dispose();
+      islandTycoonCtrlRef.current = null;
       gameZonesController.disposeAll();
       festivalSceneController?.dispose();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -6497,6 +6942,7 @@ export default function Arena3DPage() {
         setStepInput('');
         setPinInput('');
         await fetchArenaData({ force: true });
+        void fetchTycoonState();
         const actor = playersRef.current.find((pl) => pl.id === activeUserId);
         broadcastArenaSync('weight_logged', {
           actorId: activeUserId,
@@ -8719,25 +9165,55 @@ export default function Arena3DPage() {
         }}
       />
 
-      {/* Desktop/iPad Roam Pill (md+) */}
-      {walkingSpectatorId === null && (() => {
-        const me = players.find((pl) => pl.id === currentUserId);
-        if (!me || me.role === 'spectator' || isJoinOpen) return null;
-        return (
-          <div className="hidden md:flex fixed bottom-4 left-1/2 -translate-x-1/2 z-30 items-center gap-2 pointer-events-auto">
-            <button
-              type="button"
-              onClick={handleToggleRoam}
-              disabled={togglingRoam}
-              className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-4 py-2 rounded-full flex items-center gap-1.5 cursor-pointer shadow-[0_3px_0_#000]"
-              title="ปักป้ายจองตำแหน่งบนลู่วิ่งไว้ แล้วเดินออกมาเล่นริมหาดทราย!"
-            >
-              <span>🚩</span>
-              <span>ปักป้ายเดินเล่นริมหาด</span>
-            </button>
-          </div>
-        );
-      })()}
+      {/* Island Tycoon Board Overlay (Dice Roller + Title Deeds + Sabotage Cards) */}
+      <IslandTycoonOverlay
+        visible={
+          Boolean(currentUserId && currentUserId > 0) &&
+          !isJoinOpen &&
+          !isLogOpen &&
+          !isPetCafeOpen &&
+          !isQuestBoardOpen &&
+          !isFortuneOpen &&
+          !games.isAnyGameOpen &&
+          !festival.isModalOpen
+        }
+        isRoaming={walkingSpectatorId !== null}
+        players={tycoonPlayers}
+        tiles={tycoonTiles}
+        currentPlayer={tycoonPlayers.find((tp) => tp.userId === currentUserId) || null}
+        inspectedTileIndex={tycoonInspectedTile}
+        rolling={tycoonRolling}
+        busy={tycoonBusy}
+        adminUnlocked={tycoonAdminUnlocked}
+        onCloseInspectTile={() => setTycoonInspectedTile(null)}
+        onRoll={(chargePower) => void handleIslandTycoonRoll({ chargePower })}
+        onClaimStepDice={() => void handleIslandTycoonAction({ action: 'claim_step_dice' }, true)}
+        onAdminTestRoll={(forcedTotal) =>
+          void handleIslandTycoonRoll({ chargePower: 0.85, isTestRoll: true, forcedTotal })
+        }
+        onUnlockAdminPin={(pin) => {
+          if (pin === '9999') {
+            setTycoonAdminUnlocked(true);
+            showToast('🧪', 'เปิดโหมดทดลองทอยเต๋าแล้ว!', 'กดปุ่ม Test Roll ทอยเดินรอบกระดานได้เลย');
+            return true;
+          }
+          return false;
+        }}
+        onBuyOrUpgrade={() => void handleIslandTycoonAction({ action: 'buy_or_upgrade' }, true)}
+        onPayBail={() => void handleIslandTycoonAction({ action: 'pay_bail' })}
+        onPlayMiniGame={(sportKind) =>
+          void handleIslandTycoonAction({ action: 'play_minigame', sportKind }, true)
+        }
+        onSkyWarp={(targetTileIndex) =>
+          void handleIslandTycoonAction({ action: 'sky_warp', targetTileIndex }, true)
+        }
+        onUseCard={(cardId: TycoonCardId) =>
+          void handleIslandTycoonAction({ action: 'use_card', cardId }, true)
+        }
+        onToggleRoam={handleToggleRoam}
+        togglingRoam={togglingRoam}
+        onFocusBoard25D={() => setCameraView('overview')}
+      />
 
       {/* Mobile (< md) Thumb-Friendly Bottom Action Bar */}
       {walkingSpectatorId === null && !isJoinOpen && (() => {

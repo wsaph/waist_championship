@@ -30,9 +30,9 @@ export function getBangkokLunchRushStatus(nowMs = Date.now()): {
 }
 
 function randomSafeBeachPosition(): { x: number; z: number } {
-  const x = Number(((Math.random() - 0.5) * 28).toFixed(2)); // [-14, +14]
+  const x = Number((-32 + Math.random() * 42).toFixed(2)); // [-32, +10] ลานเดินเล่นเปิดโล่งขนาบลู่วิ่งกลางเกาะ
   const side = Math.random() < 0.5 ? -1 : 1;
-  const z = Number((side * (9.5 + Math.random() * 6.5)).toFixed(2)); // นอกลู่วิ่ง บนหาดทรายทั้งสองฝั่ง
+  const z = Number((side * (8.4 + Math.random() * 5.6)).toFixed(2)); // นอกลู่วิ่ง 7 เลน ไม่ชนบ่อออนเซ็นหรือซุ้มร้านค้า
   return { x, z };
 }
 
