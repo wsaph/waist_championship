@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { disposeObject3D } from '@/lib/device_perf';
+import { disposeObject3D } from '@/engine/scene/scene_manager';
 import type { FestivalModalProps } from '../types';
 import {
   KRATHONG_PRESET_WISHES,

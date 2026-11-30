@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import type { TaekwondoBelt, TaekwondoKickPose } from './catalog';
+import type { TaekwondoBelt, TaekwondoKickPose } from '@/engine/physics/taekwondo_physics';
 
 export interface TekkenFighterProps {
   emoji: string;

@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { disposeObject3D, getQualityConfig, type QualityMode } from '@/lib/device_perf';
+import { disposeObject3D, getQualityConfig, type QualityMode } from '@/engine/scene/scene_manager';
 
 export interface CafePetOption {
   id: string;

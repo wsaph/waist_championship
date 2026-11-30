@@ -1,3 +1,4 @@
+import './_ts_alias_loader.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -9,8 +10,8 @@ import {
   PITCH_HALF_W,
   createInitialFootballMatchState,
   stepFootballMatch,
-} from '../games/soccer/match3v3/physics.ts';
-import { stepAllFootballAI } from '../games/soccer/match3v3/ai.ts';
+} from '../src/engine/physics/soccer_3v3_physics.ts';
+import { stepAllFootballAI } from '../src/engine/physics/soccer_3v3_ai.ts';
 
 test('Street Mini-Goal 3v3 spawns 6 players (B1..B3 vs R1..R3, zero GK) with compact โกลหนู dimensions', () => {
   const st = createInitialFootballMatchState({

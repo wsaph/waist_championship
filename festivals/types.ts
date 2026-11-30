@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type React from 'react';
-import type { ResolvedQualityTier } from '@/lib/device_perf';
+import type { ResolvedQualityTier } from '@/engine/scene/scene_manager';
 
 export type FestivalPhase = 'upcoming' | 'live' | 'encore' | 'ended';
 export type ActiveFestivalPhase = 'live' | 'encore';

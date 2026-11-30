@@ -3,19 +3,19 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
 import {
   buildCharacterMesh,
   buildCustomGuardCharacter,
   type CharacterMeshParts,
-} from '@/lib/character_3d';
+} from '@/engine/entities/character_entity';
 import type { VolleyballPlayerSummary } from '@/games/volleyball/VolleyballModal';
 import {
   detectDeviceTier,
   getQualityConfig,
   disposeObject3D,
   type QualityMode,
-} from '@/lib/device_perf';
+} from '@/engine/scene/scene_manager';
 import {
   SHABU_STATIONS,
   SHABU_STATION_MAP,
@@ -31,14 +31,14 @@ import {
   type ShabuInputState,
   type ShabuGameState,
   type ShabuOrderItem,
-} from './engine';
+} from '@/engine/physics/shabu_physics';
 import {
   GUEST_HELD_KEEPALIVE_MS,
   GUEST_IDLE_ECHO_DELAY_MS,
   GuestInputWatchdog,
   HOST_YIELD_DELAY_MS,
   createBackgroundHostTicker,
-} from '@/games/shared/realtimeSync';
+} from '@/network/realtime_sync';
 
 export interface ShabuLobbyBroadcastInfo {
   roomCode: string;

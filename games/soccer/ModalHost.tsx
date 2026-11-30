@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { LockedArenaShowcaseModal } from '../components/LockedArenaShowcaseModal';
-import { isViewerLockedOutOfActiveMatch } from '../islandActorShowcase3d';
+import { LockedArenaShowcaseModal } from '@/src/components/lobby/locked_arena_showcase_modal';
+import { isViewerLockedOutOfActiveMatch } from '@/engine/entities/sports_zones_entity';
 import type { GameModalHostProps } from '../types';
 import { PenaltyShootoutModal } from './SoccerArenaModal';
 

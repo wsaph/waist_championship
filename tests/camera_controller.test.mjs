@@ -33,7 +33,9 @@ registerHooks({
     const isWorkspaceParent =
       parentUrl.startsWith('file:') && !parentUrl.includes('/node_modules/');
     if (isWorkspaceParent && specifier.startsWith('@/')) {
-      const target = resolveTsFileCandidate(path.join(repoRoot, specifier.slice(2)));
+      const sub = specifier.slice(2);
+      const mapped = (sub.startsWith('engine/') || sub.startsWith('network/') || sub.startsWith('store/') || sub.startsWith('types/')) ? path.join(repoRoot, 'src', sub) : path.join(repoRoot, sub);
+      const target = resolveTsFileCandidate(mapped);
       if (target) return nextResolve(target, context);
     }
     if (isWorkspaceParent && (specifier.startsWith('./') || specifier.startsWith('../'))) {
@@ -45,7 +47,7 @@ registerHooks({
   },
 });
 
-const { CameraController, CAMERA_STYLE_PRESETS } = await import('../lib/camera_controller.ts');
+const { CameraController, CAMERA_STYLE_PRESETS } = await import('../src/engine/scene/camera_controller.ts');
 
 function stepFrames(ctrl, count = 60, dt = 1 / 60) {
   for (let i = 0; i < count; i++) {
@@ -80,23 +82,78 @@ test('CameraController enforces Pitch (-10°..+75°), Zoom (2.5..14.0), and Drag
   ctrl.setDistance(42, true);
   assert.equal(ctrl.getDistance(), 14.0);
 
-  // Dekaron centered preset (shoulderOffsetX = 0, FOV = 50)
-  ctrl.applyPreset('dekaron');
+  // Centered wide preset (shoulderOffsetX = 0, FOV = 50)
+  ctrl.applyPreset('wide_center');
   ctrl.setAngles(0, THREE.MathUtils.degToRad(15), true);
   stepFrames(ctrl, 90);
   assert.equal(ctrl.getShoulderOffset(), 0);
   assert.ok(Math.abs(cam.position.x - 10) < 0.02, `Expected centered X ~10, got ${cam.position.x}`);
   assert.ok(Math.abs(cam.fov - 50) < 0.25);
 
-  // Dragon Nest Over-the-Shoulder preset (shoulderOffsetX = 0.6, FOV = 55)
-  ctrl.applyPreset('dragon_nest');
+  // Over-the-Shoulder preset (shoulderOffsetX = 0.6, FOV = 55)
+  ctrl.applyPreset('over_shoulder');
   stepFrames(ctrl, 90);
-  assert.equal(ctrl.getShoulderOffset(), CAMERA_STYLE_PRESETS.dragon_nest.shoulderOffsetX);
+  assert.equal(ctrl.getShoulderOffset(), CAMERA_STYLE_PRESETS.over_shoulder.shoulderOffsetX);
   assert.ok(
     Math.abs(cam.position.x - 10.6) < 0.05,
     `Expected right-shoulder X ~10.6, got ${cam.position.x}`
   );
   assert.ok(Math.abs(cam.fov - 55) < 0.25);
+});
+
+test('CameraController ignores THREE.Sprite, THREE.Points, and translucent FX inside collider groups without throwing', () => {
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.position.set(0, 0, 0);
+  scene.add(player);
+
+  // Decor group containing Sprites, Points, and translucent glow halo right between player and camera
+  const decorGroup = new THREE.Group();
+  const lampSprite = new THREE.Sprite(new THREE.SpriteMaterial({ opacity: 0.9 }));
+  lampSprite.position.set(0, 1.4, 2.5);
+  lampSprite.scale.set(5, 5, 1);
+
+  const snowPoints = new THREE.Points(
+    new THREE.BufferGeometry().setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 1.4, 2.0], 3)
+    ),
+    new THREE.PointsMaterial({ size: 0.5 })
+  );
+
+  const haloMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(6, 6, 0.2),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.35 })
+  );
+  haloMesh.position.set(0, 1.4, 3.0);
+
+  decorGroup.add(lampSprite, snowPoints, haloMesh);
+  scene.add(decorGroup);
+  scene.updateMatrixWorld(true);
+
+  const ctrl = new CameraController(cam, null, {
+    initialMode: 'follow',
+    shoulderOffsetX: 0,
+    initialYawRad: 0,
+    initialPitchDeg: 0,
+    initialDistance: 7.5,
+    colliders: [decorGroup],
+  });
+  ctrl.setTarget(player, { immediate: true });
+
+  // Must NOT throw on THREE.Sprite and must NOT pull camera inward against FX sprites/halos!
+  assert.doesNotThrow(() => stepFrames(ctrl, 60));
+  assert.ok(
+    cam.position.z > 7.2,
+    `Camera must ignore Sprites/Points/translucent FX and stay at ~7.5, got z=${cam.position.z}`
+  );
+
+  // Move player as if walking with WASD and verify camera follows smoothly every frame
+  player.position.set(12, 0.2, -8);
+  stepFrames(ctrl, 90);
+  assert.ok(Math.abs(cam.position.x - 12) < 0.1, `Expected camera X ~12, got ${cam.position.x}`);
+  assert.ok(Math.abs(cam.position.z - (-8 + 7.5)) < 0.2, `Expected camera Z ~-0.5, got ${cam.position.z}`);
 });
 
 test('CameraController Raycaster collision pulls camera in front of obstacles and recovers smoothly', () => {

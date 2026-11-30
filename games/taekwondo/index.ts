@@ -29,4 +29,4 @@ export const taekwondoGameModule: GameModule = {
   ModalComponent: DynamicTaekwondoModalHost,
 };
 
-export * from './catalog';
+export * from '@/engine/physics/taekwondo_physics';

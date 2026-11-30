@@ -33,7 +33,9 @@ registerHooks({
     const isWorkspaceParent =
       parentUrl.startsWith('file:') && !parentUrl.includes('/node_modules/');
     if (isWorkspaceParent && specifier.startsWith('@/')) {
-      const target = resolveTsFileCandidate(path.join(repoRoot, specifier.slice(2)));
+      const sub = specifier.slice(2);
+      const mapped = (sub.startsWith('engine/') || sub.startsWith('network/') || sub.startsWith('store/') || sub.startsWith('types/')) ? path.join(repoRoot, 'src', sub) : path.join(repoRoot, sub);
+      const target = resolveTsFileCandidate(mapped);
       if (target) return nextResolve(target, context);
     }
     if (isWorkspaceParent && (specifier.startsWith('./') || specifier.startsWith('../'))) {

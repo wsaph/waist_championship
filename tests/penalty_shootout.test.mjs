@@ -1,3 +1,4 @@
+import './_ts_alias_loader.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -6,7 +7,7 @@ import {
   computePowerBarCursor,
   evaluateShootoutProgress,
   resolvePenaltyTurn,
-} from '../games/soccer/penalty/rules.ts';
+} from '../src/engine/physics/penalty_physics.ts';
 
 test('GOAL_ZONES defines all 6 penalty target zones with valid goal coordinates', () => {
   assert.equal(GOAL_ZONES.length, 6);

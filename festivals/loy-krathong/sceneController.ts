@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { disposeObject3D } from '@/lib/device_perf';
+import { disposeObject3D } from '@/engine/scene/scene_manager';
 import type {
   FestivalFrameContext,
   FestivalSceneContext,

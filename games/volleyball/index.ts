@@ -31,5 +31,5 @@ export const volleyballGameModule: GameModule = {
   ModalComponent: DynamicVolleyballModalHost,
 };
 
-export * from './engine';
+export * from '@/engine/physics/volleyball_3d_physics';
 export * from './stats';

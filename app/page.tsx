@@ -4,9 +4,20 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import dynamic from 'next/dynamic';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { createClient, type RealtimeChannel } from '@supabase/supabase-js';
+import { createClient, type RealtimeChannel } from '@/network/supabase_client';
 import confetti from 'canvas-confetti';
 import { Trophy, Scale, UserPlus, Menu, LogOut } from 'lucide-react';
+import { GameLoop } from '@/engine/core/game_loop';
+import { globalInputManager } from '@/engine/core/input_manager';
+import { gameUiStore } from '@/store/game_ui_store';
+import { GameCanvas } from '@/src/components/canvas/game_canvas';
+import { VirtualGamepad } from '@/src/components/hud/virtual_gamepad';
+import { CameraToggleHud } from '@/src/components/hud/camera_toggle_hud';
+import {
+  CompetitorProgressHud,
+  IslandScoreboardDrawer,
+} from '@/src/components/hud/scoreboard_hud';
+import { IslandProximityHud } from '@/src/components/hud/island_proximity_hud';
 import {
   buildCharacterMesh,
   animateCharacterMotion,
@@ -24,7 +35,7 @@ import {
   buildTrackMarkerMesh,
   animateTrackMarkerMesh,
   type TrackMarkerParts,
-} from '@/lib/character_3d';
+} from '@/engine/entities/character_entity';
 import { resolvePowerBoostMeta } from '@/lib/power_boost';
 import {
   getDailySpectatorActivity,
@@ -40,8 +51,8 @@ import {
   pickRandomGuardPranks,
   type GuardPrank,
 } from '@/lib/guard_pranks';
-import { createGuardPrankFxRig } from '@/lib/guard_prank_fx';
-import { startBgm, stopBgm } from '@/lib/bgm';
+import { createGuardPrankFxRig } from '@/engine/entities/guard_prank_fx_entity';
+import { startBgm, stopBgm } from '@/engine/core/audio_manager';
 import {
   SHOP_ITEMS,
   FREE_DEFAULT_ITEMS,
@@ -62,7 +73,7 @@ import {
   disposeObject3D,
   QUALITY_MODE_OPTIONS,
   type QualityMode,
-} from '@/lib/device_perf';
+} from '@/engine/scene/scene_manager';
 import {
   FISHING_RARITY_META,
   type FishingCatch,
@@ -83,11 +94,11 @@ import {
 } from '@/lib/client_session';
 
 const WardrobeShopModal = dynamic(
-  () => import('@/lib/WardrobeAndAdminModals').then((m) => m.WardrobeShopModal),
+  () => import('@/src/components/lobby/character_wardrobe_modal').then((m) => m.WardrobeShopModal),
   { ssr: false }
 );
 const LoginGateModal = dynamic(
-  () => import('@/lib/WardrobeAndAdminModals').then((m) => m.LoginGateModal),
+  () => import('@/src/components/lobby/character_wardrobe_modal').then((m) => m.LoginGateModal),
   { ssr: false }
 );
 const PetCafeModal = dynamic(
@@ -102,17 +113,17 @@ const FortuneTellerModal = dynamic(
   () => import('@/components/FortuneTellerModal').then((m) => m.FortuneTellerModal),
   { ssr: false }
 );
-import { createFortuneBoothController } from '@/lib/fortune_booth_3d';
+import { createFortuneBoothController } from '@/engine/entities/fortune_booth_entity';
 import {
   CameraController,
   type CameraMode,
   type CameraStylePreset,
-} from '@/lib/camera_controller';
+} from '@/engine/scene/camera_controller';
 import {
   createIslandTycoonBoardController,
   getIslandPawnBoardSlotPos,
   type IslandTycoonBoardController,
-} from '@/lib/island_tycoon_board_3d';
+} from '@/engine/entities/tycoon_board_entity';
 import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
 import {
   useIslandTycoon,
@@ -122,9 +133,9 @@ import {
   TYCOON_BOARD_TILES,
   selectTopActiveStepChasers,
   type TycoonCardId,
-} from '@/lib/tycoon_rules';
+} from '@/engine/physics/tycoon_rules';
 const IslandTycoonOverlay = dynamic(
-  () => import('@/components/island_tycoon_overlay').then((m) => m.IslandTycoonOverlay),
+  () => import('@/src/components/hud/tycoon_overlay_hud').then((m) => m.IslandTycoonOverlay),
   { ssr: false }
 );
 import { formatCountdownTh, type QuestBoardItem } from '@/lib/quest_board';
@@ -529,9 +540,9 @@ export default function Arena3DPage() {
   const controlsRef = useRef<OrbitControls | null>(null);
   const cameraCtrlRef = useRef<CameraController | null>(null);
   const cameraModeRef = useRef<CameraMode>('overview');
-  const cameraPresetRef = useRef<CameraStylePreset>('dragon_nest');
+  const cameraPresetRef = useRef<CameraStylePreset>('over_shoulder');
   const [cameraModeUi, setCameraModeUi] = useState<CameraMode>('overview');
-  const [cameraPresetUi, setCameraPresetUi] = useState<CameraStylePreset>('dragon_nest');
+  const [cameraPresetUi, setCameraPresetUi] = useState<CameraStylePreset>('over_shoulder');
   const [cameraPointerLockedUi, setCameraPointerLockedUi] = useState<boolean>(false);
   const cameraTargetPosRef = useRef<THREE.Vector3 | null>(null);
   const cameraLookAtRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.2, 0));
@@ -1007,6 +1018,7 @@ export default function Arena3DPage() {
     pauseArenaRenderRef.current = shouldPause;
     // ล้างปุ่มเดินค้างทันทีเมื่อเปิด/ปิดมินิเกม เพื่อไม่ให้ตัวละครบนเกาะเดินไหลเองตอนกดกลับห้อง!
     keysPressedRef.current = {};
+    globalInputManager.clearAll();
     walkTargetRef.current = null;
     if (wasPaused && !shouldPause && typeof window !== 'undefined') {
       requestAnimationFrame(() => {
@@ -2227,28 +2239,8 @@ export default function Arena3DPage() {
   }, []);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (pauseArenaRenderRef.current) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      keysPressedRef.current[e.code] = true;
-      keysPressedRef.current[e.key.toLowerCase()] = true;
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      keysPressedRef.current[e.code] = false;
-      keysPressedRef.current[e.key.toLowerCase()] = false;
-    };
-    const onBlur = () => {
-      keysPressedRef.current = {};
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
     return () => {
       stopBgm();
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -2411,13 +2403,12 @@ export default function Arena3DPage() {
     for (const cid of candidateIds) {
       if (cid && cid > 0) {
         const found = meshes.find((m) => m.id === cid);
-        if (found) {
-          return (found.charParts?.riderGroup as THREE.Object3D | undefined) ?? found.rootGroup;
+        if (found?.rootGroup) {
+          return found.rootGroup as THREE.Object3D;
         }
       }
     }
-    const first = meshes[0];
-    return (first?.charParts?.riderGroup as THREE.Object3D | undefined) ?? first?.rootGroup ?? null;
+    return (meshes[0]?.rootGroup as THREE.Object3D | undefined) ?? null;
   }, []);
 
   const focusOnCharacter = useCallback(
@@ -2425,9 +2416,7 @@ export default function Arena3DPage() {
       const charObj = charMeshesRef.current.find((c) => c.id === playerId);
       if (!charObj) return;
       if (cameraModeRef.current === 'follow' || cameraModeRef.current === 'closeup') {
-        const targetObj =
-          (charObj.charParts?.riderGroup as THREE.Object3D | undefined) ?? charObj.rootGroup;
-        cameraCtrlRef.current?.setMode(cameraModeRef.current, targetObj);
+        cameraCtrlRef.current?.setMode(cameraModeRef.current, charObj.rootGroup);
         return;
       }
       const pos = charObj.rootGroup.position;
@@ -2686,6 +2675,7 @@ export default function Arena3DPage() {
     (nextMode: CameraMode, preferredPlayerId?: number | null) => {
       cameraModeRef.current = nextMode;
       setCameraModeUi(nextMode);
+      gameUiStore.setCameraState({ cameraMode: nextMode });
       cameraTargetPosRef.current = null;
       const ctrl = cameraCtrlRef.current;
       const orbit = controlsRef.current;
@@ -2721,6 +2711,7 @@ export default function Arena3DPage() {
     (nextPreset: CameraStylePreset) => {
       cameraPresetRef.current = nextPreset;
       setCameraPresetUi(nextPreset);
+      gameUiStore.setCameraState({ cameraPreset: nextPreset });
       cameraCtrlRef.current?.applyPreset(nextPreset);
       if (cameraModeRef.current === 'overview') {
         handleSwitchCameraMode('follow');
@@ -2965,10 +2956,12 @@ export default function Arena3DPage() {
       onModeChange: (nextMode) => {
         cameraModeRef.current = nextMode;
         setCameraModeUi(nextMode);
+        gameUiStore.setCameraState({ cameraMode: nextMode });
         controls.enabled = nextMode === 'overview';
       },
       onPointerLockChange: (locked) => {
         setCameraPointerLockedUi(locked);
+        gameUiStore.setCameraState({ pointerLocked: locked });
       },
     });
     cameraCtrlRef.current = cameraController;
@@ -3949,86 +3942,88 @@ export default function Arena3DPage() {
     // - หากผู้เล่นมีสัตว์เลี้ยง -> ส่งน้องสัตว์เลี้ยง 3D ออกมาวิ่งในลู่แทน!
     // - หากยังไม่มีสัตว์เลี้ยง -> วางป้ายประจำตัว 3D ในลู่แทน!
     const TOP7_LANE_ORDER = [3, 2, 4, 1, 5, 0, 6];
-    activeChasers.forEach((chaser, slotIdx) => {
-      const trueRankIdx = rankedPlayers.findIndex((r) => r.id === chaser.id);
-      const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
-      const pt = trackCurve.getPointAt(t);
-      const tan = trackCurve.getTangentAt(t);
-      const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-      const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
-      const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
-      const laneSpread = laneCenterRatio * (trackWidth - 1.35);
-      const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
-      tokenPos.y = 0.2;
-      const laneFacing = Math.atan2(-tan.z, tan.x);
+    if (TYCOON_FEATURE_ENABLED) {
+      activeChasers.forEach((chaser, slotIdx) => {
+        const trueRankIdx = rankedPlayers.findIndex((r) => r.id === chaser.id);
+        const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
+        const pt = trackCurve.getPointAt(t);
+        const tan = trackCurve.getTangentAt(t);
+        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+        const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
+        const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
+        const laneSpread = laneCenterRatio * (trackWidth - 1.35);
+        const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
+        tokenPos.y = 0.2;
+        const laneFacing = Math.atan2(-tan.z, tan.x);
 
-      const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
-      const tokenGroup = new THREE.Group();
-      tokenGroup.position.copy(tokenPos);
+        const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
+        const tokenGroup = new THREE.Group();
+        tokenGroup.position.copy(tokenPos);
 
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: tokenColor,
-        transparent: true,
-        opacity: 0.78,
-        side: THREE.DoubleSide,
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: tokenColor,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+        });
+        const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
+        laneRing.rotation.x = -Math.PI / 2;
+        laneRing.position.y = 0.03;
+        tokenGroup.add(laneRing);
+
+        const resolvedPetType =
+          chaser.equipPetGear && chaser.equipPetGear !== 'pet_none' && chaser.equipPetGear !== 'none'
+            ? chaser.equipPetGear
+            : chaser.petType && chaser.petType !== 'none' && chaser.petType !== 'pet_none'
+              ? chaser.petType
+              : 'none';
+        const runnerPetParts =
+          resolvedPetType !== 'none' ? buildPetMesh(resolvedPetType, chaser.propColors?.pet) : null;
+        let runnerMarkerParts: TrackMarkerParts | null = null;
+
+        if (runnerPetParts) {
+          runnerPetParts.petGroup.scale.setScalar(1.42);
+          runnerPetParts.petGroup.rotation.y = laneFacing;
+          tokenGroup.add(runnerPetParts.petGroup);
+        } else {
+          runnerMarkerParts = buildTrackMarkerMesh(
+            chaser.equipMarker || 'marker_wood',
+            chaser.bandColor || chaser.colorHex || '#FFE600'
+          );
+          runnerMarkerParts.group.scale.setScalar(1.02);
+          runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
+          tokenGroup.add(runnerMarkerParts.group);
+        }
+        scene.add(tokenGroup);
+
+        const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
+        const repIcon = runnerPetParts ? '🐾' : '🪧';
+        const pctVal = Math.round(chaser.progressPct ?? 0);
+        const tokenTagEl = document.createElement('div');
+        tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
+        tokenTagEl.onclick = () => {
+          openEditModal(chaser);
+        };
+        tokenTagEl.innerHTML = `
+          <div class="bg-slate-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border-2 border-sky-300 shadow-[0_2px_8px_rgba(0,0,0,0.6)] hover:scale-105 transition">
+            <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-200">
+              ${repIcon} ${rankBadge} ${chaser.emoji} ${escHtmlTop(chaser.name)} <span class="text-emerald-300">${pctVal}%</span>
+            </span>
+          </div>
+        `;
+        labelsContainer.appendChild(tokenTagEl);
+
+        stepChaserTokens.push({
+          id: chaser.id,
+          group: tokenGroup,
+          petParts: runnerPetParts,
+          markerParts: runnerMarkerParts,
+          ringMat,
+          tagEl: tokenTagEl,
+          pos: tokenPos,
+        });
       });
-      const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
-      laneRing.rotation.x = -Math.PI / 2;
-      laneRing.position.y = 0.03;
-      tokenGroup.add(laneRing);
-
-      const resolvedPetType =
-        chaser.equipPetGear && chaser.equipPetGear !== 'pet_none' && chaser.equipPetGear !== 'none'
-          ? chaser.equipPetGear
-          : chaser.petType && chaser.petType !== 'none' && chaser.petType !== 'pet_none'
-            ? chaser.petType
-            : 'none';
-      const runnerPetParts =
-        resolvedPetType !== 'none' ? buildPetMesh(resolvedPetType, chaser.propColors?.pet) : null;
-      let runnerMarkerParts: TrackMarkerParts | null = null;
-
-      if (runnerPetParts) {
-        runnerPetParts.petGroup.scale.setScalar(1.42);
-        runnerPetParts.petGroup.rotation.y = laneFacing;
-        tokenGroup.add(runnerPetParts.petGroup);
-      } else {
-        runnerMarkerParts = buildTrackMarkerMesh(
-          chaser.equipMarker || 'marker_wood',
-          chaser.bandColor || chaser.colorHex || '#FFE600'
-        );
-        runnerMarkerParts.group.scale.setScalar(1.02);
-        runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
-        tokenGroup.add(runnerMarkerParts.group);
-      }
-      scene.add(tokenGroup);
-
-      const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
-      const repIcon = runnerPetParts ? '🐾' : '🪧';
-      const pctVal = Math.round(chaser.progressPct ?? 0);
-      const tokenTagEl = document.createElement('div');
-      tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
-      tokenTagEl.onclick = () => {
-        openEditModal(chaser);
-      };
-      tokenTagEl.innerHTML = `
-        <div class="bg-slate-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border-2 border-sky-300 shadow-[0_2px_8px_rgba(0,0,0,0.6)] hover:scale-105 transition">
-          <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-200">
-            ${repIcon} ${rankBadge} ${chaser.emoji} ${escHtmlTop(chaser.name)} <span class="text-emerald-300">${pctVal}%</span>
-          </span>
-        </div>
-      `;
-      labelsContainer.appendChild(tokenTagEl);
-
-      stepChaserTokens.push({
-        id: chaser.id,
-        group: tokenGroup,
-        petParts: runnerPetParts,
-        markerParts: runnerMarkerParts,
-        ringMat,
-        tagEl: tokenTagEl,
-        pos: tokenPos,
-      });
-    });
+    }
 
     const foodStallCompetitorList = rankedPlayers.filter((r) => r.isInFoodStall);
     let foodStallIdx = 0;
@@ -4082,16 +4077,28 @@ export default function Arena3DPage() {
           laneTrackT = 0.12;
         } else {
           laneTrackT = Math.max(0.08, Math.min(0.92, 0.08 + (rankedInfo?.progressRatio ?? 0) * 0.84));
+          const pt = trackCurve.getPointAt(laneTrackT);
+          const tan = trackCurve.getTangentAt(laneTrackT);
+          const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+          const laneSlot =
+            rankIndex >= 0 && rankIndex < TOP7_LANE_ORDER.length
+              ? TOP7_LANE_ORDER[rankIndex]
+              : Math.max(0, rankIndex) % laneCount;
+          const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
+          const laneSpread = laneCenterRatio * (trackWidth - 1.5);
+          laneTargetPos.copy(pt).addScaledVector(normal, laneSpread);
+          laneTargetPos.y = 0.2;
+          laneFacingY = Math.atan2(-tan.z, tan.x);
         }
       }
 
       const escapeHtml = (s: string) =>
         s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-      // คำนวณช่องจังหวัดปัจจุบันบนกระดานเกมเศรษฐีทัวร์ทั่วไทย 28 ช่องรอบเกาะ (ใช้ร่วมกันทั้งตัวละครที่ยืนบนช่อง และป้ายปักจองช่องตอนเดินเล่น!)
-      let myBoardSlot = { x: 0, y: 0.46, z: 0, facingY: 0 };
+      // คำนวณช่องจังหวัดปัจจุบันบนกระดานเกมเศรษฐีรอบเกาะ (เมื่อเปิดโหมด Tycoon)
+      let myBoardSlot = { x: laneTargetPos.x, y: 0.46, z: laneTargetPos.z, facingY: laneFacingY };
       let myTileIdx = 0;
-      if (!isLegacySpectator && !isInFoodStall) {
+      if (TYCOON_FEATURE_ENABLED && !isLegacySpectator && !isInFoodStall) {
         const myTycoon = tycoonPlayersRef.current.find((tp) => tp.userId === p.id);
         myTileIdx = myTycoon ? myTycoon.currentTile : 0;
         const boardOccupants = players
@@ -4107,13 +4114,15 @@ export default function Arena3DPage() {
         myBoardSlot = getIslandPawnBoardSlotPos(myTileIdx, slotIdx, Math.max(1, boardOccupants.length));
       }
 
-      // เมื่อผู้เล่นกด "🚩 ปักป้ายเดินเที่ยว" ออกมาเดินเล่นลานกลางเกาะ -> ปักป้าย 3D ประจำตัวจองไว้บนช่องจังหวัดของตัวเอง!
+      // เมื่อผู้เล่นกด "🚩 เดินเล่น" ออกมานอกลู่ -> ปักป้าย 3D ประจำตัวจองไว้บนลู่/ช่องกระดานของตัวเอง!
       if (isRoamingCompetitor && !isInFoodStall) {
         const markerParts = buildTrackMarkerMesh(
           p.equipMarker || 'marker_wood',
           p.bandColor || p.colorHex || '#FFE600'
         );
-        const signPos = new THREE.Vector3(myBoardSlot.x, myBoardSlot.y - 0.14, myBoardSlot.z);
+        const signPos = TYCOON_FEATURE_ENABLED
+          ? new THREE.Vector3(myBoardSlot.x, myBoardSlot.y - 0.14, myBoardSlot.z)
+          : new THREE.Vector3(laneTargetPos.x, 0.2, laneTargetPos.z);
         markerParts.group.position.copy(signPos);
         markerParts.group.scale.setScalar(0.88);
         markerParts.group.rotation.y = -Math.PI * 0.42;
@@ -4129,10 +4138,13 @@ export default function Arena3DPage() {
         markerTagEl.onclick = () => {
           focusOnCharacter(p.id);
         };
+        const slotBadgeHtml = TYCOON_FEATURE_ENABLED
+          ? ` • <span data-roam-tile class="text-cyan-300">#${myTileIdx} ${escapeHtml(tileDef.shortName)}</span>`
+          : '';
         markerTagEl.innerHTML = `
           <div class="bg-amber-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border border-amber-300 shadow-md hover:scale-105 transition">
             <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[9.5px] text-amber-200">
-              🚩 ปักป้าย ${p.emoji} ${escapeHtml(p.name)} • <span data-roam-tile class="text-cyan-300">#${myTileIdx} ${escapeHtml(tileDef.shortName)}</span>
+              🚩 ปักป้าย ${p.emoji} ${escapeHtml(p.name)}${slotBadgeHtml}
             </span>
           </div>
         `;
@@ -4167,8 +4179,8 @@ export default function Arena3DPage() {
         const dist = trackWidth / 2 + 3.4 + row * 2.6;
         targetPos.set(ptX, 0.2, side * dist);
         facingY = side > 0 ? -Math.PI * 0.36 : -Math.PI * 0.56;
-      } else if (!isInFoodStall) {
-        // วางตัวละคร 3D จริงของผู้เล่นลงบนช่องจังหวัดกว้างพิเศษบนกระดานเกมเศรษฐีรอบเกาะ!
+      } else if (TYCOON_FEATURE_ENABLED && !isInFoodStall) {
+        // วางตัวละคร 3D จริงของผู้เล่นลงบนช่องกระดานเกมเศรษฐีรอบเกาะ!
         targetPos.set(myBoardSlot.x, myBoardSlot.y, myBoardSlot.z);
         facingY = myBoardSlot.facingY;
       }
@@ -4228,6 +4240,7 @@ export default function Arena3DPage() {
         rootGroup.scale.setScalar(rankScale);
       }
       rootGroup.userData.playerId = p.id;
+      rootGroup.userData.riderGroup = charParts.riderGroup;
 
       const petType =
         p.equipPetGear && p.equipPetGear !== 'pet_none'
@@ -4519,10 +4532,6 @@ export default function Arena3DPage() {
       void claimBeachCoinRef.current(coinObj.index, tok);
     };
 
-    let frameId: number;
-    let elapsed = 0;
-    let frameCounter = 0;
-    const clock = new THREE.Clock();
     const tempProjVec = new THREE.Vector3();
     const tempSkyCol = new THREE.Color();
     const tempLightCol = new THREE.Color();
@@ -4550,16 +4559,12 @@ export default function Arena3DPage() {
       cameraController.setTarget(initialCamTarget, { immediate: true });
     }
 
-    const animate = () => {
-      frameId = requestAnimationFrame(animate);
-      frameCounter++;
-      // หยุดเรนเดอร์ฉากสนามด้านหลังชั่วคราวเมื่อพับแท็บ, เปิดหน้าแต่งตัวเต็มจอ, หรือหน้าล็อกอิน เพื่อไม่ให้การ์ดจอทำงานซ้อน 2 WebGL พร้อมกัน!
-      if ((typeof document !== 'undefined' && document.hidden) || (pauseArenaRenderRef.current && frameCounter > 30)) {
-        clock.getDelta();
-        return;
-      }
-      const delta = Math.min(0.05, clock.getDelta());
-      elapsed += delta;
+    const islandLoop = new GameLoop({
+      maxDeltaSec: 0.05,
+      shouldPause: (fc) =>
+        (typeof document !== 'undefined' && document.hidden) ||
+        (pauseArenaRenderRef.current && fc > 30),
+      onFrame: (delta, elapsed, _loopNowPerfMs, frameCounter) => {
 
       const walkerMesh =
         walkingSpectatorIdRef.current !== null
@@ -4821,18 +4826,14 @@ export default function Arena3DPage() {
           plumbobMesh.rotation.y = elapsed * 2.4;
         }
         if (activeWalkerId === c.id) {
-          const keys = keysPressedRef.current;
-          const inputRight =
-            (keys['KeyD'] || keys['ArrowRight'] || keys['d'] || keys['arrowright'] ? 1 : 0) -
-            (keys['KeyA'] || keys['ArrowLeft'] || keys['a'] || keys['arrowleft'] ? 1 : 0);
-          const inputForward =
-            (keys['KeyW'] || keys['ArrowUp'] || keys['w'] || keys['arrowup'] ? 1 : 0) -
-            (keys['KeyS'] || keys['ArrowDown'] || keys['s'] || keys['arrowdown'] ? 1 : 0);
+          const { right: inputRight, forward: inputForward } =
+            globalInputManager.getCombinedMoveAxes();
+          const isSprintHeld = globalInputManager.isActionHeld('sprint');
           let dx = 0;
           let dz = 0;
           let isWalking = false;
 
-          if (inputRight !== 0 || inputForward !== 0) {
+          if (Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04) {
             walkTargetRef.current = null;
             const camForward = new THREE.Vector3();
             camera.getWorldDirection(camForward);
@@ -4842,8 +4843,9 @@ export default function Arena3DPage() {
             const camRight = new THREE.Vector3(-camForward.z, 0, camForward.x).normalize();
             const moveVec = new THREE.Vector3()
               .addScaledVector(camRight, inputRight)
-              .addScaledVector(camForward, inputForward)
-              .normalize();
+              .addScaledVector(camForward, inputForward);
+            const moveLen = moveVec.length();
+            if (moveLen > 1) moveVec.divideScalar(moveLen);
             dx = moveVec.x;
             dz = moveVec.z;
             isWalking = true;
@@ -4861,7 +4863,7 @@ export default function Arena3DPage() {
           }
 
           if (isWalking) {
-            const speed = 0.16;
+            const speed = isSprintHeld ? 0.23 : 0.16;
             const minBeachX = islandCenterX - islandW / 2 + 1.8;
             const maxBeachX = islandCenterX + islandW / 2 - 1.8;
             const maxBeachZ = islandD / 2 - 1.8;
@@ -6021,11 +6023,10 @@ export default function Arena3DPage() {
           cameraController.update(delta);
         }
       } else {
-        // MMORPG Follow or Cinematic Close-up mode: keep target synced to active walker if walking
+        // Third-Person Follow or Close-up mode: keep target synced to active walker if walking
         if (walkingSpectatorIdRef.current !== null) {
           const wMesh = meshes.find((m) => m.id === walkingSpectatorIdRef.current);
-          const wTarget =
-            (wMesh?.charParts?.riderGroup as THREE.Object3D | undefined) ?? wMesh?.rootGroup ?? null;
+          const wTarget = (wMesh?.rootGroup as THREE.Object3D | undefined) ?? null;
           if (wTarget && cameraController.getTarget() !== wTarget) {
             cameraController.setTarget(wTarget);
           }
@@ -6039,8 +6040,9 @@ export default function Arena3DPage() {
       }
 
       renderer.render(scene, camera);
-    };
-    animate();
+      },
+    });
+    islandLoop.start();
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -6236,7 +6238,7 @@ export default function Arena3DPage() {
       } catch {
         // ignore
       }
-      cancelAnimationFrame(frameId);
+      islandLoop.dispose();
       fortuneBoothController.dispose();
       stepTrackBannerTagEl.remove();
       finishersPodiumTagEl.remove();
@@ -7534,8 +7536,11 @@ export default function Arena3DPage() {
 
   return (
     <div className={`w-full h-dvh overflow-hidden relative ${shakeScreen ? 'shake-active' : ''}`}>
-      <div ref={canvasRef} className="fixed inset-0 w-full h-full z-[1] touch-none cursor-grab active:cursor-grabbing" />
-      <div ref={labelsRef} className="fixed inset-0 pointer-events-none z-10 overflow-hidden" />
+      <GameCanvas
+        canvasContainerRef={canvasRef}
+        labelsContainerRef={labelsRef}
+        shouldIgnoreKeyboard={() => pauseArenaRenderRef.current || isEditingQuickStatusRef.current}
+      />
 
       <header ref={headerRef} className="fixed top-2 sm:top-3 left-2 sm:left-3 right-2 sm:right-3 pt-safe z-30 pointer-events-none flex flex-nowrap md:flex-wrap items-center justify-between gap-1.5 sm:gap-2">
         <div className="rpg-banner rounded-xl sm:rounded-2xl px-2.5 sm:px-3.5 py-1.5 sm:py-2 pointer-events-auto flex items-center gap-2 sm:gap-2.5 min-w-0">
@@ -7851,202 +7856,37 @@ export default function Arena3DPage() {
         );
       })()}
 
-      <aside
-        className={`fixed top-16 md:top-20 right-2 sm:right-3 bottom-24 md:bottom-3 w-[345px] max-w-[calc(100vw-16px)] z-20 flex flex-col gap-3 transition-transform duration-300 pointer-events-none ${isDrawerOpen ? 'translate-x-0' : 'translate-x-[120%]'
-          }`}
-      >
-        <div className="rpg-panel rounded-2xl p-3.5 pointer-events-auto flex flex-col max-h-[52%]">
-          <div className="flex items-center justify-between pb-2 mb-2 border-b-2 border-amber-500/40 shrink-0 gap-1">
-            <h2 className="font-[family-name:var(--font-kanit)] font-extrabold text-base text-amber-300 flex items-center gap-1.5">
-              <span>🏆 อันดับ Step Challenge</span>
-            </h2>
-            <div className="flex items-center gap-1">
-              <span
-                className="text-[10px] font-extrabold bg-amber-400 text-black px-2 py-0.5 rounded-full"
-                title={`เป้ารวมซีซั่น: ${(activeSeason?.stepTarget || 300000).toLocaleString()} ก้าว`}
-              >
-                👟 {((activeSeason?.stepTarget || 300000) / 1000).toFixed(0)}k ก้าว
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setAdminStepTargetInput(String(activeSeason?.stepTarget || 300000));
-                  setAdminPinInput('');
-                  setAdminStepError('');
-                  setIsStepAdminOpen(true);
-                }}
-                className="w-6 h-6 rounded-full bg-slate-800 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/60 text-[11px] flex items-center justify-center cursor-pointer transition"
-                title="Admin: ปรับเป้าก้าวเดินประจำซีซั่น"
-              >
-                ⚙️
-              </button>
-            </div>
-          </div>
-          <div className="overflow-y-auto space-y-2 pr-1">
-            {rankedPlayers.length === 0 ? (
-              <p className="text-xs text-center py-4 font-bold text-amber-100/70">
-                ยังไม่มีผู้กล้าในสนาม กด &quot;+ สร้างผู้กล้า&quot; ได้เลย!
-              </p>
-            ) : (
-              rankedPlayers.map((p, idx) => {
-                const isFirst = idx === 0;
-                const isLast = idx === rankedPlayers.length - 1 && rankedPlayers.length > 1;
-                const pctVal = p.progressPct ?? 0;
-                const gMeta = getGoalTypeMeta(p.goalType);
-                const pBoost = resolvePowerBoostMeta(p.cheerCount ?? 0, p.temptCount ?? 0);
+      <IslandScoreboardDrawer
+        isOpen={isDrawerOpen}
+        rankedPlayers={rankedPlayers}
+        activeSeason={activeSeason}
+        activeQuestTagByUserId={activeQuestTagByUserId}
+        onOpenStepAdmin={() => {
+          setAdminStepTargetInput(String(activeSeason?.stepTarget || 300000));
+          setAdminPinInput('');
+          setAdminStepError('');
+          setIsStepAdminOpen(true);
+        }}
+        onFocusPlayer={focusOnCharacter}
+        onCloseMobileDrawer={() => setIsDrawerOpen(false)}
+      />
 
-                return (
-                  <div
-                    key={p.id}
-                    onClick={() => {
-                      focusOnCharacter(p.id);
-                      if (window.innerWidth < 768) setIsDrawerOpen(false);
-                    }}
-                    className={`rounded-xl p-2 flex items-center justify-between gap-2 cursor-pointer hover:translate-x-0.5 transition border-2 ${isFirst
-                      ? 'bg-amber-500/25 border-amber-300'
-                      : p.isInFoodStall || isLast
-                        ? 'bg-rose-900/40 border-rose-500/60'
-                        : 'bg-slate-900/80 border-slate-700'
-                      }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-6 h-6 rounded-lg bg-amber-400 text-black font-[family-name:var(--font-kanit)] font-extrabold text-xs flex items-center justify-center shrink-0">
-                        {idx + 1}
-                      </span>
-                      <span className="text-xl shrink-0">{p.emoji}</span>
-                      <div className="min-w-0">
-                        <div className="font-extrabold text-xs text-amber-100 truncate flex items-center gap-1">
-                          <span>{p.name}</span>
-                          <span>{isFirst ? '👑' : isLast ? '💀' : ''}</span>
-                          {p.isRoaming && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-cyan-700 text-cyan-100 border border-cyan-300 shrink-0">
-                              🚩 เดินเล่น
-                            </span>
-                          )}
-                          {p.isInFoodStall && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-rose-600 text-amber-100 border border-amber-300 shrink-0">
-                              🍖 ซุ้มอาหาร
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] font-semibold text-amber-200/80 flex flex-wrap items-center gap-1">
-                          <span className="px-1 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 font-bold">
-                            👟 {(p.stepCount ?? 0).toLocaleString()} ก้าว
-                          </span>
-                          {activeQuestTagByUserId[p.id] && (
-                            <span className="px-1 rounded bg-amber-950/75 text-amber-200 border border-amber-500/40 truncate max-w-[140px]">
-                              📜 {activeQuestTagByUserId[p.id]}
-                            </span>
-                          )}
-                          {pBoost.netPower !== 0 && (
-                            <span
-                              className={`px-1.5 rounded-full border text-[9px] font-extrabold ${pBoost.badgeBgClass}`}
-                            >
-                              {pBoost.shortLabel}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div
-                        className={`font-[family-name:var(--font-kanit)] font-extrabold text-sm ${pctVal < 0 ? 'text-rose-400' : 'text-emerald-400'
-                          }`}
-                      >
-                        {pctVal}%
-                      </div>
-                      <div className="text-[9px] font-bold text-amber-300/80">💰 {p.points ?? 100}</div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </aside>
-
-      {/* Compact Corner MMORPG Camera Mode & Style Switcher UI */}
-      {!isJoinOpen && !games.isAnyGameOpen && (
-        <div className="fixed top-[58px] md:top-[68px] left-2 sm:left-3 z-20 flex flex-col items-start gap-1 pointer-events-auto select-none">
-          <div className="rpg-panel rounded-xl p-1 flex items-center gap-0.5 shadow-lg">
-            <span className="text-[11px] px-1" title="โหมดมุมกล้อง 3D">
-              🎥
-            </span>
-            {(
-              [
-                { id: 'follow', label: 'Follow', title: 'มุมมองตามหลังตัวละคร (คลิกขวาค้าง/นิ้วลากหมุน 360°)' },
-                { id: 'closeup', label: 'Close-up', title: 'ซูมดูใบหน้า/ชุด/สัตว์ขี่ด้านหน้า (FOV 35°)' },
-                { id: 'overview', label: 'Overview', title: 'มุมสูงเห็นภาพรวมทั้งเกาะและกระดาน' },
-              ] as const
-            ).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                title={m.title}
-                onClick={() => handleSwitchCameraMode(m.id)}
-                className={`px-2 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-extrabold transition cursor-pointer ${
-                  cameraModeUi === m.id
-                    ? 'bg-amber-400 text-slate-950 shadow-[0_1px_0_#000]'
-                    : 'text-amber-100/85 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          {cameraModeUi !== 'overview' && (
-            <div className="rpg-panel rounded-xl p-1 flex items-center gap-1 shadow-md">
-              <button
-                type="button"
-                title="สไตล์ Dragon Nest: FOV 55° + กล้องเยื้องไหล่ขวา (shoulderOffsetX = 0.6)"
-                onClick={() => handleSwitchCameraPreset('dragon_nest')}
-                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
-                  cameraPresetUi === 'dragon_nest'
-                    ? 'bg-emerald-400 text-slate-950'
-                    : 'text-emerald-200/80 hover:bg-slate-800'
-                }`}
-              >
-                🐉 DN
-              </button>
-              <button
-                type="button"
-                title="สไตล์ Dekaron: ตัวละครกลางจอเป๊ะ (shoulderOffsetX = 0) + ซูมมุมกว้าง"
-                onClick={() => handleSwitchCameraPreset('dekaron')}
-                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
-                  cameraPresetUi === 'dekaron'
-                    ? 'bg-sky-400 text-slate-950'
-                    : 'text-sky-200/80 hover:bg-slate-800'
-                }`}
-              >
-                ⚔️ Dekaron
-              </button>
-              <button
-                type="button"
-                title="ทดสอบเอฟเฟกต์ Action Zoom + FOV + Camera Shake"
-                onClick={() => cameraCtrlRef.current?.triggerActionZoom(1.2, 480)}
-                className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-500/85 hover:bg-rose-400 text-white cursor-pointer transition"
-              >
-                💥 Action
-              </button>
-              {cameraModeUi === 'follow' && (
-                <button
-                  type="button"
-                  title="โหมดแอ็กชัน Pointer Lock บน PC (กด Esc เพื่อปลดเมาส์)"
-                  onClick={() => cameraCtrlRef.current?.togglePointerLock()}
-                  className={`hidden md:inline-block px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
-                    cameraPointerLockedUi
-                      ? 'bg-amber-300 text-black'
-                      : 'bg-slate-800 text-amber-200 hover:bg-slate-700'
-                  }`}
-                >
-                  {cameraPointerLockedUi ? '🔓 Locked' : '🎯 Aim'}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      <CameraToggleHud
+        visible={!isJoinOpen && !games.isAnyGameOpen}
+        cameraMode={cameraModeUi}
+        cameraPreset={cameraPresetUi}
+        pointerLocked={cameraPointerLockedUi}
+        canStartFreeWalk={
+          walkingSpectatorId === null &&
+          Boolean(players.find((pl) => pl.id === currentUserId && pl.role !== 'spectator'))
+        }
+        togglingRoam={togglingRoam}
+        onSelectMode={(mode) => handleSwitchCameraMode(mode)}
+        onSelectPreset={(preset) => handleSwitchCameraPreset(preset)}
+        onTriggerActionZoom={() => cameraCtrlRef.current?.triggerActionZoom(1.2, 480)}
+        onTogglePointerLock={() => cameraCtrlRef.current?.togglePointerLock()}
+        onStartFreeWalk={handleToggleRoam}
+      />
 
       {walkingSpectatorId === null && (
         <div className="fixed bottom-3 left-3 z-20 pointer-events-none hidden xl:block">
@@ -8062,44 +7902,13 @@ export default function Arena3DPage() {
         </div>
       )}
 
-      {/* Bottom-Right RPG Progress Bar HUD for Competitor (matching Reference Image 2) */}
-      {(() => {
-        const me = rankedPlayers.find((pl) => pl.id === currentUserId);
-        if (!me) return null;
-        const pct = me.progressPct ?? 0;
-        const gMeta = getGoalTypeMeta(me.goalType);
-        return (
-          <div
-            onClick={() => setActionTargetPlayer(me)}
-            title="คลิกเพื่อดูเกจพลัง +/- ประจำวันของคุณ"
-            className={`fixed right-3 z-20 pointer-events-auto flex-col gap-1.5 w-[300px] rpg-panel rounded-2xl p-3 cursor-pointer hover:brightness-110 transition ${walkingSpectatorId !== null
-              ? 'hidden xl:flex bottom-20'
-              : 'hidden lg:flex bottom-3'
-              }`}
-          >
-            <div className="flex items-center justify-between text-xs font-extrabold text-amber-200">
-              <span>
-                {me.emoji} {me.name} • 👟 Step Challenge
-              </span>
-              <span className="text-emerald-400">{pct}%</span>
-            </div>
-            <div className="w-full h-3.5 bg-slate-950 border-2 border-amber-500 rounded-full overflow-hidden">
-              <div
-                className="h-full transition-all duration-500 bg-gradient-to-r from-lime-400 via-emerald-400 to-amber-400"
-                style={{ width: `${Math.max(5, Math.min(100, Math.max(0, pct)))}%` }}
-              />
-            </div>
-            <div className="flex items-center justify-between text-[10px] font-bold text-amber-100/85">
-              <span>👟 {(me.stepCount ?? 0).toLocaleString()} / {(me.stepTarget ?? activeSeason?.stepTarget ?? 300000).toLocaleString()} ก้าว</span>
-              {activeQuestTagByUserId[me.id] && (
-                <span className="text-amber-300 truncate max-w-[180px]">
-                  📜 {activeQuestTagByUserId[me.id]}
-                </span>
-              )}
-            </div>
-          </div>
-        );
-      })()}
+      <CompetitorProgressHud
+        me={rankedPlayers.find((pl) => pl.id === currentUserId)}
+        defaultStepTarget={activeSeason?.stepTarget ?? 300000}
+        isWalkingFree={walkingSpectatorId !== null}
+        questTag={currentUserId !== null ? activeQuestTagByUserId[currentUserId] : undefined}
+        onInspectPlayer={(pl) => setActionTargetPlayer(pl as Player)}
+      />
 
       {isFeedbackOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
@@ -9617,342 +9426,153 @@ export default function Arena3DPage() {
         );
       })()}
 
-      {walkingSpectatorId !== null && (
-        <div className="fixed bottom-3 sm:bottom-4 pb-safe left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 max-w-[95vw]">
-          {nearbySpectator && (
-            <div className="flex flex-col items-center gap-2">
-              {isPairMenuOpen && (
-                <div className="neo-card bg-white rounded-2xl p-2.5 space-y-2 shadow-[4px_4px_0px_#18181B]">
-                  {(() => {
-                    const nearMesh = charMeshesRef.current.find((m) => m.id === nearbySpectator.id);
-                    if (!nearMesh) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const walker = players.find((pl) => pl.id === walkingSpectatorId);
-                          setPairedActivities((prev) => {
-                            const next = {
-                              ...prev,
-                              [walkingSpectatorId]: {
-                                animType: nearMesh.workoutType,
-                                label: nearMesh.activityLabel,
-                              },
-                            };
-                            try {
-                              localStorage.setItem(
-                                `waist_paired_activities_${getBangkok7AmDayKey()}`,
-                                JSON.stringify(next)
-                              );
-                            } catch {
-                              // ignore
-                            }
-                            return next;
-                          });
-                          setIsPairMenuOpen(false);
-                          broadcastRealtimeEvent('activity', {
-                            userId: walkingSpectatorId,
-                            animType: nearMesh.workoutType,
-                            label: nearMesh.activityLabel,
-                          });
-                          confetti({ particleCount: 40, spread: 55, origin: { y: 0.7 } });
-                          showToast(
-                            '👯',
-                            'ก๊อปปี้ท่าเพื่อนสำเร็จ!',
-                            `${walker?.name || ''} ทำ ${nearMesh.activityLabel} ตาม ${nearbySpectator.name} แล้ว!`
-                          );
-                        }}
-                        className="w-full border-2 border-black bg-[#38BDF8] hover:bg-[#7dd3fc] text-black rounded-xl px-3 py-2 text-xs font-extrabold cursor-pointer transition"
-                      >
-                        👯 ทำตาม {nearbySpectator.name}: {nearMesh.activityLabel}
-                      </button>
-                    );
-                  })()}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                    {GROUP_PAIR_ACTIVITIES.map((act) => (
-                      <button
-                        key={act.animType}
-                        type="button"
-                        onClick={() => {
-                          if (games.handlePairActivityClick(act.animType, nearbySpectator.name)) {
-                            setIsPairMenuOpen(false);
-                            return;
-                          }
-                          const walker = players.find((pl) => pl.id === walkingSpectatorId);
-                          setPairedActivities((prev) => {
-                            const next = {
-                              ...prev,
-                              [walkingSpectatorId]: { animType: act.animType, label: act.label },
-                              [nearbySpectator.id]: { animType: act.animType, label: act.label },
-                            };
-                            try {
-                              localStorage.setItem(
-                                `waist_paired_activities_${getBangkok7AmDayKey()}`,
-                                JSON.stringify(next)
-                              );
-                            } catch {
-                              // ignore
-                            }
-                            return next;
-                          });
-                          setIsPairMenuOpen(false);
-                          broadcastRealtimeEvent('activity', {
-                            updates: {
-                              [walkingSpectatorId]: { animType: act.animType, label: act.label },
-                              [nearbySpectator.id]: { animType: act.animType, label: act.label },
-                            },
-                          });
-                          confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
-                          showToast(
-                            '🤝',
-                            'ตั้งวงทำกิจกรรมคู่!',
-                            `${walker?.name || ''} ชวน ${nearbySpectator.name} มา${act.label}`
-                          );
-                        }}
-                        className={`border-2 border-black rounded-xl px-2.5 py-1.5 text-xs font-extrabold cursor-pointer transition ${act.animType === 'volleyball'
-                          ? 'bg-gradient-to-r from-amber-300 via-orange-400 to-rose-400 text-black hover:brightness-105 shadow'
-                          : act.animType === 'picnic_shabu'
-                            ? 'bg-gradient-to-r from-orange-300 via-amber-300 to-red-400 text-black hover:brightness-105 shadow'
-                            : act.animType === 'play_cards'
-                              ? 'bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300 text-black hover:brightness-105 shadow'
-                              : 'bg-[#FEF08A] hover:bg-[#FFE600] text-black'
-                          }`}
-                      >
-                        {games.formatPairActivityLabel(act.animType, act.label)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+      <VirtualGamepad
+        visible={
+          walkingSpectatorId !== null &&
+          !games.isAnyGameOpen &&
+          !isJoinOpen &&
+          !isPetCafeOpen &&
+          !isQuestBoardOpen &&
+          !isFortuneOpen &&
+          !festival.isModalOpen
+        }
+        mode="island"
+        showPortraitHint={false}
+        onEmotePress={() =>
+          openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
+        }
+        onInteractPress={() => {
+          if (fishingPhase === 'waiting' || fishingPhase === 'bite') {
+            reelInFish();
+          } else if (isNearOcean && fishingPhase === 'idle') {
+            startFishing();
+          } else if (isNearCafe) {
+            setIsPetCafeOpen(true);
+          } else if (isNearFortune) {
+            setIsFortuneOpen(true);
+          } else if (isNearQuestBoard) {
+            openQuestBoard(null);
+          } else if (isNearGuard) {
+            openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2);
+          } else if (nearbySpectator) {
+            setIsPairMenuOpen((v) => !v);
+          }
+        }}
+      />
 
-          {/* แถวปุ่มกิจกรรมใกล้ตัวแบบแนวนอน 1 แถว (ไม่ซ้อนสูงบังจอบนมือถือ และซ่อนอัตโนมัติตอนกำลังตกปลา/ดูผลปลา) */}
-          {fishingPhase === 'idle' && !fishingResult && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-[94vw]">
-              {nearbySpectator && (
-                <button
-                  type="button"
-                  onClick={() => setIsPairMenuOpen((v) => !v)}
-                  className="neo-btn bg-[#FF4D8D] text-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-                >
-                  🤝 ชวน {nearbySpectator.emoji} {nearbySpectator.name}
-                  <span className="hidden sm:inline"> ทำกิจกรรม!</span>
-                </button>
-              )}
-
-              {!isPairMenuOpen && isNearGuard && (
-                <button
-                  type="button"
-                  onClick={() => openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2)}
-                  className="neo-btn bg-gradient-to-r from-rose-500 via-fuchsia-500 to-amber-400 text-white border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-                >
-                  😈 แกล้งพี่ยาม!
-                </button>
-              )}
-
-              <GameProximityActions
-                games={games}
-                isPairMenuOpen={isPairMenuOpen}
-                isNearGuard={isNearGuard}
-                isNearFoodStall={isNearFoodStall}
-              />
-
-              {!isPairMenuOpen && isNearCafe && (
-                <button
-                  type="button"
-                  onClick={() => setIsPetCafeOpen(true)}
-                  className="neo-btn bg-gradient-to-r from-pink-400 via-amber-300 to-rose-400 text-stone-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-                >
-                  ☕🐾 คาเฟ่<span className="hidden sm:inline">สัตว์เลี้ยง (Pet Café)!</span>
-                </button>
-              )}
-
-              {!isPairMenuOpen && isNearFortune && (
-                <button
-                  type="button"
-                  onClick={() => setIsFortuneOpen(true)}
-                  className="neo-btn bg-gradient-to-r from-purple-700 via-fuchsia-600 to-amber-400 text-white border-2 border-amber-200 font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#2e1065] whitespace-nowrap"
-                >
-                  🔮 ดูดวงแม่หมอ<span className="hidden sm:inline">จันทรา (ฟรี!)</span>
-                </button>
-              )}
-
-              {!isPairMenuOpen && isNearQuestBoard && (
-                <button
-                  type="button"
-                  onClick={() => openQuestBoard(null)}
-                  className="neo-btn bg-gradient-to-b from-[#ffdf6b] via-[#f5a623] to-[#d97706] text-[#3d1b06] border-2 border-[#fff7d6] font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#5c2d0c] whitespace-nowrap"
-                >
-                  📜 กระดานเควส<span className="hidden sm:inline"> • Mission Board!</span>
-                </button>
-              )}
-
-              {!isPairMenuOpen && isNearOcean && (
-                <button
-                  type="button"
-                  onClick={startFishing}
-                  className="neo-btn bg-gradient-to-r from-sky-400 via-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-                >
-                  🎣 ตกปลา<span className="hidden sm:inline">ริมทะเล!</span>
-                </button>
-              )}
-              <FestivalShoreActions
-                festival={festival}
-                isNearOcean={isNearOcean}
-                fishingPhase={fishingPhase}
-                isPairMenuOpen={isPairMenuOpen}
-              />
-            </div>
-          )}
-
-          {/* การ์ดผลลัพธ์ตกปลาริมทะเล */}
-          {fishingResult && (() => {
-            const rMeta = FISHING_RARITY_META[fishingResult.caught.rarity];
-            return (
-              <div
-                className={`rpg-panel rounded-2xl px-3.5 py-2.5 shadow-2xl border-2 ${rMeta.cardBorderClass} max-w-[92vw] w-[320px] sm:w-[360px]`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-11 h-11 rounded-xl bg-slate-900/90 border-2 border-amber-300/70 flex items-center justify-center text-2xl shrink-0">
-                      {fishingResult.caught.icon}
-                    </div>
-                    <div className="min-w-0">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full border text-[9px] font-extrabold mb-0.5 ${rMeta.badgeClass}`}
-                      >
-                        {rMeta.label}
-                      </span>
-                      <div className="font-[family-name:var(--font-kanit)] font-extrabold text-sm text-amber-200 truncate">
-                        {fishingResult.caught.name}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFishingResult(null)}
-                    className="w-6 h-6 rounded-lg bg-slate-800 hover:bg-rose-600 text-amber-100 text-xs font-extrabold flex items-center justify-center cursor-pointer shrink-0"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <p className="text-[11px] font-semibold text-amber-100/85 mt-1.5 leading-snug">
-                  {fishingResult.caught.desc}
-                </p>
-                <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-amber-500/25">
-                  <div className="text-[11px] font-extrabold">
-                    {fishingResult.coinsEarned > 0 ? (
-                      <span className="text-amber-300">
-                        +{fishingResult.coinsEarned} 💰 ({fishingResult.dailyRewardCount}/{fishingResult.dailyRewardLimit} วันนี้)
-                      </span>
-                    ) : fishingResult.quotaReached ? (
-                      <span className="text-rose-300">
-                        👮 พี่ยามจับได้! ครบ {fishingResult.dailyRewardLimit}/{fishingResult.dailyRewardLimit} ครั้งวันนี้แล้ว (แอบตกปั่นพี่ยามต่อได้!)
-                      </span>
-                    ) : (
-                      <span className="text-cyan-300">โหมดผู้ชม • ล็อกอินเพื่อสะสมเหรียญ!</span>
-                    )}
-                  </div>
-                  {isNearOcean && fishingPhase === 'idle' && (
-                    <button
-                      type="button"
-                      onClick={startFishing}
-                      className="bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-2 border-black rounded-lg px-2.5 py-1 text-[11px] font-extrabold cursor-pointer shrink-0"
-                    >
-                      🎣 ตกอีกรอบ
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-
-          {fishingPhase === 'waiting' && (
-            <div className="flex flex-col items-center gap-1.5">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={reelInFish}
-                  className="neo-btn bg-slate-900/95 hover:bg-slate-800 text-cyan-200 border-2 border-cyan-400 font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-5 py-2 rounded-full cursor-pointer shadow-xl"
-                >
-                  🎣 ดึงเบ็ด <span className="hidden sm:inline opacity-75 text-[11px]">(Space)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={cancelFishing}
-                  className="text-[11px] font-extrabold bg-slate-800/90 hover:bg-rose-600 text-white border border-slate-500 px-3 py-2 rounded-full cursor-pointer"
-                >
-                  ยกเลิก
-                </button>
-              </div>
-              <span className="text-[11px] font-bold text-cyan-100/90 bg-black/55 px-3 py-0.5 rounded-full">
-                👀 รอจนตัวละครสั่นและขึ้น ❗ บนหัวค่อยกดดึง!
-              </span>
-            </div>
-          )}
-
-          {fishingPhase === 'bite' && (
-            <button
-              type="button"
-              onClick={reelInFish}
-              className="neo-btn bg-gradient-to-r from-red-500 via-amber-400 to-yellow-300 text-black border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base px-6 py-2.5 rounded-full cursor-pointer shadow-[0_0_24px_rgba(250,204,21,0.9)] animate-bounce"
-            >
-              ❗ กดดึงเบ็ดเลย!! <span className="hidden sm:inline text-xs">(Space)</span> 🎣
-            </button>
-          )}
-
-          {fishingPhase === 'reeling' && (
-            <div className="bg-slate-950/90 border-2 border-amber-400 rounded-full px-4 py-1.5 text-xs font-extrabold text-amber-200 shadow-xl">
-              🎣 กำลังดึงเบ็ดขึ้นมา...
-            </div>
-          )}
-
-          <div className="neo-card bg-[#18181B] text-white rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-center gap-2">
-            <span className="text-xs font-extrabold text-[#BEF264]">
-              🚩 เดินเล่น: {players.find((pl) => pl.id === walkingSpectatorId)?.emoji}{' '}
-              {players.find((pl) => pl.id === walkingSpectatorId)?.name}
-            </span>
-            <input
-              type="text"
-              maxLength={60}
-              placeholder="💬 พิมพ์คำพูดบนหัว..."
-              value={quickStatusInput}
-              onFocus={() => {
-                isEditingQuickStatusRef.current = true;
-              }}
-              onBlur={() => {
-                isEditingQuickStatusRef.current = false;
-              }}
-              onChange={(e) => handleQuickStatusChange(e.target.value)}
-              className="bg-white text-black placeholder:text-zinc-500 border-2 border-white rounded-lg px-2.5 py-1 text-xs font-semibold w-36 sm:w-44"
-            />
-            <button
-              type="button"
-              onClick={() => openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)}
-              className="bg-[#38BDF8] text-black border-2 border-white rounded-lg px-2.5 py-1 text-xs font-extrabold cursor-pointer"
-              title="สุ่มเปลี่ยนกิจกรรมริมหาด"
-            >
-              🎡 กิจกรรม
-            </button>
-            {(() => {
-              const walker = players.find((pl) => pl.id === walkingSpectatorId);
-              if (!walker || walker.id !== currentUserId || !walker.isRoaming) return null;
-              return (
-                <button
-                  type="button"
-                  onClick={handleToggleRoam}
-                  disabled={togglingRoam}
-                  className="bg-emerald-400 text-black border-2 border-white rounded-lg px-2.5 py-1 text-xs font-extrabold cursor-pointer"
-                  title="เก็บป้ายแล้วพาร่างกลับเข้าลู่วิ่ง"
-                >
-                  🏃 กลับเข้าลู่
-                </button>
+      <IslandProximityHud
+        walkingSpectatorId={walkingSpectatorId}
+        currentUserId={currentUserId}
+        players={players}
+        nearbySpectator={nearbySpectator}
+        nearbyMeshWorkout={(() => {
+          if (!nearbySpectator) return null;
+          const nearMesh = charMeshesRef.current.find((m) => m.id === nearbySpectator.id);
+          return nearMesh
+            ? { animType: nearMesh.workoutType, label: nearMesh.activityLabel }
+            : null;
+        })()}
+        isPairMenuOpen={isPairMenuOpen}
+        isNearGuard={isNearGuard}
+        isNearFoodStall={isNearFoodStall}
+        isNearCafe={isNearCafe}
+        isNearFortune={isNearFortune}
+        isNearQuestBoard={isNearQuestBoard}
+        isNearOcean={isNearOcean}
+        fishingPhase={fishingPhase}
+        fishingResult={fishingResult}
+        quickStatusInput={quickStatusInput}
+        togglingRoam={togglingRoam}
+        games={games}
+        festival={festival}
+        onTogglePairMenu={() => setIsPairMenuOpen((v) => !v)}
+        onCopyNearbyActivity={(animType, label) => {
+          if (walkingSpectatorId === null || !nearbySpectator) return;
+          const walker = players.find((pl) => pl.id === walkingSpectatorId);
+          setPairedActivities((prev) => {
+            const next = {
+              ...prev,
+              [walkingSpectatorId]: { animType, label },
+            };
+            try {
+              localStorage.setItem(
+                `waist_paired_activities_${getBangkok7AmDayKey()}`,
+                JSON.stringify(next)
               );
-            })()}
-          </div>
-        </div>
-      )}
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+          setIsPairMenuOpen(false);
+          broadcastRealtimeEvent('activity', {
+            userId: walkingSpectatorId,
+            animType,
+            label,
+          });
+          confetti({ particleCount: 40, spread: 55, origin: { y: 0.7 } });
+          showToast(
+            '👯',
+            'ก๊อปปี้ท่าเพื่อนสำเร็จ!',
+            `${walker?.name || ''} ทำ ${label} ตาม ${nearbySpectator.name} แล้ว!`
+          );
+        }}
+        onSelectGroupPairActivity={(animType, label) => {
+          if (walkingSpectatorId === null || !nearbySpectator) return;
+          if (games.handlePairActivityClick(animType, nearbySpectator.name)) {
+            setIsPairMenuOpen(false);
+            return;
+          }
+          const walker = players.find((pl) => pl.id === walkingSpectatorId);
+          setPairedActivities((prev) => {
+            const next = {
+              ...prev,
+              [walkingSpectatorId]: { animType, label },
+              [nearbySpectator.id]: { animType, label },
+            };
+            try {
+              localStorage.setItem(
+                `waist_paired_activities_${getBangkok7AmDayKey()}`,
+                JSON.stringify(next)
+              );
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+          setIsPairMenuOpen(false);
+          broadcastRealtimeEvent('activity', {
+            updates: {
+              [walkingSpectatorId]: { animType, label },
+              [nearbySpectator.id]: { animType, label },
+            },
+          });
+          confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
+          showToast(
+            '🤝',
+            'ตั้งวงทำกิจกรรมคู่!',
+            `${walker?.name || ''} ชวน ${nearbySpectator.name} มา${label}`
+          );
+        }}
+        onOpenGuardPrankMenu={() =>
+          openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2)
+        }
+        onOpenPetCafe={() => setIsPetCafeOpen(true)}
+        onOpenFortune={() => setIsFortuneOpen(true)}
+        onOpenQuestBoard={() => openQuestBoard(null)}
+        onStartFishing={startFishing}
+        onReelInFish={reelInFish}
+        onCancelFishing={cancelFishing}
+        onClearFishingResult={() => setFishingResult(null)}
+        onQuickStatusFocusChange={(focused) => {
+          isEditingQuickStatusRef.current = focused;
+        }}
+        onQuickStatusChange={handleQuickStatusChange}
+        onOpenRadialMenu={() =>
+          openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
+        }
+        onToggleRoam={handleToggleRoam}
+      />
 
       {radialMenu && (
         <div

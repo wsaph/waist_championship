@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { preloadBgm, startBgm, stopBgm } from '@/lib/bgm';
+import { preloadBgm, startBgm, stopBgm } from '@/engine/core/audio_manager';
 import { ensureFestivalBgmsRegistered, resolveActiveFestival } from './registry';
 import type {
   FestivalCameraFocusTarget,

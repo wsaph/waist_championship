@@ -3,17 +3,17 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
 import {
   buildCharacterMesh,
   buildCustomGuardCharacter,
   type CharacterMeshParts,
-} from '@/lib/character_3d';
+} from '@/engine/entities/character_entity';
 import {
   getQualityConfig,
   disposeObject3D,
   type QualityMode,
-} from '@/lib/device_perf';
+} from '@/engine/scene/scene_manager';
 import type { VolleyballPlayerSummary } from '@/games/volleyball/VolleyballModal';
 import {
   createShuffledDeck,
@@ -32,7 +32,7 @@ import {
   type CasinoGameType,
   type PlayingCard,
   type GuardMoodMeta,
-} from './modes';
+} from '@/engine/physics/casino_rules';
 
 export interface CardLobbyBroadcastInfo {
   roomCode: string;

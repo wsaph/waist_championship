@@ -17,7 +17,7 @@ export async function resolve(specifier, context, nextResolve) {
   }
   let candidate = null;
   if (specifier.startsWith('@/')) {
-    candidate = new URL(specifier.slice(2), ROOT);
+    const sub = specifier.slice(2); candidate = new URL((sub.startsWith('engine/') || sub.startsWith('network/') || sub.startsWith('store/') || sub.startsWith('types/')) ? 'src/' + sub : sub, ROOT);
   } else if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\\.[a-z0-9]+$/i.test(specifier)) {
     candidate = new URL(specifier, context.parentURL);
   }
@@ -34,7 +34,7 @@ export async function resolve(specifier, context, nextResolve) {
 `;
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`);
 
-const { isViewerLockedOutOfActiveMatch } = await import('../games/islandActorShowcase3d.ts');
+const { isViewerLockedOutOfActiveMatch } = await import('../src/engine/entities/sports_zones_entity.ts');
 const {
   ClientStateInterpolator,
   FootballStateInterpolator,
@@ -42,9 +42,9 @@ const {
   resolveLobbyPresence,
   resolvePenaltyLobbyPresence,
   serializeFootballSnapshot,
-} = await import('../games/shared/realtimeSync.ts');
-const { createMatchState } = await import('../games/volleyball/2d/physics2d.ts');
-const { createInitialFootballMatchState } = await import('../games/soccer/match3v3/physics.ts');
+} = await import('../src/network/realtime_sync.ts');
+const { createMatchState } = await import('../src/engine/physics/volleyball_2d_physics.ts');
+const { createInitialFootballMatchState } = await import('../src/engine/physics/soccer_3v3_physics.ts');
 
 test('isViewerLockedOutOfActiveMatch: never locks out invited guests or same-team partners who are playing locally or listed in roster', () => {
   const startedLobby = {
@@ -322,7 +322,7 @@ test('Lobby broadcast loop guard: serializeLobbySnapshot & memoized soccer avata
 
 test('Instant self-presence on room entry: PenaltyRoomController & VolleyballRoomController emit self immediately without waiting for WebSocket', async () => {
   const { PenaltyRoomController, VolleyballRoomController } = await import(
-    '../games/shared/realtimeSync.ts'
+    '../src/network/realtime_sync.ts'
   );
 
   let penaltyLobbyReceived = null;

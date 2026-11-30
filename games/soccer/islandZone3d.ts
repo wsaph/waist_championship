@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { disposeObject3D } from '@/lib/device_perf';
-import { createIslandActorShowcaseController } from '../islandActorShowcase3d';
+import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createSoccerIslandZone(

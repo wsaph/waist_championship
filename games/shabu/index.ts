@@ -28,4 +28,4 @@ export const shabuGameModule: GameModule = {
   ModalComponent: DynamicShabuModalHost,
 };
 
-export * from './engine';
+export * from '@/engine/physics/shabu_physics';

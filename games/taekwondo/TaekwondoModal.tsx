@@ -13,13 +13,13 @@ import {
   type TaekwondoBelt,
   type TaekwondoKickPose,
   type TaekwondoMove,
-} from './catalog';
+} from '@/engine/physics/taekwondo_physics';
 import { TaekwondoPvpArena, type TkdCharacterAppearance } from './TaekwondoPvpArena';
-import type { QualityMode } from '@/lib/device_perf';
+import type { QualityMode } from '@/engine/scene/scene_manager';
 import { sessionFetch } from '@/lib/client_session';
 
-import { LockedArenaShowcaseModal } from '../components/LockedArenaShowcaseModal';
-import { isViewerLockedOutOfActiveMatch } from '../islandActorShowcase3d';
+import { LockedArenaShowcaseModal } from '@/src/components/lobby/locked_arena_showcase_modal';
+import { isViewerLockedOutOfActiveMatch } from '@/engine/entities/sports_zones_entity';
 import type { GameLobbyBroadcastInfo, GameLobbyBroadcastInput } from '../types';
 
 interface TaekwondoModalProps {

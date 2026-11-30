@@ -23,6 +23,18 @@
       }
     ],
     "paths": {
+      "@/engine/*": [
+        "./src/engine/*"
+      ],
+      "@/network/*": [
+        "./src/network/*"
+      ],
+      "@/store/*": [
+        "./src/store/*"
+      ],
+      "@/types/*": [
+        "./src/types/*"
+      ],
       "@/*": [
         "./*"
       ]

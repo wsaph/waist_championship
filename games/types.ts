@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type React from 'react';
-import type { QualityMode, ResolvedQualityTier } from '@/lib/device_perf';
+import type { QualityMode, ResolvedQualityTier } from '@/engine/scene/scene_manager';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 
 export type GameId =

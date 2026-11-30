@@ -12,17 +12,22 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## 1. Tech Stack & Architecture
 - **Framework**: Next.js 16 (App Router) + React 19 + TypeScript (`strict: true`). Remember that `context.params` in dynamic Route Handlers (`app/api/.../[param]/route.ts`) is a `Promise` in Next.js 16.
-- **3D Engine**: Three.js (`three`) with adaptive device quality tiers (`high` / `medium` / `lite` in `lib/device_perf.ts`). Always clean up GPU geometries/materials/textures with `disposeObject3D(...)` and remove projected HTML tags on scene teardown.
+- **3D Engine**: Three.js (`three`) inside `src/engine/` (**100% Pure TypeScript — zero React imports/hooks allowed inside `src/engine/**`**) with adaptive device quality tiers (`high` / `medium` / `lite` and `devicePixelRatio <= 2` in `src/engine/scene/scene_manager.ts`). Always clean up GPU geometries/materials/textures with `disposeObject3D(...)` and remove projected HTML tags on scene teardown.
 - **Database**: Turso / libSQL (`@libsql/client`) via `lib/turso_client.ts` (`file:local.db` fallback in local dev). Schema migrations run idempotently inside `ensureSchema()`.
-- **Realtime**: Dual-layer sync in `app/page.tsx` — `BroadcastChannel` for instant same-browser tab sync plus Supabase Realtime (`waist-arena-live`) for cross-device sync, backed by diff-polling.
+- **Realtime**: Decoupled online networking in `src/network/` (`supabase_client.ts`, `room_presence.ts`, `realtime_sync.ts`, `state_interpolator.ts`) — dual-layer `BroadcastChannel` + Supabase Realtime (`waist-arena-live` and per-room channels) with 60 FPS Client-side Lerp & Prediction.
 
-## 2. Directory Map
-- `app/` — Next.js App Router UI (`app/page.tsx` main 3D island arena, standalone `/volleyball` & `/penalty` pages) and REST Route Handlers (`app/api/*`).
-- `components/` — Non-competitive island feature modals (`PetCafeModal.tsx`, `QuestBoardModal.tsx`, `GuardDanceLoader.tsx`).
-- `lib/` — Core 3D character/mount/prop builders, RPG/fishing/prank catalogs, BGM engine (`lib/bgm.ts`), device performance utilities (`lib/device_perf.ts`), and DB client (`lib/turso_client.ts`).
-- `games/` — **Pluggable Competitive & Party Mini-Game System** (`volleyball`, `soccer` [`match3v3/` + `penalty/`], `sumo`, `taekwondo`, `casino` [`modes/pokdeng`, `blackjack`, `holdem`, `oldmaid`], and `shabu`). See [`games/AGENTS.md`](./games/AGENTS.md) for full module contracts, single-session arena locking, and 3D character showcase helpers.
-- `festivals/` — **Pluggable Seasonal Festival System** (Loy Krathong, and future festivals such as New Year, Songkran, Halloween, Valentine, etc.). See [`festivals/AGENTS.md`](./festivals/AGENTS.md) for full module contracts and step-by-step instructions.
-- `tests/` — Automated Node test suites (`node --test tests/*.test.mjs`).
+## 2. Directory Map (`snake_case` inside `src/`)
+- `src/engine/` — **Pure TypeScript 60 FPS Game Engine** (`core/game_loop.ts`, `core/input_manager.ts`, `core/asset_loader.ts`, `core/audio_manager.ts`, `scene/scene_manager.ts`, `scene/camera_controller.ts`, `scene/volleyball_2d_renderer.ts`, `entities/*`, and `physics/*`). Never import React here.
+- `src/network/` — **Online Networking & State Interpolation** (`supabase_client.ts`, `room_presence.ts`, `realtime_sync.ts`, `state_interpolator.ts`).
+- `src/store/game_ui_store.ts` — **Reactive Engine-to-UI Bridge** (`useSyncExternalStore` storing only discrete UI state such as camera mode, scores, timers, proximity flags, and lobbies — never per-frame `x, y, z` coordinates).
+- `src/components/` — **React UI & HUD (`snake_case`)** (`canvas/game_canvas.tsx`, `hud/virtual_gamepad.tsx`, `hud/camera_toggle_hud.tsx`, `hud/scoreboard_hud.tsx`, `hud/island_proximity_hud.tsx`, `hud/tycoon_overlay_hud.tsx`, `hud/festival_hud.tsx`, and `lobby/*`).
+- `src/types/` — Shared TypeScript interfaces (`game_types.ts`, `network_types.ts`).
+- `app/` — Next.js App Router pages (`app/page.tsx`, `/steps`, `/tycoon`, `/volleyball`, `/penalty`) and REST Route Handlers (`app/api/*`).
+- `components/` — Non-competitive island feature modals (`PetCafeModal.tsx`, `QuestBoardModal.tsx`, `FortuneTellerModal.tsx`, `GuardDanceLoader.tsx`).
+- `lib/` — Server DB modules (`lib/turso_client.ts`, `lib/health_sync.ts`, `lib/tycoon_db.ts`) and static RPG/fishing/prank/weather catalogs.
+- `games/` — **Pluggable Competitive & Party Mini-Game Registry & Modals** (`volleyball`, `soccer`, `sumo`, `taekwondo`, `casino`, and `shabu` delegating physics/rules to `src/engine/physics/*` and networking to `src/network/*`).
+- `festivals/` — **Pluggable Seasonal Festival System** (Loy Krathong and future seasonal events).
+- `tests/` — Automated Node test suites (`node --test tests/*.test.mjs`, including `tests/architecture_boundaries.test.mjs`).
 
 ## 3. Competitive & Party Mini-Game System (`games/`)
 **Do NOT hardcode mini-game session states, live lobby banners, 3D Sports Plaza zone meshes, proximity checks, or modal mounts directly inside `app/page.tsx`.**

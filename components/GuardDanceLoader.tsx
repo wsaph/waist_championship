@@ -2,8 +2,8 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { buildCustomGuardCharacter } from '@/lib/character_3d';
-import { disposeObject3D } from '@/lib/device_perf';
+import { buildCustomGuardCharacter } from '@/engine/entities/character_entity';
+import { disposeObject3D } from '@/engine/scene/scene_manager';
 
 type DanceId =
   | 'morlam'

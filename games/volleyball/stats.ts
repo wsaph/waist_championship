@@ -1,8 +1,8 @@
 // lib/volleyball_stats.ts
 // Host-only end-of-match persistence & Leaderboard fetcher (Supabase PostgreSQL primary + API fallback)
 
-import { getRealtimeSupabaseClient } from '@/games/shared/realtimeSync';
-import type { ChibiSkinId, GameMode, TeamSide } from './2d/physics2d';
+import { getRealtimeSupabaseClient } from '@/network/realtime_sync';
+import type { ChibiSkinId, GameMode, TeamSide } from '@/engine/physics/volleyball_2d_physics';
 
 export interface PlayerStatRow {
   player_name: string;

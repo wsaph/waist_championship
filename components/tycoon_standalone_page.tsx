@@ -2,18 +2,17 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '@/network/supabase_client';
 import { restoreTabSessionFromStorage } from '@/lib/client_session';
-import { createTycoonBoardScene, type TycoonSceneController } from '@/lib/tycoon_board_scene';
+import { createTycoonBoardScene, type TycoonSceneController } from '@/engine/entities/tycoon_standalone_scene';
 import type {
   TycoonCardId,
   TycoonEventItem,
   TycoonPlayerView,
   TycoonTileState,
-} from '@/lib/tycoon_rules';
+} from '@/engine/physics/tycoon_rules';
 import type { TycoonRollSummary } from '@/lib/tycoon_db';
-import { DiceRoller } from '@/components/dice_roller';
-import { TycoonHud } from '@/components/tycoon_hud';
+import { DiceRoller, TycoonHud } from '@/src/components/hud/tycoon_overlay_hud';
 
 export function TycoonStandalonePage() {
   const canvasRef = useRef<HTMLDivElement | null>(null);

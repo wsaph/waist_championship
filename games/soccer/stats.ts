@@ -1,7 +1,7 @@
 // lib/penalty_stats.ts
 // Host-only single write at match end for 3D Penalty Shootout (`penalty_matches` & `player_stats`)
 
-import { getRealtimeSupabaseClient } from '@/games/shared/realtimeSync';
+import { getRealtimeSupabaseClient } from '@/network/realtime_sync';
 
 export interface PenaltyLeaderRow {
   player_name: string;

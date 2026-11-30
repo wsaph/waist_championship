@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import { assertActiveUserSession } from '@/lib/session_guard';
 import { getBangkok7AmDayKey } from '@/lib/spectator_activities';
-import { resolveSumoRank, SUMO_RANKS } from './catalog';
+import { resolveSumoRank, SUMO_RANKS } from '@/engine/physics/sumo_physics';
 
 const DAILY_WIN_COIN_CAP = 25;
 const MATCH_WIN_COINS = 5;

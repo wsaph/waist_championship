@@ -3,18 +3,18 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
 import {
   buildCharacterMesh,
   type CharacterMeshParts,
-} from '@/lib/character_3d';
+} from '@/engine/entities/character_entity';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 import {
   detectDeviceTier,
   getQualityConfig,
   disposeObject3D,
   type QualityMode,
-} from '@/lib/device_perf';
+} from '@/engine/scene/scene_manager';
 import { sessionFetch } from '@/lib/client_session';
 import {
   createInitialMatchState,
@@ -30,8 +30,8 @@ import {
   type VbTeam,
   type VbInputState,
   type VbMatchState,
-} from './engine';
-import { mapEmojiToChibiSkin } from './2d/physics2d';
+} from '@/engine/physics/volleyball_3d_physics';
+import { mapEmojiToChibiSkin } from '@/engine/physics/volleyball_2d_physics';
 import { recordMatchResultByHost } from './stats';
 import { LeaderboardPanel } from './2d/PikachuCanvasVolleyball';
 

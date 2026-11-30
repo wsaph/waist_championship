@@ -50,7 +50,15 @@ registerHooks({
       );
     }
     if (isWorkspaceParent && specifier.startsWith('@/')) {
-      const mapped = resolveTsFileCandidate(path.join(repoRoot, specifier.slice(2)));
+      const sub = specifier.slice(2);
+      const aliasTarget =
+        sub.startsWith('engine/') ||
+        sub.startsWith('network/') ||
+        sub.startsWith('store/') ||
+        sub.startsWith('types/')
+          ? path.join(repoRoot, 'src', sub)
+          : path.join(repoRoot, sub);
+      const mapped = resolveTsFileCandidate(aliasTarget);
       if (mapped) return nextResolve(mapped, context);
     }
     if (
@@ -121,7 +129,7 @@ const {
   registerFestivalBgmTrack,
   startBgm,
   stopBgm,
-} = await import('../lib/bgm.ts');
+} = await import('../src/engine/core/audio_manager.ts');
 
 test('computeFestivalPhase handles upcoming, live, encore, and ended boundaries accurately', () => {
   const schedule = {

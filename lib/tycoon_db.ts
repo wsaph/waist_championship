@@ -21,7 +21,7 @@ import {
   type TycoonPendingAction,
   type TycoonPlayerView,
   type TycoonTileState,
-} from '@/lib/tycoon_rules';
+} from '@/engine/physics/tycoon_rules';
 
 export const TYCOON_ADMIN_PIN = '9999';
 

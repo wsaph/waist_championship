@@ -11,7 +11,7 @@ import {
   resolveMiniGameArenaDuel,
   useTycoonHeldCard,
 } from '@/lib/tycoon_db';
-import type { TycoonCardId } from '@/lib/tycoon_rules';
+import type { TycoonCardId } from '@/engine/physics/tycoon_rules';
 
 export const dynamic = 'force-dynamic';
 

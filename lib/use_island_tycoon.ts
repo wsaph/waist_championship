@@ -2,19 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import confetti from 'canvas-confetti';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '@/network/supabase_client';
 import type * as THREE from 'three';
-import type { TrackMarkerParts } from '@/lib/character_3d';
+import type { TrackMarkerParts } from '@/engine/entities/character_entity';
 import {
   getIslandPawnBoardSlotPos,
   type IslandTycoonBoardController,
-} from '@/lib/island_tycoon_board_3d';
+} from '@/engine/entities/tycoon_board_entity';
 import type { TycoonRollSummary } from '@/lib/tycoon_db';
 import {
   TYCOON_BOARD_TILES,
   type TycoonPlayerView,
   type TycoonTileState,
-} from '@/lib/tycoon_rules';
+} from '@/engine/physics/tycoon_rules';
 
 export interface IslandRoamMarkerRefItem {
   id: number;

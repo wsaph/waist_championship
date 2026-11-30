@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import { sessionFetch } from '@/lib/client_session';
-import { detectDeviceTier } from '@/lib/device_perf';
+import { detectDeviceTier } from '@/engine/scene/scene_manager';
 import {
   GK_DECISION_SECONDS,
   GOAL_ZONES,
@@ -31,12 +31,12 @@ import {
   type PowerBarZone,
   type ResolvedTurnResult,
   type ShooterLockChoice,
-} from './penalty/rules';
+} from '@/engine/physics/penalty_physics';
 import {
   createPenaltyStadiumScene,
   playPenaltySfx,
   type PenaltySceneController,
-} from './penalty/scene3d';
+} from '@/engine/entities/ball_entity';
 import {
   ALL_FOOTBALL_SLOTS,
   BALL_RADIUS,
@@ -53,14 +53,14 @@ import {
   type FootballSlotId,
   type FootballTeam,
   type TeamControlInput,
-} from './match3v3/physics';
-import { stepAllFootballAI } from './match3v3/ai';
+} from '@/engine/physics/soccer_3v3_physics';
+import { stepAllFootballAI } from '@/engine/physics/soccer_3v3_ai';
 import {
   createFootball3v3StadiumScene,
   type Football3v3SceneController,
   type RenderPitchSnapshot,
-} from './match3v3/scene3d';
-import { VirtualGamepad } from './shared/VirtualGamepad';
+} from '@/engine/entities/soccer_pitch_entity';
+import { VirtualGamepad } from '@/src/components/hud/virtual_gamepad';
 import {
   FOOTBALL_BROADCAST_INTERVAL_MS,
   FootballStateInterpolator,
@@ -76,7 +76,7 @@ import {
   type PenaltyResolvedLobby,
   type PenaltyShooterLockPacket,
   type PenaltyStartPacket,
-} from '@/games/shared/realtimeSync';
+} from '@/network/realtime_sync';
 import {
   fetchPenaltyLeaderboard,
   recordPenaltyMatchByHost,

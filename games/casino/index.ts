@@ -29,4 +29,4 @@ export const casinoGameModule: GameModule = {
   ModalComponent: DynamicCasinoModalHost,
 };
 
-export * from './modes';
+export * from '@/engine/physics/casino_rules';

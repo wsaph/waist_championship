@@ -1,3 +1,4 @@
+import './_ts_alias_loader.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -7,7 +8,7 @@ import {
   SUMO_RANKS,
   resolveSumoRank,
   stepSumoRingPhysics,
-} from '../games/sumo/catalog.ts';
+} from '../src/engine/physics/sumo_physics.ts';
 
 test('resolveSumoRank resolves Banzuke progression from Jonokuchi up to Grand Yokozuna', () => {
   const starter = resolveSumoRank(0);

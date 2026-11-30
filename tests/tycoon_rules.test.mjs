@@ -33,7 +33,9 @@ registerHooks({
     const isWorkspaceParent =
       parentUrl.startsWith('file:') && !parentUrl.includes('/node_modules/');
     if (isWorkspaceParent && specifier.startsWith('@/')) {
-      const target = resolveTsFileCandidate(path.join(repoRoot, specifier.slice(2)));
+      const sub = specifier.slice(2);
+      const mapped = (sub.startsWith('engine/') || sub.startsWith('network/') || sub.startsWith('store/') || sub.startsWith('types/')) ? path.join(repoRoot, 'src', sub) : path.join(repoRoot, sub);
+      const target = resolveTsFileCandidate(mapped);
       if (target) return nextResolve(target, context);
     }
     if (isWorkspaceParent && (specifier.startsWith('./') || specifier.startsWith('../'))) {
@@ -56,14 +58,14 @@ const {
   getPawnGridOffset,
   resolveTollSettlement,
   selectTopActiveStepChasers,
-} = await import('../lib/tycoon_rules.ts');
+} = await import('../src/engine/physics/tycoon_rules.ts');
 
 const {
   ISLAND_BOARD_HALF_X,
   ISLAND_BOARD_HALF_Z,
   getIslandBoardTileWorldPos,
   getIslandPawnBoardSlotPos,
-} = await import('../lib/island_tycoon_board_3d.ts');
+} = await import('../src/engine/entities/tycoon_board_entity.ts');
 
 const { ensureTycoonSchemas } = await import('../lib/tycoon_schema.ts');
 const {

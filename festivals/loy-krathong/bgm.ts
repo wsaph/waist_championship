@@ -1,4 +1,4 @@
-import { registerFestivalBgmTrack, type SynthBgmHelpers } from '@/lib/bgm';
+import { registerFestivalBgmTrack, type SynthBgmHelpers } from '@/engine/core/audio_manager';
 import { LOY_KRATHONG_BGM_TRACK_ID, LOY_KRATHONG_YT_ID } from './catalog';
 
 // Frequencies in Hz for fallback Ranat-Ek + Chhing Thai traditional synth

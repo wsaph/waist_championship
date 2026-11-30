@@ -1,3 +1,4 @@
+import './_ts_alias_loader.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
@@ -56,7 +57,7 @@ test('buildFallbackFortuneReading incorporates custom question, player name, and
 });
 
 test('3D Fortune Booth controller mounts, raycasts, and disposes tag cleanly', async () => {
-  const { createFortuneBoothController } = await import('../lib/fortune_booth_3d.ts');
+  const { createFortuneBoothController } = await import('../src/engine/entities/fortune_booth_entity.ts');
   let removed = false;
   let clicked = false;
   const fakeTag = {

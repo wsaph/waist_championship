@@ -29,4 +29,4 @@ export const sumoGameModule: GameModule = {
   ModalComponent: DynamicSumoModalHost,
 };
 
-export * from './catalog';
+export * from '@/engine/physics/sumo_physics';

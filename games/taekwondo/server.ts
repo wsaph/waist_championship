@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import { assertActiveUserSession } from '@/lib/session_guard';
-import { resolveTaekwondoBelt, TAEKWONDO_BELTS } from './catalog';
+import { resolveTaekwondoBelt, TAEKWONDO_BELTS } from '@/engine/physics/taekwondo_physics';
 
 function resolveEquippedTier(rawVal: unknown, maxTier: number): number | null {
   if (rawVal === null || rawVal === undefined || rawVal === '') return null;

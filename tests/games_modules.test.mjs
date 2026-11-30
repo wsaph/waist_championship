@@ -51,7 +51,15 @@ registerHooks({
       );
     }
     if (isWorkspaceParent && specifier.startsWith('@/')) {
-      const mapped = resolveTsFileCandidate(path.join(repoRoot, specifier.slice(2)));
+      const sub = specifier.slice(2);
+      const aliasTarget =
+        sub.startsWith('engine/') ||
+        sub.startsWith('network/') ||
+        sub.startsWith('store/') ||
+        sub.startsWith('types/')
+          ? path.join(repoRoot, 'src', sub)
+          : path.join(repoRoot, sub);
+      const mapped = resolveTsFileCandidate(aliasTarget);
       if (mapped) return nextResolve(mapped, context);
     }
     if (
@@ -128,7 +136,7 @@ const {
   getGameModuleById,
   createIslandGameZonesController,
 } = await import('../games/registry.ts');
-const { isViewerLockedOutOfActiveMatch } = await import('../games/islandActorShowcase3d.ts');
+const { isViewerLockedOutOfActiveMatch } = await import('../src/engine/entities/sports_zones_entity.ts');
 const { ensureGameSchemas } = await import('../games/schema.ts');
 const {
   evaluatePokDengHand,
@@ -138,7 +146,7 @@ const {
   evaluateTexasHoldem7,
   createOldMaidDeck52,
   discardOldMaidPairs,
-} = await import('../games/casino/modes/index.ts');
+} = await import('../src/engine/physics/casino_rules.ts');
 
 test('GAME_MODULES registers all 6 competitive & party games with singleSessionLock and unique events', () => {
   const ids = GAME_MODULES.map((m) => m.definition.id);
@@ -408,13 +416,13 @@ test('Multiplayer sync engines enforce exact 20Hz (50ms) tick rate, 0ms Client-s
     FOOTBALL_BROADCAST_INTERVAL_MS,
     ClientStateInterpolator,
     FootballStateInterpolator,
-  } = await import('../games/shared/realtimeSync.ts');
-  const { createMatchState } = await import('../games/volleyball/2d/physics2d.ts');
+  } = await import('../src/network/realtime_sync.ts');
+  const { createMatchState } = await import('../src/engine/physics/volleyball_2d_physics.ts');
   const { createInitialMatchState, stepLocalVolleyballPlayer } = await import(
-    '../games/volleyball/engine.ts'
+    '../src/engine/physics/volleyball_3d_physics.ts'
   );
   const { createInitialShabuState, stepLocalShabuPlayer } = await import(
-    '../games/shabu/engine.ts'
+    '../src/engine/physics/shabu_physics.ts'
   );
 
   // 1. Both Host broadcast rates are strictly 20 Hz (50ms)
@@ -524,7 +532,7 @@ test('Realtime Resilience: Host yields immediately when hidden (`isHidden`), pre
     STALE_GUEST_INPUT_MS,
     resolveLobbyPresence,
     resolvePenaltyLobbyPresence,
-  } = await import('../games/shared/realtimeSync.ts');
+  } = await import('../src/network/realtime_sync.ts');
 
   // 1. Volleyball Host Election yields to visible peer when creator hides tab, WITHOUT changing assigned slots!
   const vbMembers = [

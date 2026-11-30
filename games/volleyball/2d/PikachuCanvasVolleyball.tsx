@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import type { PropColorMap } from '@/lib/rpg_catalog';
-import type { QualityMode } from '@/lib/device_perf';
+import type { QualityMode } from '@/engine/scene/scene_manager';
 import {
   CHIBI_SKINS,
   COURT_HEIGHT,
@@ -30,8 +30,8 @@ import {
   type PlayerSlot,
   type SlotProfile,
   type TeamSide,
-} from './physics2d';
-import { CanvasFxState, renderVolleyballCanvas } from './canvasRenderer2d';
+} from '@/engine/physics/volleyball_2d_physics';
+import { CanvasFxState, renderVolleyballCanvas } from '@/engine/scene/volleyball_2d_renderer';
 import {
   ACTION_GRACE_BUFFER_MS,
   ClientStateInterpolator,
@@ -47,7 +47,7 @@ import {
   type PresencePlayer,
   type ResolvedLobbyState,
   type StartMatchPacket,
-} from '@/games/shared/realtimeSync';
+} from '@/network/realtime_sync';
 import {
   fetchVolleyballLeaderboard,
   recordMatchResultByHost,

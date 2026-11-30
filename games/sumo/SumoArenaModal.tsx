@@ -3,21 +3,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
-import { buildCharacterMesh, type CharacterMeshParts } from '@/lib/character_3d';
+import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
+import { buildCharacterMesh, type CharacterMeshParts } from '@/engine/entities/character_entity';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 import {
   disposeObject3D,
   getQualityConfig,
   type QualityMode,
-} from '@/lib/device_perf';
+} from '@/engine/scene/scene_manager';
 import { sessionFetch } from '@/lib/client_session';
 import {
   GUEST_HELD_KEEPALIVE_MS,
   GUEST_IDLE_ECHO_DELAY_MS,
   GuestInputWatchdog,
   createBackgroundHostTicker,
-} from '@/games/shared/realtimeSync';
+} from '@/network/realtime_sync';
 import {
   DOHYO_RING_RADIUS,
   resolveSumoRank,
@@ -29,7 +29,7 @@ import {
   type SumoFighterBody,
   type SumoMoveId,
   type SumoRank,
-} from './catalog';
+} from '@/engine/physics/sumo_physics';
 
 export interface SumoCharacterAppearance {
   id: number;
