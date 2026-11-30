@@ -98,7 +98,7 @@ const WardrobeShopModal = dynamic(
   { ssr: false }
 );
 const LoginGateModal = dynamic(
-  () => import('@/src/components/lobby/character_wardrobe_modal').then((m) => m.LoginGateModal),
+  () => import('@/src/components/lobby/login_gate_modal').then((m) => m.LoginGateModal),
   { ssr: false }
 );
 const PetCafeModal = dynamic(
@@ -473,6 +473,7 @@ export default function Arena3DPage() {
   const [authChecked, setAuthChecked] = useState(false);
   const [signInUsername, setSignInUsername] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const signingInRef = useRef(false);
   const [signInError, setSignInError] = useState('');
 
   const walkingSpectatorIdRef = useRef<number | null>(null);
@@ -3942,90 +3943,92 @@ export default function Arena3DPage() {
     // - หากผู้เล่นมีสัตว์เลี้ยง -> ส่งน้องสัตว์เลี้ยง 3D ออกมาวิ่งในลู่แทน!
     // - หากยังไม่มีสัตว์เลี้ยง -> วางป้ายประจำตัว 3D ในลู่แทน!
     const TOP7_LANE_ORDER = [3, 2, 4, 1, 5, 0, 6];
-    if (TYCOON_FEATURE_ENABLED) {
-      activeChasers.forEach((chaser, slotIdx) => {
-        const trueRankIdx = rankedPlayers.findIndex((r) => r.id === chaser.id);
-        const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
-        const pt = trackCurve.getPointAt(t);
-        const tan = trackCurve.getTangentAt(t);
-        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-        const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
-        const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
-        const laneSpread = laneCenterRatio * (trackWidth - 1.35);
-        const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
-        tokenPos.y = 0.2;
-        const laneFacing = Math.atan2(-tan.z, tan.x);
+    const petRacingUserIds = new Set<number>();
+    activeChasers.forEach((chaser, slotIdx) => {
+      const trueRankIdx = rankedPlayers.findIndex((r) => r.id === chaser.id);
+      const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
+      const pt = trackCurve.getPointAt(t);
+      const tan = trackCurve.getTangentAt(t);
+      const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+      const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
+      const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
+      const laneSpread = laneCenterRatio * (trackWidth - 1.35);
+      const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
+      tokenPos.y = 0.2;
+      const laneFacing = Math.atan2(-tan.z, tan.x);
 
-        const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
-        const tokenGroup = new THREE.Group();
-        tokenGroup.position.copy(tokenPos);
+      const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
+      const tokenGroup = new THREE.Group();
+      tokenGroup.position.copy(tokenPos);
 
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: tokenColor,
-          transparent: true,
-          opacity: 0.78,
-          side: THREE.DoubleSide,
-        });
-        const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
-        laneRing.rotation.x = -Math.PI / 2;
-        laneRing.position.y = 0.03;
-        tokenGroup.add(laneRing);
-
-        const resolvedPetType =
-          chaser.equipPetGear && chaser.equipPetGear !== 'pet_none' && chaser.equipPetGear !== 'none'
-            ? chaser.equipPetGear
-            : chaser.petType && chaser.petType !== 'none' && chaser.petType !== 'pet_none'
-              ? chaser.petType
-              : 'none';
-        const runnerPetParts =
-          resolvedPetType !== 'none' ? buildPetMesh(resolvedPetType, chaser.propColors?.pet) : null;
-        let runnerMarkerParts: TrackMarkerParts | null = null;
-
-        if (runnerPetParts) {
-          runnerPetParts.petGroup.scale.setScalar(1.42);
-          runnerPetParts.petGroup.rotation.y = laneFacing;
-          tokenGroup.add(runnerPetParts.petGroup);
-        } else {
-          runnerMarkerParts = buildTrackMarkerMesh(
-            chaser.equipMarker || 'marker_wood',
-            chaser.bandColor || chaser.colorHex || '#FFE600'
-          );
-          runnerMarkerParts.group.scale.setScalar(1.02);
-          runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
-          tokenGroup.add(runnerMarkerParts.group);
-        }
-        scene.add(tokenGroup);
-
-        const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
-        const repIcon = runnerPetParts ? '🐾' : '🪧';
-        const pctVal = Math.round(chaser.progressPct ?? 0);
-        const tokenTagEl = document.createElement('div');
-        tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
-        tokenTagEl.onclick = () => {
-          openEditModal(chaser);
-        };
-        tokenTagEl.innerHTML = `
-          <div class="bg-slate-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border-2 border-sky-300 shadow-[0_2px_8px_rgba(0,0,0,0.6)] hover:scale-105 transition">
-            <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-200">
-              ${repIcon} ${rankBadge} ${chaser.emoji} ${escHtmlTop(chaser.name)} <span class="text-emerald-300">${pctVal}%</span>
-            </span>
-          </div>
-        `;
-        labelsContainer.appendChild(tokenTagEl);
-
-        stepChaserTokens.push({
-          id: chaser.id,
-          group: tokenGroup,
-          petParts: runnerPetParts,
-          markerParts: runnerMarkerParts,
-          ringMat,
-          tagEl: tokenTagEl,
-          pos: tokenPos,
-        });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: tokenColor,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
       });
-    }
+      const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
+      laneRing.rotation.x = -Math.PI / 2;
+      laneRing.position.y = 0.03;
+      tokenGroup.add(laneRing);
+
+      const resolvedPetType =
+        chaser.equipPetGear && chaser.equipPetGear !== 'pet_none' && chaser.equipPetGear !== 'none'
+          ? chaser.equipPetGear
+          : chaser.petType && chaser.petType !== 'none' && chaser.petType !== 'pet_none'
+            ? chaser.petType
+            : 'none';
+      const runnerPetParts =
+        resolvedPetType !== 'none' ? buildPetMesh(resolvedPetType, chaser.propColors?.pet) : null;
+      let runnerMarkerParts: TrackMarkerParts | null = null;
+
+      if (runnerPetParts) {
+        petRacingUserIds.add(chaser.id);
+        runnerPetParts.petGroup.scale.setScalar(1.42);
+        runnerPetParts.petGroup.rotation.y = laneFacing;
+        tokenGroup.add(runnerPetParts.petGroup);
+      } else {
+        runnerMarkerParts = buildTrackMarkerMesh(
+          chaser.equipMarker || 'marker_wood',
+          chaser.bandColor || chaser.colorHex || '#FFE600'
+        );
+        runnerMarkerParts.group.scale.setScalar(1.02);
+        runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
+        tokenGroup.add(runnerMarkerParts.group);
+      }
+      scene.add(tokenGroup);
+
+      const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
+      const repIcon = runnerPetParts ? '🐾' : '🪧';
+      const pctVal = Math.round(chaser.progressPct ?? 0);
+      const tokenTagEl = document.createElement('div');
+      tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
+      tokenTagEl.onclick = () => {
+        openEditModal(chaser);
+      };
+      tokenTagEl.innerHTML = `
+        <div class="bg-slate-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border-2 border-sky-300 shadow-[0_2px_8px_rgba(0,0,0,0.6)] hover:scale-105 transition">
+          <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-200">
+            ${repIcon} ${rankBadge} ${chaser.emoji} ${escHtmlTop(chaser.name)} <span class="text-emerald-300">${pctVal}%</span>
+          </span>
+        </div>
+      `;
+      labelsContainer.appendChild(tokenTagEl);
+
+      stepChaserTokens.push({
+        id: chaser.id,
+        group: tokenGroup,
+        petParts: runnerPetParts,
+        markerParts: runnerMarkerParts,
+        ringMat,
+        tagEl: tokenTagEl,
+        pos: tokenPos,
+      });
+    });
 
     const foodStallCompetitorList = rankedPlayers.filter((r) => r.isInFoodStall);
+    const sidelineCompetitorList = rankedPlayers.filter((r) => !r.isInFoodStall);
+    const sidelinePerSide = Math.max(1, Math.ceil(sidelineCompetitorList.length / 2));
     let foodStallIdx = 0;
     let specIdx = 0;
 
@@ -4095,26 +4098,64 @@ export default function Arena3DPage() {
       const escapeHtml = (s: string) =>
         s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-      // คำนวณช่องจังหวัดปัจจุบันบนกระดานเกมเศรษฐีรอบเกาะ (เมื่อเปิดโหมด Tycoon)
+      // คำนวณช่องยืนของผู้เล่นนอกลู่วิ่งสัตว์เลี้ยง:
+      // - โหมด Tycoon: ยืนบนช่องจังหวัดของกระดานเกมเศรษฐีรอบเกาะ
+      // - โหมดปกติ: ยืนเชียร์น้องสัตว์เลี้ยงขนาบขอบลู่วิ่งทั้งสองฝั่ง (เว้นช่องทางม้าลายและป้อมพี่ยาม)
       let myBoardSlot = { x: laneTargetPos.x, y: 0.46, z: laneTargetPos.z, facingY: laneFacingY };
       let myTileIdx = 0;
-      if (TYCOON_FEATURE_ENABLED && !isLegacySpectator && !isInFoodStall) {
-        const myTycoon = tycoonPlayersRef.current.find((tp) => tp.userId === p.id);
-        myTileIdx = myTycoon ? myTycoon.currentTile : 0;
-        const boardOccupants = players
-          .filter((peer) => {
-            if (peer.role === 'spectator') return false;
-            const rPeer = rankedPlayers.find((r) => r.id === peer.id);
-            if (rPeer?.isInFoodStall) return false;
-            const tpPeer = tycoonPlayersRef.current.find((tp) => tp.userId === peer.id);
-            return (tpPeer ? tpPeer.currentTile : 0) === myTileIdx;
-          })
-          .sort((a, b) => a.id - b.id);
-        const slotIdx = Math.max(0, boardOccupants.findIndex((peer) => peer.id === p.id));
-        myBoardSlot = getIslandPawnBoardSlotPos(myTileIdx, slotIdx, Math.max(1, boardOccupants.length));
+      let mySidelineSlot = { x: laneTargetPos.x, y: 0.2, z: laneTargetPos.z, facingY: laneFacingY };
+      if (!isLegacySpectator && !isInFoodStall) {
+        if (TYCOON_FEATURE_ENABLED) {
+          const myTycoon = tycoonPlayersRef.current.find((tp) => tp.userId === p.id);
+          myTileIdx = myTycoon ? myTycoon.currentTile : 0;
+          const boardOccupants = players
+            .filter((peer) => {
+              if (peer.role === 'spectator') return false;
+              const rPeer = rankedPlayers.find((r) => r.id === peer.id);
+              if (rPeer?.isInFoodStall) return false;
+              const tpPeer = tycoonPlayersRef.current.find((tp) => tp.userId === peer.id);
+              return (tpPeer ? tpPeer.currentTile : 0) === myTileIdx;
+            })
+            .sort((a, b) => a.id - b.id);
+          const slotIdx = Math.max(0, boardOccupants.findIndex((peer) => peer.id === p.id));
+          myBoardSlot = getIslandPawnBoardSlotPos(myTileIdx, slotIdx, Math.max(1, boardOccupants.length));
+        } else {
+          const sidelineRankSlot = Math.max(
+            0,
+            sidelineCompetitorList.findIndex((r) => r.id === p.id)
+          );
+          const side = sidelineRankSlot % 2 === 0 ? 1 : -1;
+          const sideIdx = Math.floor(sidelineRankSlot / 2);
+          const maxPerRow = 12;
+          const row = Math.floor(sideIdx / maxPerRow);
+          const idxInRow = sideIdx % maxPerRow;
+          const rowTotal = Math.min(maxPerRow, Math.max(1, sidelinePerSide - row * maxPerRow));
+          const leftCount = Math.ceil(rowTotal / 2);
+          const rightCount = rowTotal - leftCount;
+          const leftMinX = trackStartX + 2.2;
+          const leftMaxX = trackCenterX - 3.6;
+          const rightMinX = trackCenterX + 3.6;
+          const rightMaxX = trackEndX - 2.2;
+          let sx = trackCenterX;
+          if (idxInRow < leftCount) {
+            const u = leftCount > 1 ? idxInRow / (leftCount - 1) : 0.5;
+            sx = leftMinX + u * (leftMaxX - leftMinX);
+          } else {
+            const rIdx = idxInRow - leftCount;
+            const u = rightCount > 1 ? rIdx / (rightCount - 1) : 0.5;
+            sx = rightMinX + u * (rightMaxX - rightMinX);
+          }
+          const sz = side * (trackWidth / 2 + 2.15 + row * 2.5);
+          mySidelineSlot = {
+            x: sx,
+            y: 0.2,
+            z: sz,
+            facingY: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
+          };
+        }
       }
 
-      // เมื่อผู้เล่นกด "🚩 เดินเล่น" ออกมานอกลู่ -> ปักป้าย 3D ประจำตัวจองไว้บนลู่/ช่องกระดานของตัวเอง!
+      // เมื่อผู้เล่นกด "🚩 เดินเล่น" ออกมานอกลู่ -> ปักป้าย 3D ประจำตัวจองไว้บนจุดเชียร์/ช่องกระดานของตัวเอง!
       if (isRoamingCompetitor && !isInFoodStall) {
         const markerParts = buildTrackMarkerMesh(
           p.equipMarker || 'marker_wood',
@@ -4122,7 +4163,7 @@ export default function Arena3DPage() {
         );
         const signPos = TYCOON_FEATURE_ENABLED
           ? new THREE.Vector3(myBoardSlot.x, myBoardSlot.y - 0.14, myBoardSlot.z)
-          : new THREE.Vector3(laneTargetPos.x, 0.2, laneTargetPos.z);
+          : new THREE.Vector3(mySidelineSlot.x, mySidelineSlot.y, mySidelineSlot.z);
         markerParts.group.position.copy(signPos);
         markerParts.group.scale.setScalar(0.88);
         markerParts.group.rotation.y = -Math.PI * 0.42;
@@ -4176,13 +4217,20 @@ export default function Arena3DPage() {
             0.06 + staggerT + (rowTotal > 1 ? idxInRow / (rowTotal - 1) : 0.5) * 0.86
           );
         const ptX = trackStartX + 2.0 + defaultT * (trackEndX - trackStartX - 2.0);
-        const dist = trackWidth / 2 + 3.4 + row * 2.6;
+        const baseDist = TYCOON_FEATURE_ENABLED ? 3.4 : 4.9;
+        const dist = trackWidth / 2 + baseDist + row * 2.6;
         targetPos.set(ptX, 0.2, side * dist);
         facingY = side > 0 ? -Math.PI * 0.36 : -Math.PI * 0.56;
-      } else if (TYCOON_FEATURE_ENABLED && !isInFoodStall) {
-        // วางตัวละคร 3D จริงของผู้เล่นลงบนช่องกระดานเกมเศรษฐีรอบเกาะ!
-        targetPos.set(myBoardSlot.x, myBoardSlot.y, myBoardSlot.z);
-        facingY = myBoardSlot.facingY;
+      } else if (!isInFoodStall) {
+        if (TYCOON_FEATURE_ENABLED) {
+          // วางตัวละคร 3D จริงของผู้เล่นลงบนช่องกระดานเกมเศรษฐีรอบเกาะ!
+          targetPos.set(myBoardSlot.x, myBoardSlot.y, myBoardSlot.z);
+          facingY = myBoardSlot.facingY;
+        } else {
+          // วางตัวละครผู้เล่นยืนเชียร์น้องสัตว์เลี้ยงข้างขอบลู่วิ่งทั้งสองฝั่ง!
+          targetPos.set(mySidelineSlot.x, mySidelineSlot.y, mySidelineSlot.z);
+          facingY = mySidelineSlot.facingY;
+        }
       }
 
       const activePropType = dailyAct
@@ -4248,7 +4296,8 @@ export default function Arena3DPage() {
           : !isLegacySpectator
             ? p.petType || 'none'
             : 'none';
-      const petParts = buildPetMesh(petType, p.propColors?.pet);
+      const isPetRacingOnTrack = petRacingUserIds.has(p.id);
+      const petParts = !isPetRacingOnTrack ? buildPetMesh(petType, p.propColors?.pet) : null;
       if (petParts) {
         rootGroup.add(petParts.petGroup);
         if (petParts.leashMesh) rootGroup.add(petParts.leashMesh);
@@ -7090,13 +7139,20 @@ export default function Arena3DPage() {
 
   const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (signingInRef.current) return;
+    const cleanUsername = signInUsername.trim();
+    if (!cleanUsername) {
+      setSignInError('กรุณากรอกหรือเลือกชื่อผู้กล้าก่อนเข้าสู่สนาม');
+      return;
+    }
+    signingInRef.current = true;
     setSignInError('');
     setSigningIn(true);
     try {
       const res = await fetch('/api/auth/signin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: signInUsername }),
+        body: JSON.stringify({ username: cleanUsername }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -7104,13 +7160,7 @@ export default function Arena3DPage() {
       } else if (data.exists && data.user) {
         const claimed = claimBrowserSession(data.user.id, data.sessionToken);
         currentUserIdRef.current = data.user.id;
-        setCurrentUserId(data.user.id);
-        setBoardSenderId(String(data.user.id));
         const shouldWalk = Boolean(data.user.isRoaming || data.user.role === 'spectator');
-        setWalkingSpectatorId(shouldWalk ? data.user.id : null);
-        setSelectedPlayerId(data.user.id);
-        setSignInUsername('');
-        setSignInError('');
 
         if (realtimeSubscribedRef.current && realtimeChannelRef.current) {
           broadcastRealtimeEvent('session_kick', {
@@ -7136,7 +7186,21 @@ export default function Arena3DPage() {
           // ignore
         }
 
+        // โหลดข้อมูลล่าสุดของผู้เล่นก่อนปิดหน้า Login เพื่อให้ข้อมูลส่วนตัวและตำแหน่งตัวละครพร้อมทันที
         await fetchArenaData({ force: true, viewerId: data.user.id });
+
+        // กรณีถูกดีดออกระหว่างรอโหลด ให้หยุดและไม่เข้าสู่ระบบซ้อน
+        if (currentUserIdRef.current !== data.user.id) {
+          return;
+        }
+
+        setCurrentUserId(data.user.id);
+        setBoardSenderId(String(data.user.id));
+        setWalkingSpectatorId(shouldWalk ? data.user.id : null);
+        setSelectedPlayerId(data.user.id);
+        setSignInUsername('');
+        setSignInError('');
+
         showToast(
           '👋',
           'เข้าสู่ระบบสำเร็จ!',
@@ -7147,11 +7211,12 @@ export default function Arena3DPage() {
         setTimeout(() => focusOnCharacter(data.user.id), 250);
       } else {
         openCreateModal();
-        setJoinName(data.username || signInUsername.trim());
+        setJoinName(data.username || cleanUsername);
       }
     } catch {
       setSignInError('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้');
     } finally {
+      signingInRef.current = false;
       setSigningIn(false);
     }
   };
@@ -9264,6 +9329,7 @@ export default function Arena3DPage() {
       <LoginGateModal
         isOpen={Boolean(authChecked && currentUserId === null && !isJoinOpen)}
         qualityMode={qualityMode}
+        isLoadingPlayers={!playersLoadedOnce}
         players={players}
         champion={rankedPlayers[0] ?? competitors[0] ?? null}
         signInUsername={signInUsername}

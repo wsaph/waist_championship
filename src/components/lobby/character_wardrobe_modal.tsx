@@ -997,7 +997,7 @@ function hslToHex(h: number, s: number, l: number): string {
   else if (h < 180) [r, g, b] = [0, c, x];
   else if (h < 240) [r, g, b] = [0, x, c];
   else if (h < 300) [r, g, b] = [x, 0, c];
-  else [r, g, b] = [c, 0, x];
+  else[r, g, b] = [c, 0, x];
   const toHex = (v: number) =>
     Math.round((v + m) * 255)
       .toString(16)
@@ -1047,11 +1047,11 @@ export function WardrobeShopModal({
   joinEquipPetGear,
   setJoinEquipPetGear,
   joinEquipMount = 'mount_none',
-  setJoinEquipMount = () => {},
+  setJoinEquipMount = () => { },
   joinEquipMarker = 'marker_wood',
-  setJoinEquipMarker = () => {},
+  setJoinEquipMarker = () => { },
   joinPropColors = {},
-  setJoinPropColors = () => {},
+  setJoinPropColors = () => { },
   joinGoalType,
   setJoinGoalType,
   joinStart,
@@ -1059,11 +1059,11 @@ export function WardrobeShopModal({
   joinGoal,
   setJoinGoal,
   joinBodyWeight = '',
-  setJoinBodyWeight = () => {},
+  setJoinBodyWeight = () => { },
   joinHeightCm = '',
-  setJoinHeightCm = () => {},
+  setJoinHeightCm = () => { },
   joinGender = 'female',
-  setJoinGender = () => {},
+  setJoinGender = () => { },
   joinWorkout,
   setJoinWorkout,
   joinStatus,
@@ -1082,12 +1082,12 @@ export function WardrobeShopModal({
     isJobSpecies(joinSpecies)
       ? 'job'
       : isMonsterSpecies(joinSpecies)
-      ? 'monster'
-      : isAnimeSpecies(joinSpecies)
-      ? 'anime'
-      : isHeroSpecies(joinSpecies)
-      ? 'hero'
-      : 'species'
+        ? 'monster'
+        : isAnimeSpecies(joinSpecies)
+          ? 'anime'
+          : isHeroSpecies(joinSpecies)
+            ? 'hero'
+            : 'species'
   );
   const [selectedCategory, setSelectedCategory] = useState<SpeciesCategoryId>(
     () => resolveBreedOption(joinSpecies).category
@@ -1725,7 +1725,7 @@ export function WardrobeShopModal({
         fanfare.forEach((f, i) => tone(f, i * 0.085, i === fanfare.length - 1 ? 0.75 : 0.22, 'triangle', 0.16));
       }
       setTimeout(() => {
-        ctx.close().catch(() => {});
+        ctx.close().catch(() => { });
       }, 1800);
     } catch {
       // ignore audio context restrictions
@@ -1836,8 +1836,8 @@ export function WardrobeShopModal({
         rollResults.length > 1
           ? `🌟 อัญเชิญ ×${rollResults.length} สำเร็จ!${totalRefund > 0 ? ` (คืนแต้มของซ้ำ +${totalRefund} 💰)` : ''}`
           : rollResults[0].isDuplicate
-          ? `🔁 ได้ "${bestWon.icon} ${bestWon.name}" ซ้ำ! คืนแต้ม +${rollResults[0].refundPoints} 💰`
-          : `🎉 ยินดีด้วย! สุ่มได้ "${bestWon.icon} ${bestWon.name}"!`
+            ? `🔁 ได้ "${bestWon.icon} ${bestWon.name}" ซ้ำ! คืนแต้ม +${rollResults[0].refundPoints} 💰`
+            : `🎉 ยินดีด้วย! สุ่มได้ "${bestWon.icon} ${bestWon.name}"!`
       );
     } catch (err: any) {
       setGachaStage(null);
@@ -1858,12 +1858,12 @@ export function WardrobeShopModal({
     rightCategory === 'gacha'
       ? GACHA_EXCLUSIVE_ITEMS
       : SHOP_ITEMS.filter((it) => {
-          if (it.category !== rightCategory) return false;
-          if (activeBreedMeta.isHero && (it.id === 'armor_bare' || it.id === 'armor_chibi_animal')) {
-            return false;
-          }
-          return true;
-        });
+        if (it.category !== rightCategory) return false;
+        if (activeBreedMeta.isHero && (it.id === 'armor_bare' || it.id === 'armor_chibi_animal')) {
+          return false;
+        }
+        return true;
+      });
   const ownedCountInCurrentCat = categoryItems.filter((it) => ownedSet.has(it.id)).length;
   const displayedCategoryItems = onlyOwnedFilter
     ? categoryItems.filter((it) => ownedSet.has(it.id))
@@ -1960,11 +1960,10 @@ export function WardrobeShopModal({
                   autoSpinRef.current = next;
                   setAutoSpinUi(next);
                 }}
-                className={`px-2.5 py-1.5 rounded-full border-2 flex items-center gap-1 text-[11px] font-extrabold shadow-lg cursor-pointer ${
-                  autoSpinUi
+                className={`px-2.5 py-1.5 rounded-full border-2 flex items-center gap-1 text-[11px] font-extrabold shadow-lg cursor-pointer ${autoSpinUi
                     ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-100 text-stone-950'
                     : 'bg-slate-900/90 border-amber-400/80 text-amber-200'
-                }`}
+                  }`}
               >
                 <span>🔄</span>
                 <span>360°</span>
@@ -1972,11 +1971,10 @@ export function WardrobeShopModal({
               <button
                 type="button"
                 onClick={() => setMobileSheetCollapsed((v) => !v)}
-                className={`md:hidden px-2.5 py-1.5 rounded-full border-2 flex items-center gap-1 text-[11px] font-extrabold shadow-lg cursor-pointer ${
-                  mobileSheetCollapsed
+                className={`md:hidden px-2.5 py-1.5 rounded-full border-2 flex items-center gap-1 text-[11px] font-extrabold shadow-lg cursor-pointer ${mobileSheetCollapsed
                     ? 'bg-emerald-500 border-emerald-100 text-slate-950'
                     : 'bg-slate-900/90 border-slate-500/80 text-amber-100'
-                }`}
+                  }`}
               >
                 <span>{mobileSheetCollapsed ? '▲' : '👁️'}</span>
                 <span>{mobileSheetCollapsed ? 'เปิดแผง' : 'เต็มตัว'}</span>
@@ -2011,9 +2009,8 @@ export function WardrobeShopModal({
                     setMobileSheetCollapsed(false);
                     if (tab.id === 'bmi') setShowBmiCard(true);
                   }}
-                  className={`py-1.5 px-2 rounded-lg text-xs font-extrabold cursor-pointer transition ${
-                    active ? 'rpg-btn-gold shadow' : 'text-amber-100/90 hover:bg-white/10'
-                  }`}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-extrabold cursor-pointer transition ${active ? 'rpg-btn-gold shadow' : 'text-amber-100/90 hover:bg-white/10'
+                    }`}
                 >
                   {tab.label}
                 </button>
@@ -2024,9 +2021,8 @@ export function WardrobeShopModal({
 
         {/* MIDDLE ROW: LEFT STONE PANEL + OPEN SKY CENTER STAGE + RIGHT STONE PANEL */}
         <div
-          className={`${
-            mobileSheetCollapsed ? 'hidden md:grid' : 'grid'
-          } grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-2.5 lg:gap-4 items-end lg:items-center lg:flex-1 my-1 lg:my-2 min-h-0`}
+          className={`${mobileSheetCollapsed ? 'hidden md:grid' : 'grid'
+            } grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-2.5 lg:gap-4 items-end lg:items-center lg:flex-1 my-1 lg:my-2 min-h-0`}
         >
           {/* LEFT PANEL: Carved Stone & Gold Selector (🐾 120 Animals vs 🏰 56 Disney vs 🎌 56 Anime) */}
           <div className={`${mobileSheetTab === 'species' ? 'flex' : 'hidden'} md:flex lg:col-span-4 xl:col-span-3 rpg-stone-frame rounded-2xl px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-2 sm:pt-2.5 space-y-1.5 sm:space-y-2 pointer-events-auto h-[46dvh] md:h-[46dvh] lg:h-[68dvh] flex-col relative`}>
@@ -2037,23 +2033,23 @@ export function WardrobeShopModal({
                   leftTab === 'species'
                     ? 'เลือกสายพันธุ์สัตว์'
                     : leftTab === 'anime'
-                    ? 'เลือกตัวละครอนิเมะดัง'
-                    : leftTab === 'monster'
-                    ? 'เลือกผี & สัตว์ประหลาด'
-                    : leftTab === 'job'
-                    ? 'เลือกอาชีพสายเกม RPG'
-                    : 'เลือกตัวละครดิสนีย์ & พิกซาร์'
+                      ? 'เลือกตัวละครอนิเมะดัง'
+                      : leftTab === 'monster'
+                        ? 'เลือกผี & สัตว์ประหลาด'
+                        : leftTab === 'job'
+                          ? 'เลือกอาชีพสายเกม RPG'
+                          : 'เลือกตัวละครดิสนีย์ & พิกซาร์'
                 }
                 subtitle={
                   leftTab === 'species'
                     ? '(เลี้ยง • ป่า • สูญพันธุ์ • เทพนิยาย 🐉)'
                     : leftTab === 'anime'
-                    ? '(โชเน็น • นางเอก • วัยเด็ก • ตัวตึง 🎌)'
-                    : leftTab === 'monster'
-                    ? '(ผีไทย • ฮาโลวีน • ไคจู • โยไค 👻)'
-                    : leftTab === 'job'
-                    ? '(นักรบ • สายเวท • ว่องไว • คราฟต์ ⚔️)'
-                    : '(เจ้าหญิง • คลาสสิก • พิกซาร์ • วายร้าย 🏰)'
+                      ? '(โชเน็น • นางเอก • วัยเด็ก • ตัวตึง 🎌)'
+                      : leftTab === 'monster'
+                        ? '(ผีไทย • ฮาโลวีน • ไคจู • โยไค 👻)'
+                        : leftTab === 'job'
+                          ? '(นักรบ • สายเวท • ว่องไว • คราฟต์ ⚔️)'
+                          : '(เจ้าหญิง • คลาสสิก • พิกซาร์ • วายร้าย 🏰)'
                 }
               />
             </div>
@@ -2066,11 +2062,10 @@ export function WardrobeShopModal({
                   setLeftTab('species');
                   setLeftSearch('');
                 }}
-                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${
-                  leftTab === 'species'
+                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${leftTab === 'species'
                     ? 'rpg-btn-gold'
                     : 'bg-slate-900/95 text-amber-100 border-amber-700 hover:border-amber-400'
-                }`}
+                  }`}
               >
                 🐾 สัตว์ ({SPECIES_LIST.length})
               </button>
@@ -2080,11 +2075,10 @@ export function WardrobeShopModal({
                   setLeftTab('hero');
                   setLeftSearch('');
                 }}
-                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${
-                  leftTab === 'hero'
+                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${leftTab === 'hero'
                     ? 'rpg-btn-gold'
                     : 'bg-slate-900/95 text-amber-100 border-amber-700 hover:border-amber-400'
-                }`}
+                  }`}
               >
                 🏰 ดิสนีย์ ({HERO_LIST.length})
               </button>
@@ -2094,11 +2088,10 @@ export function WardrobeShopModal({
                   setLeftTab('anime');
                   setLeftSearch('');
                 }}
-                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${
-                  leftTab === 'anime'
+                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${leftTab === 'anime'
                     ? 'rpg-btn-gold'
                     : 'bg-slate-900/95 text-amber-100 border-amber-700 hover:border-amber-400'
-                }`}
+                  }`}
               >
                 🎌 อนิเมะ ({ANIME_LIST.length})
               </button>
@@ -2108,11 +2101,10 @@ export function WardrobeShopModal({
                   setLeftTab('monster');
                   setLeftSearch('');
                 }}
-                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${
-                  leftTab === 'monster'
+                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${leftTab === 'monster'
                     ? 'rpg-btn-gold'
                     : 'bg-slate-900/95 text-amber-100 border-amber-700 hover:border-amber-400'
-                }`}
+                  }`}
               >
                 👻 ผี/ปีศาจ ({MONSTER_LIST.length})
               </button>
@@ -2122,11 +2114,10 @@ export function WardrobeShopModal({
                   setLeftTab('job');
                   setLeftSearch('');
                 }}
-                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${
-                  leftTab === 'job'
+                className={`shrink-0 py-1 px-2.5 xl:py-2 xl:px-3 rounded-lg xl:rounded-l-none xl:rounded-r-xl text-[11px] xl:text-xs font-extrabold border-2 cursor-pointer transition whitespace-nowrap xl:text-left shadow-md ${leftTab === 'job'
                     ? 'rpg-btn-gold'
                     : 'bg-slate-900/95 text-amber-100 border-amber-700 hover:border-amber-400'
-                }`}
+                  }`}
               >
                 ⚔️ อาชีพ ({JOB_LIST.length})
               </button>
@@ -2142,12 +2133,12 @@ export function WardrobeShopModal({
                   leftTab === 'species'
                     ? '🔍 ค้นหาใน 120 สายพันธุ์ (เช่น มังกร, หมูเด้ง, ทีเร็กซ์)...'
                     : leftTab === 'anime'
-                    ? '🔍 ค้นหาอนิเมะ (เช่น โงกุน, ลูฟี่, โกโจ, อาเนีย, โดราเอมอน, ชินจัง)...'
-                    : leftTab === 'monster'
-                    ? '🔍 ค้นหาผี & ปีศาจ (เช่น กระสือ, เจียงซือ, มัมมี่, ก็อตซิลล่า, คัปปะ)...'
-                    : leftTab === 'job'
-                    ? '🔍 ค้นหาอาชีพ RPG (เช่น พาลาดิน, จอมเวท, นินจา, ซามูไร, นักบินอวกาศ)...'
-                    : '🔍 ค้นหาดิสนีย์ (เช่น เอลซ่า, สโนว์ไวท์, สติทช์, เบย์แมกซ์, วู้ดดี้)...'
+                      ? '🔍 ค้นหาอนิเมะ (เช่น โงกุน, ลูฟี่, โกโจ, อาเนีย, โดราเอมอน, ชินจัง)...'
+                      : leftTab === 'monster'
+                        ? '🔍 ค้นหาผี & ปีศาจ (เช่น กระสือ, เจียงซือ, มัมมี่, ก็อตซิลล่า, คัปปะ)...'
+                        : leftTab === 'job'
+                          ? '🔍 ค้นหาอาชีพ RPG (เช่น พาลาดิน, จอมเวท, นินจา, ซามูไร, นักบินอวกาศ)...'
+                          : '🔍 ค้นหาดิสนีย์ (เช่น เอลซ่า, สโนว์ไวท์, สติทช์, เบย์แมกซ์, วู้ดดี้)...'
                 }
                 className="w-full bg-slate-950/90 text-amber-100 placeholder:text-slate-400 border border-slate-600 focus:border-amber-400 outline-none rounded-xl px-3 py-1.5 text-xs font-semibold pr-7"
               />
@@ -2176,11 +2167,10 @@ export function WardrobeShopModal({
                           setLeftSearch('');
                         }}
                         title={aCat.desc}
-                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${
-                          isAActive
+                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${isAActive
                             ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-100 text-stone-950 shadow'
                             : 'bg-slate-900/85 border-slate-700 text-slate-300 hover:border-amber-400'
-                        }`}
+                          }`}
                       >
                         {aCat.emoji} {aCat.name}
                       </button>
@@ -2206,9 +2196,8 @@ export function WardrobeShopModal({
                         type="button"
                         onClick={() => handleSelectHero(ani)}
                         title={ani.desc}
-                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${
-                          active ? 'rpg-hero-row-active' : 'rpg-hero-row'
-                        }`}
+                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${active ? 'rpg-hero-row-active' : 'rpg-hero-row'
+                          }`}
                       >
                         <ChibiHeroBustSvg
                           species={ani}
@@ -2246,11 +2235,10 @@ export function WardrobeShopModal({
                           setLeftSearch('');
                         }}
                         title={hCat.desc}
-                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${
-                          isHActive
+                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${isHActive
                             ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-100 text-stone-950 shadow'
                             : 'bg-slate-900/85 border-slate-700 text-slate-300 hover:border-amber-400'
-                        }`}
+                          }`}
                       >
                         {hCat.emoji} {hCat.name}
                       </button>
@@ -2276,9 +2264,8 @@ export function WardrobeShopModal({
                         type="button"
                         onClick={() => handleSelectHero(hero)}
                         title={hero.desc}
-                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${
-                          active ? 'rpg-hero-row-active' : 'rpg-hero-row'
-                        }`}
+                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${active ? 'rpg-hero-row-active' : 'rpg-hero-row'
+                          }`}
                       >
                         <ChibiHeroBustSvg
                           species={hero}
@@ -2316,11 +2303,10 @@ export function WardrobeShopModal({
                           setLeftSearch('');
                         }}
                         title={mCat.desc}
-                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${
-                          isMActive
+                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${isMActive
                             ? 'bg-gradient-to-b from-purple-400 to-fuchsia-600 border-amber-100 text-white shadow'
                             : 'bg-slate-900/85 border-slate-700 text-slate-300 hover:border-purple-400'
-                        }`}
+                          }`}
                       >
                         {mCat.emoji} {mCat.name}
                       </button>
@@ -2346,9 +2332,8 @@ export function WardrobeShopModal({
                         type="button"
                         onClick={() => handleSelectHero(mon)}
                         title={mon.desc}
-                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${
-                          active ? 'rpg-hero-row-active' : 'rpg-hero-row'
-                        }`}
+                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${active ? 'rpg-hero-row-active' : 'rpg-hero-row'
+                          }`}
                       >
                         <ChibiHeroBustSvg
                           species={mon}
@@ -2386,11 +2371,10 @@ export function WardrobeShopModal({
                           setLeftSearch('');
                         }}
                         title={jCat.desc}
-                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${
-                          isJActive
+                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${isJActive
                             ? 'bg-gradient-to-b from-sky-300 to-cyan-500 border-amber-100 text-slate-950 shadow'
                             : 'bg-slate-900/85 border-slate-700 text-slate-300 hover:border-sky-400'
-                        }`}
+                          }`}
                       >
                         {jCat.emoji} {jCat.name}
                       </button>
@@ -2416,9 +2400,8 @@ export function WardrobeShopModal({
                         type="button"
                         onClick={() => handleSelectHero(job)}
                         title={job.desc}
-                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${
-                          active ? 'rpg-hero-row-active' : 'rpg-hero-row'
-                        }`}
+                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${active ? 'rpg-hero-row-active' : 'rpg-hero-row'
+                          }`}
                       >
                         <ChibiHeroBustSvg
                           species={job}
@@ -2455,11 +2438,10 @@ export function WardrobeShopModal({
                           setSelectedCategory(cat.id);
                           setLeftSearch('');
                         }}
-                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${
-                          isCatActive
+                        className={`py-1 px-1 rounded-lg border text-[10px] font-extrabold cursor-pointer transition text-center truncate ${isCatActive
                             ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-100 text-stone-950 shadow'
                             : 'bg-slate-900/85 border-slate-700 text-slate-300 hover:border-amber-400'
-                        }`}
+                          }`}
                       >
                         {cat.emoji} {cat.name}
                       </button>
@@ -2485,9 +2467,8 @@ export function WardrobeShopModal({
                         type="button"
                         onClick={() => handleSelectSpecies(sp)}
                         title={sp.desc}
-                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${
-                          active ? 'rpg-hero-row-active' : 'rpg-hero-row'
-                        }`}
+                        className={`w-full px-3 py-2 rounded-xl text-left transition cursor-pointer flex items-center gap-3 ${active ? 'rpg-hero-row-active' : 'rpg-hero-row'
+                          }`}
                       >
                         <ChibiHeroBustSvg
                           species={sp}
@@ -2525,22 +2506,20 @@ export function WardrobeShopModal({
                       <button
                         type="button"
                         onClick={() => setColorEditTarget('body')}
-                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${
-                          colorEditTarget === 'body'
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${colorEditTarget === 'body'
                             ? 'bg-amber-400 text-black border-amber-100'
                             : 'bg-slate-900 text-amber-200 border-slate-700'
-                        }`}
+                          }`}
                       >
                         {activeBreedMeta.isHero ? '🎨 สีผม/หมวก' : '🎨 สีตัว'}
                       </button>
                       <button
                         type="button"
                         onClick={() => setColorEditTarget('band')}
-                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${
-                          colorEditTarget === 'band'
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${colorEditTarget === 'band'
                             ? 'bg-amber-400 text-black border-amber-100'
                             : 'bg-slate-900 text-amber-200 border-slate-700'
-                        }`}
+                          }`}
                       >
                         ✨ สีรอง
                       </button>
@@ -2656,11 +2635,10 @@ export function WardrobeShopModal({
                         type="button"
                         onClick={() => setActiveHex(hex)}
                         style={{ backgroundColor: hex }}
-                        className={`w-4 h-4 rounded-full border cursor-pointer transition ${
-                          activeHex.toUpperCase() === hex
+                        className={`w-4 h-4 rounded-full border cursor-pointer transition ${activeHex.toUpperCase() === hex
                             ? 'border-amber-300 scale-125 ring-1 ring-amber-300'
                             : 'border-black/80 hover:scale-110'
-                        }`}
+                          }`}
                       />
                     ))}
                   </div>
@@ -2680,11 +2658,10 @@ export function WardrobeShopModal({
                 setAutoSpinUi(next);
               }}
               title="เปิด/ปิดหมุนตัวละครอัตโนมัติ 360°"
-              className={`hidden lg:flex pointer-events-auto self-center mb-2 px-3 py-1 rounded-full border-2 items-center gap-1.5 text-xs font-extrabold shadow-lg cursor-pointer transition hover:scale-105 ${
-                autoSpinUi
+              className={`hidden lg:flex pointer-events-auto self-center mb-2 px-3 py-1 rounded-full border-2 items-center gap-1.5 text-xs font-extrabold shadow-lg cursor-pointer transition hover:scale-105 ${autoSpinUi
                   ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-100 text-stone-950'
                   : 'bg-slate-900/90 border-amber-400/80 text-amber-200'
-              }`}
+                }`}
             >
               <span>🔄</span>
               <span>หมุน 360°</span>
@@ -2730,22 +2707,20 @@ export function WardrobeShopModal({
                           <button
                             type="button"
                             onClick={() => setJoinGender('female')}
-                            className={`py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${
-                              joinGender === 'female'
+                            className={`py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${joinGender === 'female'
                                 ? 'bg-pink-500 text-white border-amber-200 shadow'
                                 : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-400'
-                            }`}
+                              }`}
                           >
                             👩 หญิง
                           </button>
                           <button
                             type="button"
                             onClick={() => setJoinGender('male')}
-                            className={`py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${
-                              joinGender === 'male'
+                            className={`py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${joinGender === 'male'
                                 ? 'bg-sky-500 text-white border-amber-200 shadow'
                                 : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-400'
-                            }`}
+                              }`}
                           >
                             👨 ชาย
                           </button>
@@ -2866,11 +2841,10 @@ export function WardrobeShopModal({
                     key={slot.cat}
                     type="button"
                     onClick={() => setRightCategory(slot.cat)}
-                    className={`relative py-1.5 px-2 xl:py-1.5 xl:px-2.5 rounded-lg xl:rounded-r-none xl:rounded-l-xl text-[11px] font-extrabold border-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 shadow-md shrink-0 ${
-                      isSelected
+                    className={`relative py-1.5 px-2 xl:py-1.5 xl:px-2.5 rounded-lg xl:rounded-r-none xl:rounded-l-xl text-[11px] font-extrabold border-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 shadow-md shrink-0 ${isSelected
                         ? 'rpg-btn-gold'
                         : 'bg-slate-900/95 text-amber-100 border-amber-700 hover:border-amber-400'
-                    }`}
+                      }`}
                   >
                     <span className="text-sm leading-none">{equippedIcon}</span>
                     <span>{slot.label}</span>
@@ -2892,11 +2866,10 @@ export function WardrobeShopModal({
               <button
                 type="button"
                 onClick={() => setRightCategory('gacha')}
-                className={`py-1.5 px-2 xl:py-2 xl:px-2.5 rounded-lg xl:rounded-r-none xl:rounded-l-xl text-[11px] font-extrabold border-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 shadow-md shrink-0 ${
-                  rightCategory === 'gacha'
+                className={`py-1.5 px-2 xl:py-2 xl:px-2.5 rounded-lg xl:rounded-r-none xl:rounded-l-xl text-[11px] font-extrabold border-2 cursor-pointer transition whitespace-nowrap flex items-center gap-1.5 shadow-md shrink-0 ${rightCategory === 'gacha'
                     ? 'bg-gradient-to-r from-pink-500 via-amber-400 to-cyan-400 text-black border-white shadow-[0_0_12px_rgba(244,114,182,0.7)]'
                     : 'bg-gradient-to-r from-purple-900 via-fuchsia-900 to-pink-900 text-yellow-200 border-pink-400/80 hover:border-yellow-300'
-                }`}
+                  }`}
               >
                 <span>🎰</span>
                 <span>กาชา ({gachaOwnedCount})</span>
@@ -2909,32 +2882,31 @@ export function WardrobeShopModal({
                 {rightCategory === 'gacha'
                   ? `🎰 กาชา (${gachaOwnedCount})`
                   : rightCategory === 'hat'
-                  ? '🎩 หมวก/ผม'
-                  : rightCategory === 'face'
-                  ? '🕶️ แว่น/หน้า'
-                  : rightCategory === 'armor'
-                  ? '👕 เสื้อ/ชุด'
-                  : rightCategory === 'weapon'
-                  ? '⚔️ ของถือ'
-                  : rightCategory === 'wings'
-                  ? '🎒 เป้/ปีก'
-                  : rightCategory === 'aura'
-                  ? '✨ ออร่า'
-                  : rightCategory === 'pet'
-                  ? '🐾 สัตว์เลี้ยง'
-                  : rightCategory === 'mount'
-                  ? '🐎 สัตว์ขี่ (30)'
-                  : '📍 ป้ายจองลู่'}
+                    ? '🎩 หมวก/ผม'
+                    : rightCategory === 'face'
+                      ? '🕶️ แว่น/หน้า'
+                      : rightCategory === 'armor'
+                        ? '👕 เสื้อ/ชุด'
+                        : rightCategory === 'weapon'
+                          ? '⚔️ ของถือ'
+                          : rightCategory === 'wings'
+                            ? '🎒 เป้/ปีก'
+                            : rightCategory === 'aura'
+                              ? '✨ ออร่า'
+                              : rightCategory === 'pet'
+                                ? '🐾 สัตว์เลี้ยง'
+                                : rightCategory === 'mount'
+                                  ? '🐎 สัตว์ขี่ (30)'
+                                  : '📍 ป้ายจองลู่'}
               </span>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setOnlyOwnedFilter((v) => !v)}
-                  className={`py-1 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer transition shrink-0 ${
-                    onlyOwnedFilter
+                  className={`py-1 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer transition shrink-0 ${onlyOwnedFilter
                       ? 'bg-emerald-500 text-black border-white shadow-[0_0_8px_rgba(16,185,129,0.55)]'
                       : 'bg-slate-900/90 text-emerald-200 border-emerald-500/50 hover:border-emerald-300'
-                  }`}
+                    }`}
                   title="ติ๊กเพื่อแสดงเฉพาะไอเทมที่ซื้อหรือปลดล็อกมาแล้วในหมวดนี้"
                 >
                   <span>{onlyOwnedFilter ? '☑️' : '☐'}</span>
@@ -2958,18 +2930,18 @@ export function WardrobeShopModal({
                 rightCategory === 'hat'
                   ? effectiveHat
                   : rightCategory === 'face'
-                  ? effectiveFace
-                  : rightCategory === 'armor'
-                  ? effectiveArmor
-                  : rightCategory === 'weapon'
-                  ? effectiveWeapon
-                  : rightCategory === 'wings'
-                  ? effectiveWings
-                  : rightCategory === 'aura'
-                  ? effectiveAura
-                  : rightCategory === 'pet'
-                  ? effectivePet
-                  : effectiveMount;
+                    ? effectiveFace
+                    : rightCategory === 'armor'
+                      ? effectiveArmor
+                      : rightCategory === 'weapon'
+                        ? effectiveWeapon
+                        : rightCategory === 'wings'
+                          ? effectiveWings
+                          : rightCategory === 'aura'
+                            ? effectiveAura
+                            : rightCategory === 'pet'
+                              ? effectivePet
+                              : effectiveMount;
               if (
                 rightCategory !== 'armor' &&
                 (!effectiveCategoryItemId ||
@@ -2984,27 +2956,27 @@ export function WardrobeShopModal({
                 rightCategory === 'hat'
                   ? hatObj
                   : rightCategory === 'face'
-                  ? faceObj
-                  : rightCategory === 'armor'
-                  ? armorObj
-                  : rightCategory === 'weapon'
-                  ? weaponObj
-                  : rightCategory === 'wings'
-                  ? wingsObj
-                  : rightCategory === 'aura'
-                  ? auraObj
-                  : rightCategory === 'pet'
-                  ? petObj
-                  : mountObj;
+                    ? faceObj
+                    : rightCategory === 'armor'
+                      ? armorObj
+                      : rightCategory === 'weapon'
+                        ? weaponObj
+                        : rightCategory === 'wings'
+                          ? wingsObj
+                          : rightCategory === 'aura'
+                            ? auraObj
+                            : rightCategory === 'pet'
+                              ? petObj
+                              : mountObj;
               const fallbackItemHex =
                 activeSlotObj && activeSlotObj.colorHex > 0
                   ? `#${(rightCategory === 'armor' && armorColorPart === 'pants'
-                      ? activeSlotObj.accentHex || activeSlotObj.colorHex
-                      : activeSlotObj.colorHex
-                    )
-                      .toString(16)
-                      .padStart(6, '0')
-                      .toUpperCase()}`
+                    ? activeSlotObj.accentHex || activeSlotObj.colorHex
+                    : activeSlotObj.colorHex
+                  )
+                    .toString(16)
+                    .padStart(6, '0')
+                    .toUpperCase()}`
                   : '#38BDF8';
               const currentCustomHex = joinPropColors[activePropKey];
               const displayHex = currentCustomHex || fallbackItemHex;
@@ -3048,22 +3020,20 @@ export function WardrobeShopModal({
                         <button
                           type="button"
                           onClick={() => setArmorColorPart('shirt')}
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${
-                            armorColorPart === 'shirt'
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${armorColorPart === 'shirt'
                               ? 'bg-amber-400 text-black border-amber-100'
                               : 'bg-slate-900 text-amber-200 border-slate-700'
-                          }`}
+                            }`}
                         >
                           👕 สีเสื้อ
                         </button>
                         <button
                           type="button"
                           onClick={() => setArmorColorPart('pants')}
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${
-                            armorColorPart === 'pants'
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${armorColorPart === 'pants'
                               ? 'bg-amber-400 text-black border-amber-100'
                               : 'bg-slate-900 text-amber-200 border-slate-700'
-                          }`}
+                            }`}
                         >
                           👖 สีกางเกง/กระโปรง
                         </button>
@@ -3132,11 +3102,10 @@ export function WardrobeShopModal({
                             onClick={() => applyPropColor(hex)}
                             style={{ backgroundColor: hex }}
                             title={`ย้อมสี ${hex}`}
-                            className={`w-4 h-4 rounded-full border cursor-pointer transition ${
-                              currentCustomHex === hex
+                            className={`w-4 h-4 rounded-full border cursor-pointer transition ${currentCustomHex === hex
                                 ? 'border-amber-300 scale-125 ring-1 ring-amber-300'
                                 : 'border-black/80 hover:scale-110'
-                            }`}
+                              }`}
                           />
                         ))}
                       </div>
@@ -3292,21 +3261,20 @@ export function WardrobeShopModal({
                     item.rarity === 'legendary'
                       ? 'bg-gradient-to-r from-amber-400 to-pink-500 text-black'
                       : item.rarity === 'epic'
-                      ? 'bg-purple-500 text-white'
-                      : 'bg-sky-500 text-black';
+                        ? 'bg-purple-500 text-white'
+                        : 'bg-sky-500 text-black';
                   const rarityLabel =
                     item.rarity === 'legendary' ? '🌈 LEGENDARY' : item.rarity === 'epic' ? '💜 EPIC' : '🌟 RARE';
 
                   return (
                     <div
                       key={item.id}
-                      className={`p-2 rounded-xl border-2 flex items-center justify-between gap-2 transition ${
-                        isPreviewing
+                      className={`p-2 rounded-xl border-2 flex items-center justify-between gap-2 transition ${isPreviewing
                           ? 'bg-sky-950/90 border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
                           : isOwned
-                          ? 'bg-slate-900/90 border-amber-400/70'
-                          : 'bg-slate-950/75 border-slate-700/80 hover:border-sky-400'
-                      }`}
+                            ? 'bg-slate-900/90 border-amber-400/70'
+                            : 'bg-slate-950/75 border-slate-700/80 hover:border-sky-400'
+                        }`}
                     >
                       <div
                         onClick={() => (isOwned ? handleItemAction(item) : handleTogglePreview(item))}
@@ -3332,9 +3300,8 @@ export function WardrobeShopModal({
                         <button
                           type="button"
                           onClick={() => handleItemAction(item)}
-                          className={`px-2 py-1 rounded-xl text-[11px] font-extrabold shrink-0 cursor-pointer ${
-                            isEquipped ? 'bg-emerald-500 text-black border border-white' : 'rpg-btn-gold'
-                          }`}
+                          className={`px-2 py-1 rounded-xl text-[11px] font-extrabold shrink-0 cursor-pointer ${isEquipped ? 'bg-emerald-500 text-black border border-white' : 'rpg-btn-gold'
+                            }`}
                         >
                           {isEquipped ? '✓ ใส่อยู่' : 'สวมใส่'}
                         </button>
@@ -3342,11 +3309,10 @@ export function WardrobeShopModal({
                         <button
                           type="button"
                           onClick={() => handleTogglePreview(item)}
-                          className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold shrink-0 cursor-pointer border transition ${
-                            isPreviewing
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold shrink-0 cursor-pointer border transition ${isPreviewing
                               ? 'bg-sky-400 text-black border-white'
                               : 'bg-slate-800 hover:bg-sky-600 text-sky-200 hover:text-white border-sky-400/60'
-                          }`}
+                            }`}
                         >
                           {isPreviewing ? '👁️ ถอดพรีวิว' : '👀 ลองใส่'}
                         </button>
@@ -3356,98 +3322,94 @@ export function WardrobeShopModal({
                 })}
               </div>
             ) : (
-            <div className="grid grid-cols-2 gap-1.5 overflow-y-auto pr-1 flex-1 content-start">
-              {displayedCategoryItems.map((item) => {
-                const isOwned = ownedSet.has(item.id);
-                const isPreviewing = previewOverrides[item.category] === item.id;
-                const isEquipped =
-                  !isPreviewing &&
-                  ((item.category === 'hat' && joinEquipHat === item.id) ||
-                    (item.category === 'face' && joinEquipFace === item.id) ||
-                    (item.category === 'armor' && joinEquipArmor === item.id) ||
-                    (item.category === 'weapon' && joinEquipWeapon === item.id) ||
-                    (item.category === 'wings' && joinEquipWings === item.id) ||
-                    (item.category === 'aura' && joinEquipAura === item.id) ||
-                    (item.category === 'pet' && joinEquipPetGear === item.id) ||
-                    (item.category === 'mount' && joinEquipMount === item.id) ||
-                    (item.category === 'marker' && joinEquipMarker === item.id));
-                return (
-                  <div
-                    key={item.id}
-                    className={`p-2 rounded-xl flex flex-col justify-between gap-1.5 transition ${
-                      isPreviewing
-                        ? 'border-2 bg-sky-950/85 border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
-                        : isEquipped
-                        ? 'rpg-hero-row-active'
-                        : item.isGachaOnly
-                        ? 'border-2 bg-purple-950/60 border-pink-500/50 hover:border-yellow-300'
-                        : 'rpg-hero-row'
-                    }`}
-                  >
+              <div className="grid grid-cols-2 gap-1.5 overflow-y-auto pr-1 flex-1 content-start">
+                {displayedCategoryItems.map((item) => {
+                  const isOwned = ownedSet.has(item.id);
+                  const isPreviewing = previewOverrides[item.category] === item.id;
+                  const isEquipped =
+                    !isPreviewing &&
+                    ((item.category === 'hat' && joinEquipHat === item.id) ||
+                      (item.category === 'face' && joinEquipFace === item.id) ||
+                      (item.category === 'armor' && joinEquipArmor === item.id) ||
+                      (item.category === 'weapon' && joinEquipWeapon === item.id) ||
+                      (item.category === 'wings' && joinEquipWings === item.id) ||
+                      (item.category === 'aura' && joinEquipAura === item.id) ||
+                      (item.category === 'pet' && joinEquipPetGear === item.id) ||
+                      (item.category === 'mount' && joinEquipMount === item.id) ||
+                      (item.category === 'marker' && joinEquipMarker === item.id));
+                  return (
                     <div
-                      onClick={() => (isOwned ? handleItemAction(item) : handleTogglePreview(item))}
-                      className="flex items-center gap-2 min-w-0 cursor-pointer"
-                      title={isOwned ? 'คลิกเพื่อสวมใส่' : 'คลิกเพื่อลองสวมพรีวิว 3D'}
+                      key={item.id}
+                      className={`p-2 rounded-xl flex flex-col justify-between gap-1.5 transition ${isPreviewing
+                          ? 'border-2 bg-sky-950/85 border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                          : isEquipped
+                            ? 'rpg-hero-row-active'
+                            : item.isGachaOnly
+                              ? 'border-2 bg-purple-950/60 border-pink-500/50 hover:border-yellow-300'
+                              : 'rpg-hero-row'
+                        }`}
                     >
-                      <div className="w-9 h-9 rounded-xl shrink-0 bg-slate-950/80 border border-amber-500/40 flex items-center justify-center text-lg shadow">
-                        {item.icon}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[11px] font-extrabold text-amber-100 leading-tight line-clamp-2">
-                          {item.isGachaOnly ? `🎰 ${item.name}` : item.name}
+                      <div
+                        onClick={() => (isOwned ? handleItemAction(item) : handleTogglePreview(item))}
+                        className="flex items-center gap-2 min-w-0 cursor-pointer"
+                        title={isOwned ? 'คลิกเพื่อสวมใส่' : 'คลิกเพื่อลองสวมพรีวิว 3D'}
+                      >
+                        <div className="w-9 h-9 rounded-xl shrink-0 bg-slate-950/80 border border-amber-500/40 flex items-center justify-center text-lg shadow">
+                          {item.icon}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-extrabold text-amber-100 leading-tight line-clamp-2">
+                            {item.isGachaOnly ? `🎰 ${item.name}` : item.name}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {isOwned ? (
-                      <button
-                        type="button"
-                        disabled={shopBusyId === item.id}
-                        onClick={() => handleItemAction(item)}
-                        className={`w-full py-1 rounded-lg text-[10.5px] font-extrabold cursor-pointer transition ${
-                          isEquipped
-                            ? 'bg-emerald-500 text-black border border-white'
-                            : 'rpg-btn-gold'
-                        }`}
-                      >
-                        {isEquipped ? '✓ ใส่อยู่' : 'สวมใส่'}
-                      </button>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePreview(item)}
-                          className={`py-1 rounded-lg text-[10px] font-extrabold cursor-pointer border transition ${
-                            isPreviewing
-                              ? 'bg-sky-400 text-black border-white'
-                              : 'bg-slate-800 hover:bg-sky-600 text-sky-200 hover:text-white border-sky-400/60'
-                          }`}
-                          title="ลองสวมใส่ดูบนตัวละคร 3D ฟรี"
-                        >
-                          {isPreviewing ? '👁️ ถอด' : '👀 ลองใส่'}
-                        </button>
+                      {isOwned ? (
                         <button
                           type="button"
                           disabled={shopBusyId === item.id}
                           onClick={() => handleItemAction(item)}
-                          className={`py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition ${
-                            item.isGachaOnly
-                              ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white border border-pink-200'
-                              : 'rpg-btn-blue'
-                          }`}
+                          className={`w-full py-1 rounded-lg text-[10.5px] font-extrabold cursor-pointer transition ${isEquipped
+                              ? 'bg-emerald-500 text-black border border-white'
+                              : 'rpg-btn-gold'
+                            }`}
                         >
-                          {shopBusyId === item.id
-                            ? '...'
-                            : item.isGachaOnly
-                            ? '🎰 ตู้สุ่ม'
-                            : `🔓 ${item.cost}💰`}
+                          {isEquipped ? '✓ ใส่อยู่' : 'สวมใส่'}
                         </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePreview(item)}
+                            className={`py-1 rounded-lg text-[10px] font-extrabold cursor-pointer border transition ${isPreviewing
+                                ? 'bg-sky-400 text-black border-white'
+                                : 'bg-slate-800 hover:bg-sky-600 text-sky-200 hover:text-white border-sky-400/60'
+                              }`}
+                            title="ลองสวมใส่ดูบนตัวละคร 3D ฟรี"
+                          >
+                            {isPreviewing ? '👁️ ถอด' : '👀 ลองใส่'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={shopBusyId === item.id}
+                            onClick={() => handleItemAction(item)}
+                            className={`py-1 rounded-lg text-[10px] font-extrabold cursor-pointer transition ${item.isGachaOnly
+                                ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white border border-pink-200'
+                                : 'rpg-btn-blue'
+                              }`}
+                          >
+                            {shopBusyId === item.id
+                              ? '...'
+                              : item.isGachaOnly
+                                ? '🎰 ตู้สุ่ม'
+                                : `🔓 ${item.cost}💰`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
 
             <button
@@ -3548,8 +3510,8 @@ export function WardrobeShopModal({
                             {showInputs
                               ? '⚖️ ข้อมูลส่วนตัวคำนวณหุ่น BMI 🔒'
                               : isEditingOther
-                              ? '⚖️ หุ่น BMI: คงค่าเดิม 🔒'
-                              : `⚖️ ${joinGender === 'male' ? '👨 ชาย' : '👩 หญิง'} • ${joinBodyWeight} กก. / ${joinHeightCm} ซม. 🔒`}
+                                ? '⚖️ หุ่น BMI: คงค่าเดิม 🔒'
+                                : `⚖️ ${joinGender === 'male' ? '👨 ชาย' : '👩 หญิง'} • ${joinBodyWeight} กก. / ${joinHeightCm} ซม. 🔒`}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
                             {bmiMeta.isValid && (
@@ -3581,22 +3543,20 @@ export function WardrobeShopModal({
                                 <button
                                   type="button"
                                   onClick={() => setJoinGender('female')}
-                                  className={`py-1.5 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
-                                    joinGender === 'female'
+                                  className={`py-1.5 rounded-lg text-[10px] font-extrabold border cursor-pointer ${joinGender === 'female'
                                       ? 'bg-pink-500 text-white border-amber-200'
                                       : 'bg-slate-900 text-slate-300 border-slate-700'
-                                  }`}
+                                    }`}
                                 >
                                   👩 หญิง
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setJoinGender('male')}
-                                  className={`py-1.5 rounded-lg text-[10px] font-extrabold border cursor-pointer ${
-                                    joinGender === 'male'
+                                  className={`py-1.5 rounded-lg text-[10px] font-extrabold border cursor-pointer ${joinGender === 'male'
                                       ? 'bg-sky-500 text-white border-amber-200'
                                       : 'bg-slate-900 text-slate-300 border-slate-700'
-                                  }`}
+                                    }`}
                                 >
                                   👨 ชาย
                                 </button>
@@ -3756,8 +3716,8 @@ export function WardrobeShopModal({
                 {joining
                   ? 'กำลังบันทึก...'
                   : mode === 'edit'
-                  ? '✨ ยืนยันบันทึก & ลงสนาม!'
-                  : '🚀 ยืนยันอัญเชิญลงสนามแข่ง!'}
+                    ? '✨ ยืนยันบันทึก & ลงสนาม!'
+                    : '🚀 ยืนยันอัญเชิญลงสนามแข่ง!'}
               </button>
             </form>
           </div>
@@ -3777,22 +3737,21 @@ export function WardrobeShopModal({
           gachaStage === 'reveal' && isLeg
             ? 'repeating-conic-gradient(from 0deg, rgba(250,204,21,0.38) 0deg 10deg, rgba(244,114,182,0.22) 10deg 20deg, rgba(56,189,248,0.22) 20deg 30deg)'
             : gachaStage === 'reveal' && isEpic
-            ? 'repeating-conic-gradient(from 0deg, rgba(192,132,252,0.34) 0deg 14deg, rgba(244,114,182,0.14) 14deg 28deg)'
-            : 'repeating-conic-gradient(from 0deg, rgba(56,189,248,0.28) 0deg 16deg, rgba(255,255,255,0.06) 16deg 32deg)';
+              ? 'repeating-conic-gradient(from 0deg, rgba(192,132,252,0.34) 0deg 14deg, rgba(244,114,182,0.14) 14deg 28deg)'
+              : 'repeating-conic-gradient(from 0deg, rgba(56,189,248,0.28) 0deg 16deg, rgba(255,255,255,0.06) 16deg 32deg)';
 
         const orbCount = gachaPullCount === 8 ? 8 : 1;
 
         return (
           <div
-            className={`fixed inset-0 z-[80] flex flex-col items-center justify-center p-3 sm:p-5 overflow-y-auto overflow-x-hidden transition-colors duration-500 ${
-              gachaStage === 'fakeout'
+            className={`fixed inset-0 z-[80] flex flex-col items-center justify-center p-3 sm:p-5 overflow-y-auto overflow-x-hidden transition-colors duration-500 ${gachaStage === 'fakeout'
                 ? 'bg-[radial-gradient(ellipse_at_center,_#581c87_0%,_#1e1b4b_48%,_#020617_100%)]'
                 : gachaStage === 'reveal' && isLeg
-                ? 'bg-[radial-gradient(ellipse_at_center,_#451a03_0%,_#3b0764_48%,_#020617_100%)]'
-                : gachaStage === 'reveal' && isEpic
-                ? 'bg-[radial-gradient(ellipse_at_center,_#3b0764_0%,_#1e1b4b_52%,_#020617_100%)]'
-                : 'bg-[radial-gradient(ellipse_at_center,_#0c4a6e_0%,_#0f172a_52%,_#020617_100%)]'
-            } backdrop-blur-md`}
+                  ? 'bg-[radial-gradient(ellipse_at_center,_#451a03_0%,_#3b0764_48%,_#020617_100%)]'
+                  : gachaStage === 'reveal' && isEpic
+                    ? 'bg-[radial-gradient(ellipse_at_center,_#3b0764_0%,_#1e1b4b_52%,_#020617_100%)]'
+                    : 'bg-[radial-gradient(ellipse_at_center,_#0c4a6e_0%,_#0f172a_52%,_#020617_100%)]'
+              } backdrop-blur-md`}
           >
             {/* Starry Ni no Kuni Sky Backdrop */}
             <div className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -3834,13 +3793,12 @@ export function WardrobeShopModal({
             {gachaStage === 'reveal' && (
               <div
                 key={`flash-${gachaRevealKey}`}
-                className={`pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[620px] h-[620px] rounded-full nnk-flash-burst ${
-                  isLeg
+                className={`pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[620px] h-[620px] rounded-full nnk-flash-burst ${isLeg
                     ? 'bg-gradient-to-r from-yellow-200 via-white to-pink-300'
                     : isEpic
-                    ? 'bg-gradient-to-r from-fuchsia-300 via-white to-purple-300'
-                    : 'bg-gradient-to-r from-sky-200 via-white to-cyan-200'
-                }`}
+                      ? 'bg-gradient-to-r from-fuchsia-300 via-white to-purple-300'
+                      : 'bg-gradient-to-r from-sky-200 via-white to-cyan-200'
+                  }`}
               />
             )}
 
@@ -3917,8 +3875,8 @@ export function WardrobeShopModal({
                           idx % 3 === 0
                             ? 'from-yellow-200 via-amber-400 to-orange-500 shadow-[0_0_20px_rgba(250,204,21,0.95)]'
                             : idx % 3 === 1
-                            ? 'from-fuchsia-200 via-purple-400 to-indigo-600 shadow-[0_0_20px_rgba(192,132,252,0.95)]'
-                            : 'from-cyan-100 via-sky-400 to-blue-600 shadow-[0_0_20px_rgba(56,189,248,0.95)]';
+                              ? 'from-fuchsia-200 via-purple-400 to-indigo-600 shadow-[0_0_20px_rgba(192,132,252,0.95)]'
+                              : 'from-cyan-100 via-sky-400 to-blue-600 shadow-[0_0_20px_rgba(56,189,248,0.95)]';
                         return (
                           <div
                             key={idx}
@@ -3987,10 +3945,10 @@ export function WardrobeShopModal({
                       {gachaOverlayResults.length > 1
                         ? `ผลการอัญเชิญรัว ×${gachaOverlayResults.length} ชิ้น!`
                         : isLeg
-                        ? 'LEGENDARY • แจ็กพอตระดับตำนาน!!'
-                        : isEpic
-                        ? 'EPIC • แรร์สุดอลังการ!'
-                        : 'RARE • ลิมิเต็ดGacha!'}
+                          ? 'LEGENDARY • แจ็กพอตระดับตำนาน!!'
+                          : isEpic
+                            ? 'EPIC • แรร์สุดอลังการ!'
+                            : 'RARE • ลิมิเต็ดGacha!'}
                     </span>
                   </div>
                   {totalRefund > 0 && (
@@ -4017,13 +3975,12 @@ export function WardrobeShopModal({
                     const equippedNow = isItemCurrentlyEquipped(item);
                     return (
                       <div
-                        className={`relative overflow-hidden max-w-sm w-full rounded-3xl p-6 text-center space-y-4 border-4 nnk-card-reveal ${
-                          itemLeg
+                        className={`relative overflow-hidden max-w-sm w-full rounded-3xl p-6 text-center space-y-4 border-4 nnk-card-reveal ${itemLeg
                             ? 'bg-gradient-to-b from-amber-950/95 via-rose-950/95 to-slate-950 border-yellow-300 shadow-[0_0_70px_rgba(250,204,21,0.9)] nnk-shimmer'
                             : itemEpic
-                            ? 'bg-gradient-to-b from-purple-950/95 via-fuchsia-950/95 to-slate-950 border-fuchsia-300 shadow-[0_0_55px_rgba(192,132,252,0.85)] nnk-shimmer'
-                            : 'bg-gradient-to-b from-sky-950/95 via-slate-900/95 to-slate-950 border-sky-300 shadow-[0_0_45px_rgba(56,189,248,0.8)]'
-                        }`}
+                              ? 'bg-gradient-to-b from-purple-950/95 via-fuchsia-950/95 to-slate-950 border-fuchsia-300 shadow-[0_0_55px_rgba(192,132,252,0.85)] nnk-shimmer'
+                              : 'bg-gradient-to-b from-sky-950/95 via-slate-900/95 to-slate-950 border-sky-300 shadow-[0_0_45px_rgba(56,189,248,0.8)]'
+                          }`}
                       >
                         <div className="flex items-center justify-between">
                           {roll.isDuplicate ? (
@@ -4041,13 +3998,12 @@ export function WardrobeShopModal({
                         </div>
                         <div className="flex justify-center py-1">
                           <div
-                            className={`w-28 h-28 rounded-3xl border-4 flex items-center justify-center text-6xl shadow-2xl ${
-                              itemLeg
+                            className={`w-28 h-28 rounded-3xl border-4 flex items-center justify-center text-6xl shadow-2xl ${itemLeg
                                 ? 'bg-gradient-to-br from-yellow-300 via-amber-400 to-pink-500 border-white animate-bounce'
                                 : itemEpic
-                                ? 'bg-gradient-to-br from-purple-500 to-pink-500 border-fuchsia-200'
-                                : 'bg-gradient-to-br from-sky-400 to-indigo-600 border-sky-200'
-                            }`}
+                                  ? 'bg-gradient-to-br from-purple-500 to-pink-500 border-fuchsia-200'
+                                  : 'bg-gradient-to-br from-sky-400 to-indigo-600 border-sky-200'
+                              }`}
                           >
                             {item.icon}
                           </div>
@@ -4062,8 +4018,8 @@ export function WardrobeShopModal({
                           {roll.isDuplicate
                             ? `🔁 มีชิ้นนี้อยู่แล้ว — คืนแต้มให้ +${roll.refundPoints} 💰 ทันที!`
                             : equippedNow
-                            ? '✓ สวมใส่ให้ตัวละครแล้ว!'
-                            : 'เก็บเข้าตู้เสื้อผ้าแล้ว'}
+                              ? '✓ สวมใส่ให้ตัวละครแล้ว!'
+                              : 'เก็บเข้าตู้เสื้อผ้าแล้ว'}
                         </div>
                       </div>
                     );
@@ -4082,13 +4038,12 @@ export function WardrobeShopModal({
                           type="button"
                           onClick={() => equipWonItemLocally(item)}
                           style={{ animationDelay: `${idx * 95}ms` }}
-                          className={`group relative overflow-hidden rounded-2xl p-3 text-center flex flex-col items-center justify-between gap-2 border-2 cursor-pointer transition hover:scale-[1.04] nnk-card-reveal ${
-                            itemLeg
+                          className={`group relative overflow-hidden rounded-2xl p-3 text-center flex flex-col items-center justify-between gap-2 border-2 cursor-pointer transition hover:scale-[1.04] nnk-card-reveal ${itemLeg
                               ? 'bg-gradient-to-b from-amber-900/95 via-rose-950/95 to-slate-950 border-yellow-300 shadow-[0_0_28px_rgba(250,204,21,0.75)] nnk-shimmer'
                               : itemEpic
-                              ? 'bg-gradient-to-b from-purple-900/95 via-fuchsia-950/95 to-slate-950 border-fuchsia-300 shadow-[0_0_22px_rgba(192,132,252,0.65)] nnk-shimmer'
-                              : 'bg-gradient-to-b from-sky-950/95 via-slate-900/95 to-slate-950 border-sky-400/80 shadow-[0_0_16px_rgba(56,189,248,0.45)]'
-                          }`}
+                                ? 'bg-gradient-to-b from-purple-900/95 via-fuchsia-950/95 to-slate-950 border-fuchsia-300 shadow-[0_0_22px_rgba(192,132,252,0.65)] nnk-shimmer'
+                                : 'bg-gradient-to-b from-sky-950/95 via-slate-900/95 to-slate-950 border-sky-400/80 shadow-[0_0_16px_rgba(56,189,248,0.45)]'
+                            }`}
                         >
                           {/* Top Badges */}
                           <div className="w-full flex items-center justify-between gap-1">
@@ -4102,9 +4057,8 @@ export function WardrobeShopModal({
                               </span>
                             )}
                             <span
-                              className={`text-[10px] font-black leading-none ${
-                                itemLeg ? 'text-yellow-300' : itemEpic ? 'text-fuchsia-300' : 'text-sky-300'
-                              }`}
+                              className={`text-[10px] font-black leading-none ${itemLeg ? 'text-yellow-300' : itemEpic ? 'text-fuchsia-300' : 'text-sky-300'
+                                }`}
                             >
                               {itemLeg ? '★★★★★' : itemEpic ? '★★★★' : '★★★'}
                             </span>
@@ -4112,13 +4066,12 @@ export function WardrobeShopModal({
 
                           {/* Item Orb / Icon */}
                           <div
-                            className={`w-16 h-16 rounded-2xl border-2 flex items-center justify-center text-3xl sm:text-4xl shadow-xl transition group-hover:scale-110 ${
-                              itemLeg
+                            className={`w-16 h-16 rounded-2xl border-2 flex items-center justify-center text-3xl sm:text-4xl shadow-xl transition group-hover:scale-110 ${itemLeg
                                 ? 'bg-gradient-to-br from-yellow-300 via-amber-400 to-pink-500 border-white'
                                 : itemEpic
-                                ? 'bg-gradient-to-br from-purple-500 to-pink-500 border-fuchsia-200'
-                                : 'bg-gradient-to-br from-sky-400 to-indigo-600 border-sky-200'
-                            }`}
+                                  ? 'bg-gradient-to-br from-purple-500 to-pink-500 border-fuchsia-200'
+                                  : 'bg-gradient-to-br from-sky-400 to-indigo-600 border-sky-200'
+                              }`}
                           >
                             {item.icon}
                           </div>
@@ -4129,15 +4082,14 @@ export function WardrobeShopModal({
                               {item.name}
                             </div>
                             <div
-                              className={`w-full py-0.5 rounded-lg text-[9.5px] font-extrabold ${
-                                equippedNow
+                              className={`w-full py-0.5 rounded-lg text-[9.5px] font-extrabold ${equippedNow
                                   ? 'bg-emerald-500 text-black'
                                   : itemLeg
-                                  ? 'bg-amber-400/25 text-yellow-200 border border-yellow-300/60'
-                                  : itemEpic
-                                  ? 'bg-purple-500/25 text-fuchsia-200 border border-fuchsia-300/50'
-                                  : 'bg-sky-500/20 text-sky-200 border border-sky-300/40'
-                              }`}
+                                    ? 'bg-amber-400/25 text-yellow-200 border border-yellow-300/60'
+                                    : itemEpic
+                                      ? 'bg-purple-500/25 text-fuchsia-200 border border-fuchsia-300/50'
+                                      : 'bg-sky-500/20 text-sky-200 border border-sky-300/40'
+                                }`}
                             >
                               {equippedNow ? '✓ ใส่อยู่' : 'แตะเพื่อใส่'}
                             </div>
@@ -4185,410 +4137,3 @@ export function WardrobeShopModal({
   );
 }
 
-export interface LoginGatePlayerSummary {
-  id: number;
-  name: string;
-  emoji: string;
-  role?: 'competitor' | 'spectator';
-  colorHex: string;
-  bandColor?: string;
-  species?: string;
-  breed?: string;
-  equipHat?: string;
-  equipFace?: string;
-  equipArmor?: string;
-  equipWeapon?: string;
-  equipWings?: string;
-  equipAura?: string;
-  equipPetGear?: string;
-  petType?: string;
-  equipMount?: string;
-  propColors?: PropColorMap;
-  goalType?: GoalType;
-  progressPct?: number;
-  diffLabel?: string;
-  bellyScale?: number;
-  bmiBellyScale?: number;
-  muscleScale?: number;
-}
-
-interface LoginGateModalProps {
-  isOpen: boolean;
-  qualityMode?: QualityMode;
-  players: LoginGatePlayerSummary[];
-  champion: LoginGatePlayerSummary | null;
-  signInUsername: string;
-  setSignInUsername: (v: string) => void;
-  signInError: string;
-  setSignInError: (v: string) => void;
-  signingIn: boolean;
-  onSubmitSignIn: (e: React.FormEvent) => void;
-  onOpenCreate: () => void;
-  onSpectateGuest: () => void;
-}
-
-export function LoginGateModal({
-  isOpen,
-  qualityMode = 'auto',
-  players,
-  champion,
-  signInUsername,
-  setSignInUsername,
-  signInError,
-  setSignInError,
-  signingIn,
-  onSubmitSignIn,
-  onOpenCreate,
-  onSpectateGuest,
-}: LoginGateModalProps) {
-  const champContainerRef = useRef<HTMLDivElement | null>(null);
-  const [loginTab, setLoginTab] = useState<'existing' | 'new'>('existing');
-  const [filterQuery, setFilterQuery] = useState('');
-
-  const effectiveFilter = isOpen && signInUsername ? filterQuery.trim().toLowerCase() : '';
-  const filteredPlayers = effectiveFilter
-    ? players.filter((pl) => pl.name.toLowerCase().includes(effectiveFilter))
-    : players;
-
-  useEffect(() => {
-    if (!isOpen || !champContainerRef.current) return;
-    const container = champContainerRef.current;
-    const width = container.clientWidth || 360;
-    const height = container.clientHeight || 380;
-
-    const scene = new THREE.Scene();
-    const hasMount = Boolean(champion?.equipMount && champion.equipMount !== 'mount_none');
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 60);
-    camera.position.set(0, hasMount ? 2.85 : 2.35, hasMount ? 7.8 : 6.4);
-    camera.lookAt(0, hasMount ? 1.65 : 1.35, 0);
-
-    const qCfg = getQualityConfig(qualityMode);
-    const renderer = new THREE.WebGLRenderer({ antialias: qCfg.antialias, alpha: true });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, qCfg.maxPixelRatio));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = qCfg.shadowType;
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
-
-    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-    const hemi = new THREE.HemisphereLight(0xfef08a, 0x334155, 0.75);
-    scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xfffbeb, 1.35);
-    key.position.set(3, 7, 5);
-    key.castShadow = true;
-    const cShadowSize = Math.min(1024, qCfg.shadowMapSize);
-    key.shadow.mapSize.set(cShadowSize, cShadowSize);
-    scene.add(key);
-
-    // Stone & Gold Champion Pedestal
-    const pedGroup = new THREE.Group();
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.45, 1.65, 0.45, 8),
-      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.7 })
-    );
-    base.position.y = -0.22;
-    const goldRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.32, 0.06, 10, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfde047 })
-    );
-    goldRing.rotation.x = Math.PI / 2;
-    goldRing.position.y = 0.03;
-    const glowDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(1.25, 28),
-      new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.38 })
-    );
-    glowDisc.rotation.x = -Math.PI / 2;
-    glowDisc.position.y = 0.02;
-    pedGroup.add(base, goldRing, glowDisc);
-    scene.add(pedGroup);
-
-    const charParts = champion
-      ? buildCharacterMesh({
-          colorHex: champion.colorHex || '#F8FAFC',
-          accessory: 'none',
-          bandColor: champion.bandColor || '#FACC15',
-          bellyScale: champion.bellyScale ?? champion.bmiBellyScale ?? 1,
-          muscleScale: champion.muscleScale ?? 1,
-          showDumbbells: champion.goalType === 'muscle_gain',
-          species: champion.breed || champion.species || 'bunny',
-          equipHat: champion.equipHat || 'none',
-          equipFace: champion.equipFace || 'face_none',
-          equipArmor: champion.equipArmor || 'armor_none',
-          equipWeapon: champion.equipWeapon || 'weapon_none',
-          equipWings: champion.equipWings || 'wings_none',
-          equipAura: champion.equipAura || 'aura_none',
-          equipMount: champion.equipMount || 'mount_none',
-          propColors: champion.propColors,
-          animMode: 'cheer',
-        })
-      : buildCharacterMesh({
-          colorHex: '#F8FAFC',
-          accessory: 'headband',
-          bandColor: '#FACC15',
-          bellyScale: 1,
-          species: 'bunny',
-          equipHat: 'hat_tiara',
-          equipFace: 'face_none',
-          equipArmor: 'armor_snow_dress',
-          equipWeapon: 'weapon_light_sword',
-          equipWings: 'wings_gold_archangel',
-          equipAura: 'aura_stars',
-          animMode: 'cheer',
-        });
-    charParts.rootGroup.rotation.y = -Math.PI / 2 + 0.35;
-
-    const champPetType = champion
-      ? champion.equipPetGear && champion.equipPetGear !== 'pet_none'
-        ? champion.equipPetGear
-        : champion.petType || 'none'
-      : 'none';
-    const petParts = buildPetMesh(champPetType, champion?.propColors?.pet);
-    if (petParts) {
-      charParts.rootGroup.add(petParts.petGroup);
-      if (petParts.leashMesh) charParts.rootGroup.add(petParts.leashMesh);
-    }
-
-    scene.add(charParts.rootGroup);
-
-    let frameId = 0;
-    const clock = new THREE.Clock();
-    let t = 0;
-    const propColorsSig = JSON.stringify(champion?.propColors || {});
-    void propColorsSig;
-    const animate = () => {
-      frameId = requestAnimationFrame(animate);
-      if (typeof document !== 'undefined' && document.hidden) {
-        clock.getDelta();
-        return;
-      }
-      const delta = Math.min(0.05, clock.getDelta());
-      t += delta;
-      charParts.rootGroup.rotation.y = -Math.PI / 2 + 0.35 + Math.sin(t * 0.9) * 0.25;
-      charParts.mixer?.update(delta);
-      petParts?.mixer?.update(delta);
-      if (charParts.auraSpinGroup) {
-        charParts.auraSpinGroup.rotation.y = t * 1.45;
-      }
-      if (petParts) {
-        animatePetMotion(petParts, charParts, champPetType, false, t, 0);
-      }
-      if (hasMount) {
-        syncCharacterMountPose(charParts, t, 0, true, false);
-      } else {
-        charParts.bounceGroup.position.y = charParts.mixer ? 0 : Math.abs(Math.sin(t * 2.8)) * 0.08;
-      }
-      renderer.render(scene, camera);
-    };
-    animate();
-
-    return () => {
-      cancelAnimationFrame(frameId);
-      charParts.rootGroup.userData.disposed = true;
-      if (petParts) petParts.petGroup.userData.disposed = true;
-      disposeObject3D(scene);
-      renderer.dispose();
-    };
-  }, [
-    isOpen,
-    qualityMode,
-    champion?.id,
-    champion?.breed,
-    champion?.species,
-    champion?.colorHex,
-    champion?.bandColor,
-    champion?.bellyScale,
-    champion?.bmiBellyScale,
-    champion?.muscleScale,
-    champion?.goalType,
-    champion?.equipHat,
-    champion?.equipFace,
-    champion?.equipArmor,
-    champion?.equipWeapon,
-    champion?.equipWings,
-    champion?.equipAura,
-    champion?.equipPetGear,
-    champion?.petType,
-    champion?.equipMount,
-    JSON.stringify(champion?.propColors || {}),
-  ]);
-
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div className="w-full max-w-[1120px] grid grid-cols-1 lg:grid-cols-12 gap-5 items-center my-auto">
-        {/* LEFT HALF: 3D #1 Champion Showcase */}
-        <div className="lg:col-span-5 flex flex-col items-center text-center">
-          <h1 className="font-[family-name:var(--font-kanit)] text-2xl sm:text-4xl font-extrabold tracking-wide rpg-gold-title mb-1">
-            ศึกชิงบัลลังก์เอวเอส 3D
-          </h1>
-          <div
-            ref={champContainerRef}
-            className="w-full h-[180px] sm:h-[280px] lg:h-[340px] flex items-center justify-center"
-          />
-          <div className="rpg-stone-frame rounded-2xl px-5 py-2.5 -mt-3 max-w-xs w-full relative">
-            <StoneFrameCorners />
-            <div className="text-[11px] font-bold text-amber-200">
-              👑 แชมป์อันดับ 1 ปัจจุบัน
-            </div>
-            <div className="font-[family-name:var(--font-kanit)] text-lg sm:text-xl font-extrabold text-amber-300 truncate mt-0.5">
-              {champion ? `${champion.emoji} ${champion.name}` : '🐰 สโนว์-ไวท์สายกิน'}
-            </div>
-            {champion && champion.role !== 'spectator' && (
-              <div className="text-[11px] font-bold text-emerald-300">
-                ความคืบหน้า {champion.progressPct ?? 0}%
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* RIGHT HALF: Carved Stone & Gold Login Gate */}
-        <div className="lg:col-span-7 flex flex-col items-center">
-          <div className="w-full rpg-stone-frame rounded-2xl p-4 sm:p-5 space-y-3 relative">
-            <StoneFrameCorners />
-            <div className="rpg-ribbon-header rounded-xl py-2 px-4 text-center">
-              <div className="font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base text-amber-200">
-                🚪 ประตูเข้าสู่อารีน่า (Login Gate)
-              </div>
-              <div className="text-[11px] font-bold text-amber-100/85">
-                ศึกชิงบัลลังก์เอวเอส 3D • ชายหาดมหาสนุก
-              </div>
-            </div>
-
-            {/* 2 Mode Tabs */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setLoginTab('existing')}
-                className={`py-2 px-3 rounded-xl text-xs sm:text-sm font-extrabold border-2 cursor-pointer transition ${
-                  loginTab === 'existing'
-                    ? 'rpg-btn-gold'
-                    : 'bg-slate-900/85 text-amber-100 border-amber-700 hover:border-amber-400'
-                }`}
-              >
-                🚪 เข้าสู่สนาม (ผู้เล่นเก่า)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginTab('new');
-                  onOpenCreate();
-                }}
-                className={`py-2 px-3 rounded-xl text-xs sm:text-sm font-extrabold border-2 cursor-pointer transition ${
-                  loginTab === 'new'
-                    ? 'rpg-btn-gold'
-                    : 'bg-emerald-800/80 text-emerald-100 border-emerald-500 hover:brightness-110'
-                }`}
-              >
-                ➕ สร้างตัวละครใหม่
-              </button>
-            </div>
-
-            {/* Existing Players 2-Column RPG Grid */}
-            {players.length > 0 && (
-              filteredPlayers.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[215px] overflow-y-auto pr-1">
-                  {filteredPlayers.map((pl) => {
-                    const isSel = signInUsername.trim().toLowerCase() === pl.name.trim().toLowerCase();
-                    return (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => {
-                          if (!signInUsername) setFilterQuery('');
-                          setSignInUsername(pl.name);
-                          setSignInError('');
-                        }}
-                        className={`p-2 rounded-xl text-left transition cursor-pointer flex items-center gap-2.5 ${
-                          isSel ? 'rpg-card-item-active' : 'rpg-card-item'
-                        }`}
-                      >
-                        <div
-                          className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-xl border-2 shadow-inner"
-                          style={{
-                            backgroundColor: `${pl.colorHex || '#F8FAFC'}33`,
-                            borderColor: pl.colorHex || '#FACC15',
-                          }}
-                        >
-                          {pl.emoji}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-extrabold text-amber-100 truncate">
-                            {pl.name}
-                          </div>
-                          <div className="text-[10px] font-bold text-amber-300/90 truncate">
-                            {`👟 ความคืบหน้า ${pl.progressPct ?? 0}%`}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-amber-700/40 bg-slate-950/60 py-6 px-4 text-center text-xs font-bold text-amber-200/80">
-                  ไม่พบชื่อผู้กล้าที่ตรงกับ &ldquo;{filterQuery.trim()}&rdquo; — กดปุ่มด้านล่างเพื่อสร้างตัวละครชื่อนี้ได้เลย!
-                </div>
-              )
-            )}
-
-            <form onSubmit={onSubmitSignIn} className="space-y-2.5 pt-1 border-t border-amber-700/40">
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1 flex items-center">
-                  <input
-                    type="text"
-                    required
-                    value={signInUsername}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSignInUsername(val);
-                      setFilterQuery(val);
-                      if (signInError) setSignInError('');
-                    }}
-                    placeholder="พิมพ์ชื่อผู้กล้าเพื่อค้นหา หรือคลิกเลือกด้านบน..."
-                    className="w-full bg-stone-950/90 text-amber-100 border-2 border-amber-500 rounded-xl pl-3 pr-8 py-2 font-bold text-sm placeholder:text-slate-400"
-                  />
-                  {signInUsername && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSignInUsername('');
-                        setFilterQuery('');
-                        if (signInError) setSignInError('');
-                      }}
-                      title="ล้างข้อความ"
-                      className="absolute right-2.5 text-slate-400 hover:text-amber-200 text-xs font-extrabold cursor-pointer px-1"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  disabled={signingIn}
-                  className="rpg-btn-gold px-5 py-2.5 rounded-xl font-[family-name:var(--font-kanit)] font-extrabold text-sm cursor-pointer shrink-0"
-                >
-                  {signingIn ? 'กำลังตรวจสอบ...' : '🚪 เปิดประตูเข้าสู่อารีน่า'}
-                </button>
-              </div>
-
-              {signInError && (
-                <div className="bg-rose-700/90 text-white border-2 border-amber-300 rounded-xl p-2 text-xs font-bold text-center">
-                  {signInError}
-                </div>
-              )}
-            </form>
-          </div>
-
-          <button
-            type="button"
-            onClick={onSpectateGuest}
-            className="mt-3 rpg-ribbon-header px-5 py-2 rounded-full text-xs font-extrabold cursor-pointer hover:brightness-110 transition"
-          >
-            👀 เข้าชมในโหมดผู้ชม (Spectator Mode)
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
