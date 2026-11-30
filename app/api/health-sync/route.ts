@@ -131,16 +131,21 @@ export async function GET(req: Request) {
         );
       }
       const uid = Number(user.id);
-      const status = await getTodaySyncStatus(uid);
+      const reqSeasonId = Number(urlObj.searchParams.get('seasonId') || 0);
+      const status = await getTodaySyncStatus(uid, reqSeasonId > 0 ? reqSeasonId : undefined);
       return NextResponse.json(
         {
           success: true,
           ok: true,
           message: `เชื่อมต่อสำเร็จ! พร้อมรับยอดก้าวเดินของ ${String(user.avatar_emoji || '👟')} ${String(user.name)} ผ่าน Method POST`,
+          syncKey: status.syncKey,
+          seasonId: status.seasonId,
           user: {
             id: uid,
             name: String(user.name),
             emoji: String(user.avatar_emoji || '👟'),
+            points: Number(user.points ?? 0),
+            colorHex: String(user.color_hex || '#34d399'),
           },
           syncDate: status.syncDate,
           todaySyncedSteps: status.todaySyncedSteps,
@@ -158,10 +163,34 @@ export async function GET(req: Request) {
       );
     }
 
-    const userId = Number(urlObj.searchParams.get('userId') || 0);
+    let userId = Number(urlObj.searchParams.get('userId') || 0);
     const viewerId = Number(urlObj.searchParams.get('viewerId') || 0);
+    const lookupName = (urlObj.searchParams.get('name') || '').trim();
     const pinCode = urlObj.searchParams.get('pinCode') ?? '';
     const seasonId = Number(urlObj.searchParams.get('seasonId') || 0);
+
+    let matchedUserRow: Record<string, unknown> | null = null;
+    if ((!userId || userId <= 0) && lookupName) {
+      const byName = await turso.execute({
+        sql: `SELECT id, name, avatar_emoji, points, color_hex, pin_code FROM users WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1`,
+        args: [lookupName],
+      });
+      if (byName.rows.length === 0) {
+        return NextResponse.json(
+          { error: 'ไม่พบชื่อตัวละครนี้ในระบบ' },
+          { status: 404, headers: INTERNAL_HEADERS }
+        );
+      }
+      if (!pinCode || String(byName.rows[0].pin_code) !== String(pinCode)) {
+        return NextResponse.json(
+          { error: 'รหัส PIN 4 หลักไม่ถูกต้อง' },
+          { status: 401, headers: INTERNAL_HEADERS }
+        );
+      }
+      matchedUserRow = byName.rows[0] as Record<string, unknown>;
+      userId = Number(matchedUserRow.id);
+    }
+
     if (!userId || userId <= 0) {
       return NextResponse.json(
         { error: 'กรุณาระบุ userId หรือ key' },
@@ -169,15 +198,9 @@ export async function GET(req: Request) {
       );
     }
 
-    if (viewerId !== userId) {
-      if (!pinCode) {
-        return NextResponse.json(
-          { error: 'เฉพาะเจ้าของตัวละครเท่านั้นที่สามารถดูรหัส Sync Key ได้' },
-          { status: 401, headers: INTERNAL_HEADERS }
-        );
-      }
+    if (!matchedUserRow) {
       const uRes = await turso.execute({
-        sql: `SELECT id, pin_code FROM users WHERE id = ? LIMIT 1`,
+        sql: `SELECT id, name, avatar_emoji, points, color_hex, pin_code FROM users WHERE id = ? LIMIT 1`,
         args: [userId],
       });
       if (uRes.rows.length === 0) {
@@ -186,11 +209,20 @@ export async function GET(req: Request) {
           { status: 404, headers: INTERNAL_HEADERS }
         );
       }
-      if (String(uRes.rows[0].pin_code) !== String(pinCode)) {
-        return NextResponse.json(
-          { error: 'รหัส PIN ไม่ถูกต้อง!' },
-          { status: 401, headers: INTERNAL_HEADERS }
-        );
+      matchedUserRow = uRes.rows[0] as Record<string, unknown>;
+      if (viewerId !== userId) {
+        if (!pinCode) {
+          return NextResponse.json(
+            { error: 'เฉพาะเจ้าของตัวละครเท่านั้นที่สามารถดูรหัส Sync Key ได้' },
+            { status: 401, headers: INTERNAL_HEADERS }
+          );
+        }
+        if (String(matchedUserRow.pin_code) !== String(pinCode)) {
+          return NextResponse.json(
+            { error: 'รหัส PIN ไม่ถูกต้อง!' },
+            { status: 401, headers: INTERNAL_HEADERS }
+          );
+        }
       }
     }
 
@@ -199,6 +231,13 @@ export async function GET(req: Request) {
       {
         success: true,
         ...status,
+        user: {
+          id: userId,
+          name: String(matchedUserRow.name || ''),
+          emoji: String(matchedUserRow.avatar_emoji || '👟'),
+          points: Number(matchedUserRow.points ?? 0),
+          colorHex: String(matchedUserRow.color_hex || '#34d399'),
+        },
       },
       { headers: INTERNAL_HEADERS }
     );
@@ -355,8 +394,8 @@ export async function POST(req: Request) {
     let rawStepsInput: unknown = bodyStepsMatch.found
       ? bodyStepsMatch.value
       : paramStepsMatch.found
-      ? paramStepsMatch.value
-      : undefined;
+        ? paramStepsMatch.value
+        : undefined;
 
     if (rawStepsInput === undefined && isExternalKeyAuth) {
       const unknownKeys = Object.keys(body).filter(
@@ -386,16 +425,22 @@ export async function POST(req: Request) {
 
     const validSources = new Set<StepSyncSource>([
       'apple_shortcut',
+      'android_shortcut',
+      'quick_url',
       'ocr_screenshot',
       'web_daily_sync',
       'manual_add',
       'manual_set',
     ]);
-    const source: StepSyncSource = isExternalKeyAuth
-      ? 'apple_shortcut'
-      : typeof body.source === 'string' && validSources.has(body.source as StepSyncSource)
-      ? (body.source as StepSyncSource)
-      : 'web_daily_sync';
+    const rawRequestedSource =
+      typeof body.source === 'string' && body.source.trim()
+        ? body.source.trim()
+        : (urlObj.searchParams.get('source') || '').trim();
+    const explicitSource = validSources.has(rawRequestedSource as StepSyncSource)
+      ? (rawRequestedSource as StepSyncSource)
+      : null;
+    const source: StepSyncSource =
+      explicitSource ?? (isExternalKeyAuth ? 'apple_shortcut' : 'web_daily_sync');
 
     const seasonId = Number(body.seasonId || urlObj.searchParams.get('seasonId') || 0);
     const note = typeof body.note === 'string' ? body.note.slice(0, 140) : undefined;

@@ -9088,6 +9088,7 @@ export function buildFantasyArenaDecor(
   });
 
   // 4. Snow-Laden Hokkaido Pine Forest Perimeter & Guard Snowmen + Otaru Snow Light Path
+  const isPlazaLayout = Boolean(arenaBounds?.foodZoneCenter);
   const tStartX = arenaBounds?.trackStartX ?? -halfLen;
   const tEndX = arenaBounds?.trackEndX ?? halfLen;
   const foodCenter = arenaBounds?.foodZoneCenter ?? { x: -halfLen - 8.5, z: 0 };
@@ -9097,9 +9098,9 @@ export function buildFantasyArenaDecor(
   };
   const sportsCourtyardX = arenaBounds?.sportsCourtyardX ?? halfLen + 21.4;
 
-  const edgeZ = islandD / 2 - 2.6;
-  const leftEdgeX = islandCenterX - islandW / 2 + 2.8;
-  const rightEdgeX = islandCenterX + islandW / 2 - 2.8;
+  const edgeZ = islandD / 2 - (isPlazaLayout ? 2.6 : 3.0);
+  const leftEdgeX = islandCenterX - islandW / 2 + (isPlazaLayout ? 2.8 : 3.2);
+  const rightEdgeX = islandCenterX + islandW / 2 - (isPlazaLayout ? 2.8 : 3.2);
   const spanHalfW = Math.max(18, islandW / 2 - 6.5);
   const pinePlacements: [number, number, number, number, number][] = [
     [leftEdgeX, -edgeZ + 1.0, 0.2, 0.15, 1.15],
@@ -9129,11 +9130,11 @@ export function buildFantasyArenaDecor(
     decorGroup.add(pine);
   });
 
-  // Guard Snowmen (Yuki-Daruma พี่ยาม) greeting runners & spectators inside the Central Plaza
+  // Guard Snowmen (Yuki-Daruma พี่ยาม) greeting runners & spectators
   [
-    [tStartX - 1.4, -(trackWidth / 2 + 2.2), 0.45, 1.05],
-    [tEndX - 2.2, -(trackWidth / 2 + 2.5), -0.35, 1.0],
-    [0, 18.6, Math.PI, 0.95],
+    [tStartX - (isPlazaLayout ? 1.4 : 2.6), -(trackWidth / 2 + (isPlazaLayout ? 2.2 : 2.8)), 0.45, 1.05],
+    [tEndX - (isPlazaLayout ? 2.2 : 3.4), -(trackWidth / 2 + (isPlazaLayout ? 2.5 : 3.6)), -0.35, 1.0],
+    [0, isPlazaLayout ? 18.6 : edgeZ - 1.8, Math.PI, 0.95],
   ].forEach(([sx, sz, rotY, sc]) => {
     const snowman = buildGuardSnowman(sc);
     snowman.position.set(sx, 0.02, sz);
@@ -9141,27 +9142,32 @@ export function buildFantasyArenaDecor(
     decorGroup.add(snowman);
   });
 
-  // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม ขนาบลู่วิ่งกลางเกาะ)
-  const lampRowZ = trackWidth / 2 + 1.55;
+  // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม)
+  const lampRowZ = isPlazaLayout
+    ? trackWidth / 2 + 1.55
+    : trackWidth / 2 + 3.8 + Math.max(0, specRows - 1) * 1.5;
   const lampSpan = tEndX - tStartX;
   [-1, 1].forEach((zSide) => {
     [0.14, 0.38, 0.64, 0.88].forEach((ratio, li) => {
       const lx = tStartX + lampSpan * ratio;
-      buildOtaruGasLamp(lx, zSide * lampRowZ, 0.94);
-      buildSnowCandleDome(lx + (li % 2 === 0 ? 1.65 : -1.65), zSide * (lampRowZ + 0.55));
+      buildOtaruGasLamp(lx, zSide * lampRowZ, isPlazaLayout ? 0.94 : 0.96);
+      buildSnowCandleDome(
+        lx + (li % 2 === 0 ? (isPlazaLayout ? 1.65 : 2.1) : -(isPlazaLayout ? 1.65 : 2.1)),
+        zSide * (lampRowZ + (isPlazaLayout ? 0.55 : 0.65))
+      );
     });
   });
 
-  // 5. Upper-Left Central Plaza: ตลาดซัปโปโร & ตรอกราเม็งสายตบะแตก (หันเฉียง 3/4 เข้าหาลานกลางและมุมกล้องหลัก!)
+  // 5. ตลาดซัปโปโร & ตรอกราเม็งสายตบะแตก
   const foodZoneGroup = new THREE.Group();
   foodZoneGroup.position.set(foodCenter.x, 0, foodCenter.z);
-  foodZoneGroup.rotation.y = -0.26;
+  foodZoneGroup.rotation.y = isPlazaLayout ? -0.26 : 0;
   const cedarDarkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 });
   const cedarWarmMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.78 });
   const deckTrimMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.82 });
 
-  const foodDeckW = 13.6;
-  const foodDeckD = 8.8;
+  const foodDeckW = isPlazaLayout ? 13.6 : 14.8;
+  const foodDeckD = isPlazaLayout ? 8.8 : trackWidth + 11.5;
   const foodDeck = new THREE.Mesh(new THREE.BoxGeometry(foodDeckW, 0.1, foodDeckD), cedarWarmMat);
   foodDeck.position.set(0, 0.04, 0);
   foodDeck.receiveShadow = true;
@@ -9418,11 +9424,17 @@ export function buildFantasyArenaDecor(
 
   decorGroup.add(foodZoneGroup);
 
-  // Hokkaido Start Line Signpost right beside the Central Step Track Start Line
+  // Hokkaido Start Line Signpost
   const signPost = new THREE.Group();
   const sPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.5, 6), cedarDarkMat);
   sPost.position.y = 0.75;
-  const signTex = makeArenaSignTexture('❄️ จุดสตาร์ทก้าวเดิน', 'Step Track Start', '#0369a1', '#bae6fd', '#ffffff');
+  const signTex = makeArenaSignTexture(
+    isPlazaLayout ? '❄️ จุดสตาร์ทก้าวเดิน' : '❄️ จุดสตาร์ท',
+    isPlazaLayout ? 'Step Track Start' : 'Hokkaido Start',
+    '#0369a1',
+    '#bae6fd',
+    '#ffffff'
+  );
   const sBoard = new THREE.Mesh(
     new THREE.BoxGeometry(0.12, 0.95, 2.35),
     new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.55 })
@@ -9431,12 +9443,18 @@ export function buildFantasyArenaDecor(
   const signSnow = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 2.42), snowCapMat);
   signSnow.position.y = 2.46;
   signPost.add(sPost, sBoard, signSnow);
-  signPost.position.set(tStartX - 0.8, 0.05, trackWidth / 2 + 1.85);
+  signPost.position.set(
+    tStartX - (isPlazaLayout ? 0.8 : 1.4),
+    0.05,
+    trackWidth / 2 + (isPlazaLayout ? 1.85 : 2.2)
+  );
   signPost.rotation.y = -0.45;
   decorGroup.add(signPost);
 
   // 6. Outdoor Rotenburo Onsen Zone (บ่อออนเซ็นหินกลางแจ้งควันกรุ่น) + Outer Shore Winter Chalet Shelters
-  const beachOuterZ = edgeZ - 1.4;
+  const beachOuterZ = isPlazaLayout
+    ? edgeZ - 1.4
+    : trackWidth / 2 + 8.5 + Math.max(0, specRows - 1) * 3.4;
 
   // 6A. Steaming Volcanic-Rock Rotenburo Hot Spring Bath with Yuzu Capybaras!
   {
@@ -9444,7 +9462,7 @@ export function buildFantasyArenaDecor(
     const onsenZ = onsenCenter.z;
     const onsenGroup = new THREE.Group();
     onsenGroup.position.set(onsenX, 0.02, onsenZ);
-    onsenGroup.rotation.y = 0.14;
+    onsenGroup.rotation.y = isPlazaLayout ? 0.14 : 0;
 
     const rockDarkMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.88 });
     const rockMidMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.84 });

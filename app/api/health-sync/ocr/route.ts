@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getTodaySyncStatus, parseStepsValue } from '@/lib/health_sync';
+import { findUserBySyncKey, getTodaySyncStatus, parseStepsValue } from '@/lib/health_sync';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -143,6 +143,7 @@ export async function POST(req: Request) {
     let mimeType = 'image/jpeg';
     let userId = 0;
     let seasonId = 0;
+    let syncKey = (new URL(req.url).searchParams.get('key') || '').trim();
 
     const contentType = (req.headers.get('content-type') || '').toLowerCase();
     if (contentType.includes('multipart/form-data')) {
@@ -150,6 +151,10 @@ export async function POST(req: Request) {
       const file = (formData.get('file') || formData.get('image')) as File | null;
       userId = Number(formData.get('userId') || 0);
       seasonId = Number(formData.get('seasonId') || 0);
+      const fdSyncKey = formData.get('syncKey') || formData.get('key');
+      if (typeof fdSyncKey === 'string' && fdSyncKey.trim()) {
+        syncKey = fdSyncKey.trim();
+      }
       if (!file || typeof file.arrayBuffer !== 'function') {
         return NextResponse.json(
           { success: false, error: 'กรุณาแนบไฟล์รูปภาพแคปหน้าจอแอปสุขภาพ' },
@@ -169,6 +174,11 @@ export async function POST(req: Request) {
       const body = await req.json();
       userId = Number(body.userId || 0);
       seasonId = Number(body.seasonId || 0);
+      if (typeof body.syncKey === 'string' && body.syncKey.trim()) {
+        syncKey = body.syncKey.trim();
+      } else if (typeof body.key === 'string' && body.key.trim()) {
+        syncKey = body.key.trim();
+      }
       const rawImg = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
       const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
       if (!rawImg) {
@@ -357,6 +367,17 @@ export async function POST(req: Request) {
         },
         { status: 422 }
       );
+    }
+
+    if (userId <= 0 && syncKey) {
+      try {
+        const keyUser = await findUserBySyncKey(syncKey);
+        if (keyUser) {
+          userId = Number(keyUser.id);
+        }
+      } catch {
+        // ignore syncKey lookup error during OCR preview
+      }
     }
 
     let todaySyncedSteps = 0;

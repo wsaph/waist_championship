@@ -1,0 +1,248 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as THREE from 'three';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+function resolveTsFileCandidate(absBase) {
+  const candidates = [
+    absBase,
+    `${absBase}.ts`,
+    `${absBase}.tsx`,
+    `${absBase}.js`,
+    path.join(absBase, 'index.ts'),
+    path.join(absBase, 'index.tsx'),
+    path.join(absBase, 'index.js'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+      return pathToFileURL(c).href;
+    }
+  }
+  return null;
+}
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const parentUrl = context.parentURL || '';
+    const isWorkspaceParent =
+      parentUrl.startsWith('file:') && !parentUrl.includes('/node_modules/');
+    if (isWorkspaceParent && specifier.startsWith('@/')) {
+      const target = resolveTsFileCandidate(path.join(repoRoot, specifier.slice(2)));
+      if (target) return nextResolve(target, context);
+    }
+    if (isWorkspaceParent && (specifier.startsWith('./') || specifier.startsWith('../'))) {
+      const parentDir = path.dirname(fileURLToPath(parentUrl));
+      const target = resolveTsFileCandidate(path.resolve(parentDir, specifier));
+      if (target) return nextResolve(target, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { CameraController, CAMERA_STYLE_PRESETS } = await import('../lib/camera_controller.ts');
+
+function stepFrames(ctrl, count = 60, dt = 1 / 60) {
+  for (let i = 0; i < count; i++) {
+    ctrl.update(dt);
+  }
+}
+
+test('CameraController enforces Pitch (-10°..+75°), Zoom (2.5..14.0), and Dragon Nest / Dekaron presets', () => {
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.position.set(10, 0, -5);
+  player.updateMatrixWorld(true);
+
+  const ctrl = new CameraController(cam, null, {
+    initialMode: 'follow',
+    initialPreset: 'dekaron',
+    initialYawRad: 0,
+    initialPitchDeg: 15,
+  });
+  ctrl.setTarget(player, { immediate: true });
+
+  // Clamp pitch at +75° and -10°
+  ctrl.setAngles(0, THREE.MathUtils.degToRad(120), true);
+  assert.ok(Math.abs(ctrl.getAngles().pitch - THREE.MathUtils.degToRad(75)) < 1e-5);
+
+  ctrl.setAngles(0, THREE.MathUtils.degToRad(-45), true);
+  assert.ok(Math.abs(ctrl.getAngles().pitch - THREE.MathUtils.degToRad(-10)) < 1e-5);
+
+  // Clamp distance between 2.5 and 14.0
+  ctrl.setDistance(0.4, true);
+  assert.equal(ctrl.getDistance(), 2.5);
+  ctrl.setDistance(42, true);
+  assert.equal(ctrl.getDistance(), 14.0);
+
+  // Dekaron centered preset (shoulderOffsetX = 0, FOV = 50)
+  ctrl.applyPreset('dekaron');
+  ctrl.setAngles(0, THREE.MathUtils.degToRad(15), true);
+  stepFrames(ctrl, 90);
+  assert.equal(ctrl.getShoulderOffset(), 0);
+  assert.ok(Math.abs(cam.position.x - 10) < 0.02, `Expected centered X ~10, got ${cam.position.x}`);
+  assert.ok(Math.abs(cam.fov - 50) < 0.25);
+
+  // Dragon Nest Over-the-Shoulder preset (shoulderOffsetX = 0.6, FOV = 55)
+  ctrl.applyPreset('dragon_nest');
+  stepFrames(ctrl, 90);
+  assert.equal(ctrl.getShoulderOffset(), CAMERA_STYLE_PRESETS.dragon_nest.shoulderOffsetX);
+  assert.ok(
+    Math.abs(cam.position.x - 10.6) < 0.05,
+    `Expected right-shoulder X ~10.6, got ${cam.position.x}`
+  );
+  assert.ok(Math.abs(cam.fov - 55) < 0.25);
+});
+
+test('CameraController Raycaster collision pulls camera in front of obstacles and recovers smoothly', () => {
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.position.set(0, 0, 0);
+  scene.add(player);
+
+  // Wall placed at z = +4.0 between player (z = 0) and camera (desired z ~ +8.0 at yaw = 0, pitch = 0)
+  const wall = new THREE.Mesh(
+    new THREE.BoxGeometry(12, 12, 0.4),
+    new THREE.MeshBasicMaterial()
+  );
+  wall.position.set(0, 2, 4.0);
+  scene.add(wall);
+  scene.updateMatrixWorld(true);
+
+  const ctrl = new CameraController(cam, null, {
+    initialMode: 'follow',
+    shoulderOffsetX: 0,
+    initialYawRad: 0,
+    initialPitchDeg: 0,
+    initialDistance: 8.5,
+    colliders: [wall],
+  });
+  ctrl.setTarget(player, { immediate: true });
+
+  stepFrames(ctrl, 60);
+  assert.ok(
+    cam.position.z < 3.85,
+    `Camera should pull in before wall at z=4.0, got z=${cam.position.z}`
+  );
+
+  // Hide wall -> camera smoothly eases back out toward 8.5
+  wall.visible = false;
+  stepFrames(ctrl, 90);
+  assert.ok(
+    cam.position.z > 8.0,
+    `Camera should recover behind character after obstacle clears, got z=${cam.position.z}`
+  );
+});
+
+test('CameraController transitions smoothly across closeup (FOV 35°), overview, and triggerActionZoom', () => {
+  const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.position.set(0, 0, 0);
+  // Character faces +X when rotation.y === 0
+  player.rotation.y = 0;
+  player.updateMatrixWorld(true);
+
+  const ctrl = new CameraController(cam, null, {
+    initialMode: 'follow',
+    overviewPosition: new THREE.Vector3(0, 60, 65),
+    overviewLookAt: new THREE.Vector3(0, 1.2, 0),
+    overviewFov: 38,
+  });
+  ctrl.setTarget(player, { immediate: true });
+  stepFrames(ctrl, 45);
+
+  // Switch to Close-up -> FOV 35° & positioned in front (+X) of character
+  ctrl.setMode('closeup', player);
+  stepFrames(ctrl, 90);
+  assert.equal(ctrl.getMode(), 'closeup');
+  assert.ok(Math.abs(cam.fov - 35) < 0.3, `Expected closeup FOV ~35, got ${cam.fov}`);
+  assert.ok(cam.position.x > 2.0, `Expected camera in front (+X) of character, got x=${cam.position.x}`);
+
+  // Trigger Action Zoom + Shake
+  ctrl.setMode('follow', player);
+  stepFrames(ctrl, 60);
+  const baseFov = cam.fov;
+  ctrl.triggerActionZoom(1.5, 400);
+  stepFrames(ctrl, 8); // ~133ms into 400ms impulse
+  assert.ok(cam.fov > baseFov + 1.5, `Expected FOV boost during action zoom, got ${cam.fov} vs ${baseFov}`);
+
+  // Settle back after duration expires
+  stepFrames(ctrl, 90);
+  assert.ok(Math.abs(cam.fov - baseFov) < 0.35);
+
+  // Switch to Overview
+  ctrl.setMode('overview');
+  stepFrames(ctrl, 120);
+  assert.equal(ctrl.getMode(), 'overview');
+  assert.ok(Math.abs(cam.position.y - 60) < 0.5);
+  assert.ok(Math.abs(cam.fov - 38) < 0.3);
+});
+
+test('CameraController blocks contextmenu and ignores touches inside Virtual Joystick safe zone', () => {
+  const listeners = new Map();
+  const mockCanvas = {
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 1000, height: 600 };
+    },
+  };
+
+  const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.updateMatrixWorld(true);
+
+  const ctrl = new CameraController(cam, mockCanvas, {
+    initialMode: 'follow',
+    initialYawRad: 0,
+  });
+  ctrl.setTarget(player, { immediate: true });
+
+  // 1) contextmenu preventDefault
+  let prevented = false;
+  listeners.get('contextmenu')({
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+
+  // 2) Touch inside bottom-left Joystick zone (x = 120 / 1000 = 0.12, y = 500 / 600 = 0.83) is ignored
+  const yawBefore = ctrl.getAngles().yaw;
+  const joyTouch = { identifier: 1, clientX: 120, clientY: 500, target: null };
+  listeners.get('touchstart')({ changedTouches: [joyTouch], touches: [joyTouch] });
+  const joyTouchMoved = { identifier: 1, clientX: 220, clientY: 480, target: null };
+  listeners.get('touchmove')({
+    touches: [joyTouchMoved],
+    preventDefault() {},
+  });
+  stepFrames(ctrl, 20);
+  assert.equal(ctrl.getAngles().yaw, yawBefore);
+
+  // 3) Simultaneously dragging with right thumb on open right side (x = 750, y = 300) DOES rotate camera!
+  const camTouchStart = { identifier: 2, clientX: 750, clientY: 300, target: null };
+  listeners.get('touchstart')({
+    changedTouches: [camTouchStart],
+    touches: [joyTouchMoved, camTouchStart],
+  });
+  const camTouchMoved = { identifier: 2, clientX: 830, clientY: 310, target: null };
+  listeners.get('touchmove')({
+    touches: [joyTouchMoved, camTouchMoved],
+    preventDefault() {},
+  });
+  stepFrames(ctrl, 30);
+  assert.notEqual(ctrl.getAngles().yaw, yawBefore);
+
+  ctrl.dispose();
+  assert.equal(listeners.size, 0);
+});

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
 import {
   TycoonActionError,
   buyOrUpgradeCurrentTile,
@@ -15,6 +16,9 @@ import type { TycoonCardId } from '@/lib/tycoon_rules';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
+  if (!TYCOON_FEATURE_ENABLED) {
+    return NextResponse.json({ error: 'ฟีเจอร์เกมเศรษฐีปิดปรับปรุงชั่วคราว' }, { status: 404 });
+  }
   try {
     const snapshot = await getTycoonWorldSnapshot();
     return NextResponse.json({ success: true, ...snapshot });
@@ -25,6 +29,9 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  if (!TYCOON_FEATURE_ENABLED) {
+    return NextResponse.json({ error: 'ฟีเจอร์เกมเศรษฐีปิดปรับปรุงชั่วคราว' }, { status: 404 });
+  }
   try {
     const body = await req.json();
     const action = String(body.action || '').trim();

@@ -104,19 +104,29 @@ const FortuneTellerModal = dynamic(
 );
 import { createFortuneBoothController } from '@/lib/fortune_booth_3d';
 import {
+  CameraController,
+  type CameraMode,
+  type CameraStylePreset,
+} from '@/lib/camera_controller';
+import {
   createIslandTycoonBoardController,
   getIslandPawnBoardSlotPos,
   type IslandTycoonBoardController,
 } from '@/lib/island_tycoon_board_3d';
-import { IslandTycoonOverlay } from '@/components/island_tycoon_overlay';
+import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
+import {
+  useIslandTycoon,
+  type IslandRoamMarkerRefItem,
+} from '@/lib/use_island_tycoon';
 import {
   TYCOON_BOARD_TILES,
   selectTopActiveStepChasers,
   type TycoonCardId,
-  type TycoonPlayerView,
-  type TycoonTileState,
 } from '@/lib/tycoon_rules';
-import type { TycoonRollSummary } from '@/lib/tycoon_db';
+const IslandTycoonOverlay = dynamic(
+  () => import('@/components/island_tycoon_overlay').then((m) => m.IslandTycoonOverlay),
+  { ssr: false }
+);
 import { formatCountdownTh, type QuestBoardItem } from '@/lib/quest_board';
 import {
   fetchHokkaidoHybridWeather,
@@ -307,9 +317,12 @@ export default function Arena3DPage() {
   const [loadingSyncStatus, setLoadingSyncStatus] = useState(false);
   const [rotatingSyncKey, setRotatingSyncKey] = useState(false);
   const [confirmRotateKey, setConfirmRotateKey] = useState(false);
-  const [copiedSyncField, setCopiedSyncField] = useState<'key' | 'url' | null>(null);
+  const [copiedSyncField, setCopiedSyncField] = useState<
+    'key' | 'url' | 'quick_url' | 'android_url' | null
+  >(null);
   const [todaySyncedSteps, setTodaySyncedSteps] = useState(0);
   const [stepEntryView, setStepEntryView] = useState<'manual' | 'ios_auto'>('manual');
+  const [autoSyncOsTab, setAutoSyncOsTab] = useState<'ios' | 'android'>('android');
   const [showAdvancedStepMode, setShowAdvancedStepMode] = useState(false);
   const [showKeySecurityBox, setShowKeySecurityBox] = useState(false);
   const [ocrScanning, setOcrScanning] = useState(false);
@@ -393,12 +406,6 @@ export default function Arena3DPage() {
   const [isNearFoodStall, setIsNearFoodStall] = useState(false);
   const [isNearQuestBoard, setIsNearQuestBoard] = useState(false);
   const [isNearFortune, setIsNearFortune] = useState(false);
-  const [tycoonPlayers, setTycoonPlayers] = useState<TycoonPlayerView[]>([]);
-  const [tycoonTiles, setTycoonTiles] = useState<TycoonTileState[]>([]);
-  const [tycoonRolling, setTycoonRolling] = useState(false);
-  const [tycoonBusy, setTycoonBusy] = useState(false);
-  const [tycoonInspectedTile, setTycoonInspectedTile] = useState<number | null>(null);
-  const [tycoonAdminUnlocked, setTycoonAdminUnlocked] = useState(false);
   const [isPetCafeOpen, setIsPetCafeOpen] = useState(false);
   const [isQuestBoardOpen, setIsQuestBoardOpen] = useState(false);
   const [isFortuneOpen, setIsFortuneOpen] = useState(false);
@@ -464,17 +471,8 @@ export default function Arena3DPage() {
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
-  const tycoonPlayersRef = useRef<TycoonPlayerView[]>([]);
-  const tycoonTilesRef = useRef<TycoonTileState[]>([]);
   const islandTycoonCtrlRef = useRef<IslandTycoonBoardController | null>(null);
-  const roamMarkersRef = useRef<
-    Array<{
-      id: number;
-      parts: TrackMarkerParts;
-      tagEl: HTMLElement;
-      pos: THREE.Vector3;
-    }>
-  >([]);
+  const roamMarkersRef = useRef<IslandRoamMarkerRefItem[]>([]);
   const isNearOceanRef = useRef<boolean>(false);
   const oceanDirRef = useRef<{ dx: number; dz: number }>({ dx: 0, dz: 1 });
   const fishingPhaseRef = useRef<'idle' | 'waiting' | 'bite' | 'reeling'>('idle');
@@ -529,6 +527,12 @@ export default function Arena3DPage() {
   const statusSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const cameraCtrlRef = useRef<CameraController | null>(null);
+  const cameraModeRef = useRef<CameraMode>('overview');
+  const cameraPresetRef = useRef<CameraStylePreset>('dragon_nest');
+  const [cameraModeUi, setCameraModeUi] = useState<CameraMode>('overview');
+  const [cameraPresetUi, setCameraPresetUi] = useState<CameraStylePreset>('dragon_nest');
+  const [cameraPointerLockedUi, setCameraPointerLockedUi] = useState<boolean>(false);
   const cameraTargetPosRef = useRef<THREE.Vector3 | null>(null);
   const cameraLookAtRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.2, 0));
   const charMeshesRef = useRef<any[]>([]);
@@ -548,7 +552,7 @@ export default function Arena3DPage() {
   const pendingSessionKickRef = useRef<{ userId: number; sessionToken: string } | null>(null);
   const handleForceSessionKickRef = useRef<
     (reason: string, opts?: { preserveLocalStorage?: boolean }) => void
-  >(() => {});
+  >(() => { });
   const remoteSpectatorStateRef = useRef<
     Record<
       number,
@@ -700,196 +704,32 @@ export default function Arena3DPage() {
     setTimeout(() => setToast((t) => ({ ...t, show: false })), 4000);
   }, []);
 
-  const syncIslandBoardPawnTargets = useCallback((nextTycoonPlayers: TycoonPlayerView[]) => {
-    const meshes = charMeshesRef.current || [];
-    const roamMarkers = roamMarkersRef.current || [];
-    if (meshes.length === 0 && roamMarkers.length === 0) return;
-
-    type BoardOccupant =
-      | { kind: 'mesh'; id: number; mesh: any }
-      | { kind: 'marker'; id: number; marker: (typeof roamMarkers)[number] };
-
-    const occupantsByTile = new Map<number, BoardOccupant[]>();
-    for (const m of meshes) {
-      if (m.isSpectator || m.isInFoodStall || m.rootGroup?.userData?.tycoonHopping) continue;
-      const tp = nextTycoonPlayers.find((x) => x.userId === m.id);
-      const tileIdx = tp ? tp.currentTile : 0;
-      const arr = occupantsByTile.get(tileIdx) || [];
-      arr.push({ kind: 'mesh', id: m.id, mesh: m });
-      occupantsByTile.set(tileIdx, arr);
-    }
-    for (const rm of roamMarkers) {
-      const tp = nextTycoonPlayers.find((x) => x.userId === rm.id);
-      const tileIdx = tp ? tp.currentTile : 0;
-      const arr = occupantsByTile.get(tileIdx) || [];
-      arr.push({ kind: 'marker', id: rm.id, marker: rm });
-      occupantsByTile.set(tileIdx, arr);
-    }
-
-    for (const [tileIdx, group] of occupantsByTile.entries()) {
-      group.sort((a, b) => a.id - b.id);
-      const tileDef = TYCOON_BOARD_TILES[tileIdx] || TYCOON_BOARD_TILES[0];
-      group.forEach((occ, slotIdx) => {
-        const slot = getIslandPawnBoardSlotPos(tileIdx, slotIdx, group.length);
-        if (occ.kind === 'mesh') {
-          occ.mesh.targetPos.set(slot.x, slot.y, slot.z);
-          occ.mesh.rootGroup.rotation.y = slot.facingY;
-        } else {
-          occ.marker.pos.set(slot.x, slot.y - 0.14, slot.z);
-          occ.marker.parts.group.position.copy(occ.marker.pos);
-          occ.marker.parts.group.rotation.y = -Math.PI * 0.42;
-          const tileSpan = occ.marker.tagEl.querySelector('[data-roam-tile]');
-          if (tileSpan) {
-            tileSpan.textContent = `#${tileIdx} ${tileDef.shortName}`;
-          }
-        }
-      });
-    }
-  }, []);
-
-  const applyTycoonSnapshot = useCallback(
-    (nextPlayers: TycoonPlayerView[], nextTiles: TycoonTileState[]) => {
-      tycoonPlayersRef.current = nextPlayers;
-      tycoonTilesRef.current = nextTiles;
-      setTycoonPlayers(nextPlayers);
-      setTycoonTiles(nextTiles);
-      islandTycoonCtrlRef.current?.syncTiles(nextTiles, nextPlayers);
-      syncIslandBoardPawnTargets(nextPlayers);
+  const {
+    tycoonPlayers,
+    tycoonTiles,
+    tycoonPlayersRef,
+    tycoonTilesRef,
+    tycoonRolling,
+    tycoonBusy,
+    tycoonInspectedTile,
+    setTycoonInspectedTile,
+    tycoonAdminUnlocked,
+    setTycoonAdminUnlocked,
+    fetchTycoonState,
+    handleIslandTycoonRoll,
+    handleIslandTycoonAction,
+  } = useIslandTycoon({
+    enabled: TYCOON_FEATURE_ENABLED,
+    currentUserId,
+    currentUserIdRef,
+    charMeshesRef,
+    roamMarkersRef,
+    islandTycoonCtrlRef,
+    showToast,
+    onDoubleRolled: () => {
+      cameraCtrlRef.current?.triggerActionZoom(1.25, 520);
     },
-    [syncIslandBoardPawnTargets]
-  );
-
-  const fetchTycoonState = useCallback(async () => {
-    try {
-      const res = await fetch('/api/tycoon', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.players) && Array.isArray(data.tiles)) {
-        applyTycoonSnapshot(data.players, data.tiles);
-      }
-    } catch {
-      // ignore transient error
-    }
-  }, [applyTycoonSnapshot]);
-
-  useEffect(() => {
-    void fetchTycoonState();
-
-    const bc =
-      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('waist-tycoon-local') : null;
-    if (bc) {
-      bc.onmessage = () => void fetchTycoonState();
-    }
-
-    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const sbKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    if (!sbUrl || !sbKey) {
-      return () => bc?.close();
-    }
-
-    const sb = createClient(sbUrl, sbKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    });
-    const ch = sb.channel('waist-tycoon-live');
-    ch.on('broadcast', { event: 'tycoon_roll' }, async ({ payload }) => {
-      const roll = payload?.roll as TycoonRollSummary | undefined;
-      if (roll && roll.actorId !== currentUserIdRef.current) {
-        showToast('🎲', roll.headline, roll.detail);
-        const actorMesh = charMeshesRef.current.find((m) => m.id === roll.actorId && !m.isSpectator);
-        if (islandTycoonCtrlRef.current) {
-          await islandTycoonCtrlRef.current.playRollOnIsland(roll, actorMesh);
-        }
-      }
-      void fetchTycoonState();
-    });
-    ch.on('broadcast', { event: 'tycoon_sync' }, ({ payload }) => {
-      if (payload?.message && payload?.actorId !== currentUserIdRef.current) {
-        showToast('🏰', String(payload.message), '');
-      }
-      void fetchTycoonState();
-    });
-    ch.subscribe();
-
-    return () => {
-      bc?.close();
-      void sb.removeChannel(ch);
-    };
-  }, [fetchTycoonState, showToast]);
-
-  const handleIslandTycoonRoll = useCallback(
-    async (opts: { chargePower: number; isTestRoll?: boolean; forcedTotal?: number }) => {
-      if (!currentUserId || currentUserId <= 0 || tycoonRolling || tycoonBusy) return;
-      setTycoonRolling(true);
-      try {
-        const res = await fetch('/api/tycoon', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: opts.isTestRoll ? 'test_roll' : 'roll_dice',
-            userId: currentUserId,
-            chargePower: opts.chargePower,
-            adminPin: opts.isTestRoll ? '9999' : undefined,
-            forcedTotal: opts.forcedTotal,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showToast('⚠️', 'ทอยลูกเต๋าไม่ได้', data.error || '');
-          return;
-        }
-        const roll = data.roll as TycoonRollSummary;
-        showToast('🎲', roll.headline, roll.detail);
-        const myMesh = charMeshesRef.current.find((m) => m.id === currentUserId && !m.isSpectator);
-        if (islandTycoonCtrlRef.current) {
-          await islandTycoonCtrlRef.current.playRollOnIsland(roll, myMesh);
-        }
-        if (data.snapshot) {
-          applyTycoonSnapshot(data.snapshot.players, data.snapshot.tiles);
-        }
-        if (roll.isDouble || roll.passedStart) {
-          confetti({ particleCount: 55, spread: 70, origin: { y: 0.65 } });
-        }
-      } catch {
-        showToast('⚠️', 'เชื่อมต่อกระดานไม่สำเร็จ', 'กรุณาลองอีกครั้ง');
-      } finally {
-        setTycoonRolling(false);
-      }
-    },
-    [applyTycoonSnapshot, currentUserId, showToast, tycoonBusy, tycoonRolling]
-  );
-
-  const handleIslandTycoonAction = useCallback(
-    async (body: Record<string, unknown>, celebrate = false) => {
-      if (!currentUserId || currentUserId <= 0 || tycoonBusy || tycoonRolling) return;
-      setTycoonBusy(true);
-      try {
-        const res = await fetch('/api/tycoon', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: currentUserId, ...body }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showToast('⚠️', 'ดำเนินการไม่สำเร็จ', data.error || '');
-          return;
-        }
-        if (data.message) {
-          showToast('✨', data.message, '');
-        }
-        if (data.snapshot) {
-          applyTycoonSnapshot(data.snapshot.players, data.snapshot.tiles);
-        }
-        if (celebrate) {
-          confetti({ particleCount: 50, spread: 65, origin: { y: 0.6 } });
-        }
-      } catch {
-        showToast('⚠️', 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้', '');
-      } finally {
-        setTycoonBusy(false);
-      }
-    },
-    [applyTycoonSnapshot, currentUserId, showToast, tycoonBusy, tycoonRolling]
-  );
+  });
 
   const fetchArenaData = useCallback(
     async (opts?: { force?: boolean; viewerId?: number | null }) => {
@@ -1899,9 +1739,8 @@ export default function Arena3DPage() {
             showToast(
               '👑',
               'เบี้ยเลี้ยงเจ้าบัลลังก์ประจำเช้านี้!',
-              `${payload.actorEmoji || '👑'} ${payload.actorName} ${
-                payload.detail ||
-                'ครองอันดับ 1 ตอน 07:00 น. รับโบนัสเข้าสนาม +15 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)'
+              `${payload.actorEmoji || '👑'} ${payload.actorName} ${payload.detail ||
+              'ครองอันดับ 1 ตอน 07:00 น. รับโบนัสเข้าสนาม +15 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)'
               }`
             );
           } else if (payload.reason === 'weight_logged') {
@@ -2560,13 +2399,43 @@ export default function Arena3DPage() {
 
   const autoFocusedUserIdRef = useRef<number | null>(null);
 
-  const focusOnCharacter = useCallback((playerId: number) => {
-    const charObj = charMeshesRef.current.find((c) => c.id === playerId);
-    if (!charObj) return;
-    const pos = charObj.rootGroup.position;
-    cameraLookAtRef.current.set(pos.x, 1.6, pos.z);
-    cameraTargetPosRef.current = new THREE.Vector3(pos.x + 2.5, 5.2, pos.z + 7.5);
+  const resolveCameraTargetMesh = useCallback((preferredPlayerId?: number | null): THREE.Object3D | null => {
+    const meshes = charMeshesRef.current || [];
+    if (meshes.length === 0) return null;
+    const candidateIds = [
+      preferredPlayerId,
+      walkingSpectatorIdRef.current,
+      currentUserIdRef.current,
+      leaderIdRef.current,
+    ];
+    for (const cid of candidateIds) {
+      if (cid && cid > 0) {
+        const found = meshes.find((m) => m.id === cid);
+        if (found) {
+          return (found.charParts?.riderGroup as THREE.Object3D | undefined) ?? found.rootGroup;
+        }
+      }
+    }
+    const first = meshes[0];
+    return (first?.charParts?.riderGroup as THREE.Object3D | undefined) ?? first?.rootGroup ?? null;
   }, []);
+
+  const focusOnCharacter = useCallback(
+    (playerId: number) => {
+      const charObj = charMeshesRef.current.find((c) => c.id === playerId);
+      if (!charObj) return;
+      if (cameraModeRef.current === 'follow' || cameraModeRef.current === 'closeup') {
+        const targetObj =
+          (charObj.charParts?.riderGroup as THREE.Object3D | undefined) ?? charObj.rootGroup;
+        cameraCtrlRef.current?.setMode(cameraModeRef.current, targetObj);
+        return;
+      }
+      const pos = charObj.rootGroup.position;
+      cameraLookAtRef.current.set(pos.x, 1.6, pos.z);
+      cameraTargetPosRef.current = new THREE.Vector3(pos.x + 2.5, 5.2, pos.z + 7.5);
+    },
+    []
+  );
 
   // Auto-focus camera onto the signed-in player's 3D character once on entry / character switch
   useEffect(() => {
@@ -2649,6 +2518,7 @@ export default function Arena3DPage() {
         };
         setShakeScreen(true);
         setTimeout(() => setShakeScreen(false), 450);
+        cameraCtrlRef.current?.triggerActionZoom(1.1, 450);
         confetti({
           particleCount: 70,
           spread: 85,
@@ -2800,16 +2670,68 @@ export default function Arena3DPage() {
 
   const getOverviewCameraPos = () => {
     const isPortrait = typeof window !== 'undefined' && window.innerWidth < window.innerHeight;
-    const extra = Math.min(8, Math.max(0, players.length - 6) * 0.25);
+    if (TYCOON_FEATURE_ENABLED) {
+      const extra = Math.min(8, Math.max(0, players.length - 6) * 0.25);
+      return isPortrait
+        ? new THREE.Vector3(0, 82 + extra, 86 + extra * 0.9)
+        : new THREE.Vector3(0, 62 + extra, 66 + extra * 0.85);
+    }
+    const extra = Math.min(6, Math.max(0, players.length - 6) * 0.35);
     return isPortrait
-      ? new THREE.Vector3(0, 82 + extra, 86 + extra * 0.9)
-      : new THREE.Vector3(0, 62 + extra, 66 + extra * 0.85);
+      ? new THREE.Vector3(-2, 26 + extra, 40 + extra * 0.9)
+      : new THREE.Vector3(-2, 19 + extra, 29 + extra * 0.8);
   };
+
+  const handleSwitchCameraMode = useCallback(
+    (nextMode: CameraMode, preferredPlayerId?: number | null) => {
+      cameraModeRef.current = nextMode;
+      setCameraModeUi(nextMode);
+      cameraTargetPosRef.current = null;
+      const ctrl = cameraCtrlRef.current;
+      const orbit = controlsRef.current;
+      if (nextMode === 'overview') {
+        const overviewPos = getOverviewCameraPos();
+        const overviewTarget = new THREE.Vector3(0, 1.2, 0);
+        cameraLookAtRef.current.copy(overviewTarget);
+        if (orbit) {
+          orbit.enabled = true;
+          orbit.target.copy(overviewTarget);
+        }
+        if (ctrl) {
+          ctrl.setOverviewPose(overviewPos, overviewTarget, TYCOON_FEATURE_ENABLED ? 38 : 45);
+          ctrl.setMode('overview');
+        } else {
+          cameraTargetPosRef.current = overviewPos;
+        }
+        return;
+      }
+
+      if (orbit) {
+        ctrl?.syncFromExternalCamera(orbit.target);
+        orbit.enabled = false;
+      }
+      const targetMesh = resolveCameraTargetMesh(preferredPlayerId);
+      ctrl?.setMode(nextMode, targetMesh);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [players.length, resolveCameraTargetMesh]
+  );
+
+  const handleSwitchCameraPreset = useCallback(
+    (nextPreset: CameraStylePreset) => {
+      cameraPresetRef.current = nextPreset;
+      setCameraPresetUi(nextPreset);
+      cameraCtrlRef.current?.applyPreset(nextPreset);
+      if (cameraModeRef.current === 'overview') {
+        handleSwitchCameraMode('follow');
+      }
+    },
+    [handleSwitchCameraMode]
+  );
 
   const setCameraView = (mode: 'overview' | 'leader' | 'loser') => {
     if (mode === 'overview') {
-      cameraTargetPosRef.current = getOverviewCameraPos();
-      cameraLookAtRef.current.set(0, 1.2, 0);
+      handleSwitchCameraMode('overview');
     } else if (mode === 'leader' && leaderIdRef.current !== null) {
       focusOnCharacter(leaderIdRef.current);
     } else if (mode === 'loser' && loserIdRef.current !== null) {
@@ -2843,25 +2765,30 @@ export default function Arena3DPage() {
     scene.fog = new THREE.FogExp2(initWeather.targetHex, initWeather.fogDensity);
 
     const roamingList = players.filter((pl) => pl.isRoaming || pl.role === 'spectator');
-    // ผังเกาะ 2.5D แบบ A (40 ช่องมาตรฐานเกมเศรษฐี):
-    // วงแหวนรอบเกาะ = กระดานเกมเศรษฐีทัวร์ทั่วไทย 40 ช่อง ขอบนูน + ป้ายจังหวัด Pop-up (112m × 78m)
-    // ถนนกลางเกาะ = ลู่วิ่งใหญ่ 7 เลน (52m × 10.8m) ส่งสัตว์เลี้ยง 3D ออกวิ่งแทน (ไม่มีสัตว์เลี้ยง = วางป้ายประจำตัว!)
     const laneCount = 7;
-    const trackStartX = -40.0;
-    const trackEndX = 12.0;
+    const classicHalfLen = Math.min(
+      28,
+      Math.max(22, 20 + Math.floor(Math.max(competitors.length, roamingList.length) * 0.25))
+    );
+    const trackStartX = TYCOON_FEATURE_ENABLED ? -40.0 : -classicHalfLen;
+    const trackEndX = TYCOON_FEATURE_ENABLED ? 12.0 : classicHalfLen;
     const trackCenterX = (trackStartX + trackEndX) / 2;
     const halfLen = (trackEndX - trackStartX) / 2;
     const sideTrackZ = 0;
-    const trackWidth = 10.8;
+    const trackWidth = TYCOON_FEATURE_ENABLED ? 10.8 : laneCount * 2.2 + 1.2;
     const arenaClearWidth = trackWidth;
-    const foodZoneCenter = { x: -31.5, z: -20.5 };
+    const foodZoneCenter = TYCOON_FEATURE_ENABLED
+      ? { x: -31.5, z: -20.5 }
+      : { x: -halfLen - 10.5, z: 0 };
     const onsenCenter = { x: -15.5, z: -20.8 };
     const sportsCourtyardX = 34.8;
     const specPerSide = Math.max(1, Math.ceil(roamingList.length / 2));
     const specRows = Math.max(1, Math.ceil(specPerSide / 14));
-    const islandCenterX = 0;
-    const islandW = 142;
-    const islandD = 108;
+    const islandCenterX = TYCOON_FEATURE_ENABLED ? 0 : 11.5;
+    const islandW = TYCOON_FEATURE_ENABLED ? 142 : halfLen * 2 + 58;
+    const islandD = TYCOON_FEATURE_ENABLED
+      ? 108
+      : Math.max(58, trackWidth + 42 + (specRows - 1) * 5.0);
     islandBoundsRef.current = { centerX: islandCenterX, w: islandW, d: islandD };
 
     // Adaptive quality profile (Desktop = High unchanged, iPad = Medium, Mobile = Lite)
@@ -2999,7 +2926,12 @@ export default function Arena3DPage() {
       initialVisible: initWeather.showNight,
     });
 
-    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 560);
+    const camera = new THREE.PerspectiveCamera(
+      TYCOON_FEATURE_ENABLED ? 38 : 45,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      TYCOON_FEATURE_ENABLED ? 560 : 340
+    );
     if (savedCameraPosRef.current) {
       camera.position.copy(savedCameraPosRef.current);
     } else {
@@ -3019,12 +2951,31 @@ export default function Arena3DPage() {
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
     controls.minDistance = 4.5;
-    controls.maxDistance = 310;
+    controls.maxDistance = TYCOON_FEATURE_ENABLED ? 310 : 210;
     controls.target.copy(cameraLookAtRef.current);
+    controls.enabled = cameraModeRef.current === 'overview';
     controlsRef.current = controls;
+
+    const cameraController = new CameraController(camera, renderer.domElement, {
+      initialMode: cameraModeRef.current,
+      initialPreset: cameraPresetRef.current,
+      overviewFov: TYCOON_FEATURE_ENABLED ? 38 : 45,
+      overviewPosition: getOverviewCameraPos(),
+      overviewLookAt: new THREE.Vector3(0, 1.2, 0),
+      onModeChange: (nextMode) => {
+        cameraModeRef.current = nextMode;
+        setCameraModeUi(nextMode);
+        controls.enabled = nextMode === 'overview';
+      },
+      onPointerLockChange: (locked) => {
+        setCameraPointerLockedUi(locked);
+      },
+    });
+    cameraCtrlRef.current = cameraController;
 
     controls.addEventListener('start', () => {
       cameraTargetPosRef.current = null;
+      cameraController.clearCustomOverviewGoal();
     });
 
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0xbae6fd, initWeather.targetHemi);
@@ -3293,9 +3244,9 @@ export default function Arena3DPage() {
     const finishersSummary =
       finishers.length > 0
         ? `🏆 พิชิตเส้นชัย 100% (${finishers.length}): ${finishers
-            .slice(0, 3)
-            .map((f) => `${f.emoji}${escHtmlTop(f.name)}`)
-            .join(' • ')}${finishers.length > 3 ? ` +${finishers.length - 3}` : ''}`
+          .slice(0, 3)
+          .map((f) => `${f.emoji}${escHtmlTop(f.name)}`)
+          .join(' • ')}${finishers.length > 3 ? ` +${finishers.length - 3}` : ''}`
         : '🏆 แท่นผู้พิชิต 100% (รอแชมป์คนแรก!)';
     const finishersPodiumTagEl = document.createElement('div');
     finishersPodiumTagEl.className = 'player-tag cursor-pointer';
@@ -4592,6 +4543,12 @@ export default function Arena3DPage() {
       }
     };
     requestAnimationFrame(refreshLayoutMetrics);
+
+    cameraController.setColliders([island, petCafeGroup, decorGroup]);
+    const initialCamTarget = resolveCameraTargetMesh();
+    if (initialCamTarget) {
+      cameraController.setTarget(initialCamTarget, { immediate: true });
+    }
 
     const animate = () => {
       frameId = requestAnimationFrame(animate);
@@ -6047,15 +6004,40 @@ export default function Arena3DPage() {
         });
       }
 
-      if (cameraTargetPosRef.current) {
-        camera.position.lerp(cameraTargetPosRef.current, 0.06);
-        controls.target.lerp(cameraLookAtRef.current, 0.08);
-        if (camera.position.distanceTo(cameraTargetPosRef.current) < 0.15) {
-          cameraTargetPosRef.current = null;
+      if (cameraController.getMode() === 'overview') {
+        if (cameraController.hasActiveOverviewGoal()) {
+          cameraController.update(delta);
+          controls.target.set(0, 1.2, 0);
+        } else {
+          if (cameraTargetPosRef.current) {
+            camera.position.lerp(cameraTargetPosRef.current, 0.06);
+            controls.target.lerp(cameraLookAtRef.current, 0.08);
+            if (camera.position.distanceTo(cameraTargetPosRef.current) < 0.15) {
+              cameraTargetPosRef.current = null;
+            }
+          }
+          controls.update();
+          cameraController.syncFromExternalCamera(controls.target);
+          cameraController.update(delta);
         }
+      } else {
+        // MMORPG Follow or Cinematic Close-up mode: keep target synced to active walker if walking
+        if (walkingSpectatorIdRef.current !== null) {
+          const wMesh = meshes.find((m) => m.id === walkingSpectatorIdRef.current);
+          const wTarget =
+            (wMesh?.charParts?.riderGroup as THREE.Object3D | undefined) ?? wMesh?.rootGroup ?? null;
+          if (wTarget && cameraController.getTarget() !== wTarget) {
+            cameraController.setTarget(wTarget);
+          }
+        } else if (!cameraController.getTarget()) {
+          const fallbackTarget = resolveCameraTargetMesh();
+          if (fallbackTarget) {
+            cameraController.setTarget(fallbackTarget, { immediate: true });
+          }
+        }
+        cameraController.update(delta);
       }
 
-      controls.update();
       renderer.render(scene, camera);
     };
     animate();
@@ -6162,7 +6144,7 @@ export default function Arena3DPage() {
     const onPointerUp = (e: PointerEvent) => {
       if (isRubbingTouch) {
         isRubbingTouch = false;
-        controls.enabled = true;
+        controls.enabled = cameraController.getMode() === 'overview';
       }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
@@ -6215,7 +6197,7 @@ export default function Arena3DPage() {
 
     const onPointerCancel = () => {
       isRubbingTouch = false;
-      controls.enabled = true;
+      controls.enabled = cameraController.getMode() === 'overview';
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
@@ -6273,6 +6255,8 @@ export default function Arena3DPage() {
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('resize', handleResize);
+      cameraController.dispose();
+      cameraCtrlRef.current = null;
       controls.dispose();
       disposeObject3D(scene);
       clearTimeout(readyTimer);
@@ -6612,6 +6596,15 @@ export default function Arena3DPage() {
     const targetUid = currentUserId;
     if (!targetUid || targetUid <= 0) return;
 
+    if (typeof navigator !== 'undefined') {
+      const ua = navigator.userAgent || '';
+      if (/iPhone|iPad|iPod/i.test(ua)) {
+        setAutoSyncOsTab('ios');
+      } else if (/Android/i.test(ua)) {
+        setAutoSyncOsTab('android');
+      }
+    }
+
     let cancelled = false;
     setLoadingSyncStatus(true);
     const qSeason = activeSeason?.id ? `&seasonId=${activeSeason.id}` : '';
@@ -6624,7 +6617,14 @@ export default function Arena3DPage() {
       })
       .then((d) => {
         if (cancelled || !d) return;
-        if (typeof d.syncKey === 'string') setSyncKey(d.syncKey);
+        if (typeof d.syncKey === 'string') {
+          setSyncKey(d.syncKey);
+          try {
+            localStorage.setItem('waist_quick_sync_key', d.syncKey);
+          } catch {
+            // ignore
+          }
+        }
         if (typeof d.todaySyncedSteps === 'number') setTodaySyncedSteps(d.todaySyncedSteps);
       })
       .catch(() => {
@@ -6639,7 +6639,10 @@ export default function Arena3DPage() {
     };
   }, [isLogOpen, currentUserId, activeSeason?.id]);
 
-  const handleCopySyncText = async (text: string, field: 'key' | 'url') => {
+  const handleCopySyncText = async (
+    text: string,
+    field: 'key' | 'url' | 'quick_url' | 'android_url'
+  ) => {
     if (!text) return;
     try {
       if (navigator.clipboard?.writeText) {
@@ -6660,14 +6663,83 @@ export default function Arena3DPage() {
       }, 2400);
       showToast(
         '📋',
-        field === 'url' ? 'คัดลอก URL พร้อมคีย์แล้ว!' : 'คัดลอก Sync Key แล้ว!',
-        field === 'url'
-          ? 'นำไปวางในช่อง URL ของแอปคำสั่งลัด (Shortcuts) บน iPhone ได้เลย'
-          : 'เก็บรหัสนี้ไว้เป็นส่วนตัวสำหรับซิงก์ก้าวเดินของคุณ'
+        field === 'quick_url'
+          ? 'คัดลอกลิงก์หน้ากรอกก้าวด่วนแล้ว!'
+          : field === 'android_url'
+            ? 'คัดลอก URL ซิงก์ก้าว Android แล้ว!'
+            : field === 'url'
+              ? 'คัดลอก URL พร้อมคีย์แล้ว!'
+              : 'คัดลอก Sync Key แล้ว!',
+        field === 'quick_url'
+          ? 'นำไปเปิดบนมือถือแล้วกด "เพิ่มลงในหน้าจอหลัก" เพื่อเข้ากรอกก้าวได้ใน 0.2 วินาที!'
+          : field === 'android_url'
+            ? 'นำไปวางในช่อง URL ของแอป MacroDroid หรือ HTTP Shortcuts บน Android ได้เลย'
+            : field === 'url'
+              ? 'นำไปวางในช่อง URL ของแอปคำสั่งลัด (Shortcuts) บน iPhone ได้เลย'
+              : 'เก็บรหัสนี้ไว้เป็นส่วนตัวสำหรับซิงก์ก้าวเดินของคุณ'
       );
     } catch {
       setModalError('คัดลอกอัตโนมัติไม่สำเร็จ กรุณากดดูรหัสแล้วคัดลอกด้วยตัวเอง');
     }
+  };
+
+  const handleDownloadAndroidHttpShortcut = (originUrl: string, keyStr: string, playerName: string) => {
+    if (!keyStr) return;
+    const varId = 'a1b2c3d4-0001-4000-8000-000000000001';
+    const shortcutId = 'a1b2c3d4-0002-4000-8000-000000000002';
+    const catId = 'a1b2c3d4-0003-4000-8000-000000000003';
+    const postUrl = `${originUrl}/api/health-sync?key=${encodeURIComponent(keyStr)}&source=android_shortcut`;
+    const payload = {
+      version: 72,
+      categories: [
+        {
+          id: catId,
+          name: 'ศึกชิงบัลลังก์เอวเอส 3D',
+          shortcuts: [
+            {
+              id: shortcutId,
+              name: `ส่งก้าวเดิน (${playerName || 'เอวเอส'})`,
+              description: 'กดปุ่มเดียว พิมพ์ยอดก้าววันนี้ ส่งเข้าเกมทันทีไม่ต้องรอโหลด 3D',
+              iconName: 'flat_color_running',
+              method: 'POST',
+              url: postUrl,
+              bodyContent: `{"steps": "{{${varId}}}","source":"android_shortcut"}`,
+              contentType: 'application/json',
+              requestBodyType: 'custom_text',
+              responseHandling: {
+                uiType: 'toast',
+                successOutput: 'message',
+                failureOutput: 'detailed',
+              },
+            },
+          ],
+        },
+      ],
+      variables: [
+        {
+          id: varId,
+          key: 'steps',
+          type: 'number',
+          title: 'พิมพ์ยอดก้าวเดินของวันนี้ 👟',
+          message: 'ดูตัวเลขก้าวจาก Samsung Health / Google Fit แล้วพิมพ์เลย',
+          flags: 0,
+        },
+      ],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = 'waist-android-step-shortcut.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(dlUrl);
+    showToast(
+      '📥',
+      'ดาวน์โหลดไฟล์ทางลัด Android แล้ว!',
+      'เปิดแอป HTTP Shortcuts → เมนู Import/Export → Import From File แล้ววางปุ่มบนหน้าจอหลักได้เลย!'
+    );
   };
 
   const handleRotateSyncKey = async () => {
@@ -6690,13 +6762,21 @@ export default function Arena3DPage() {
       if (!res.ok) {
         setModalError(data.error || 'สุ่มเปลี่ยนรหัสไม่สำเร็จ');
       } else {
-        setSyncKey(String(data.syncKey || ''));
+        const nextK = String(data.syncKey || '');
+        setSyncKey(nextK);
+        if (nextK) {
+          try {
+            localStorage.setItem('waist_quick_sync_key', nextK);
+          } catch {
+            // ignore
+          }
+        }
         setShowSyncKey(true);
         setConfirmRotateKey(false);
         showToast(
           '🔄',
           'สุ่มรหัส Sync Key ใหม่เรียบร้อย!',
-          'อย่าลืมอัปเดต URL หรือรหัสใหม่ในแอป Apple Shortcuts ของคุณด้วยนะครับ'
+          'อย่าลืมอัปเดตลิงก์ด่วน หรือ URL ในแอป Shortcuts / Android ของคุณด้วยนะครับ'
         );
       }
     } catch {
@@ -7675,6 +7755,14 @@ export default function Arena3DPage() {
                   </button>
                 ))}
               </div>
+              <a
+                href="/steps"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="w-full text-left px-2.5 py-2 rounded-xl bg-emerald-950/90 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+              >
+                <span>⚡</span>
+                <span>หน้ากรอกก้าวด่วน (ไร้ 3D)</span>
+              </a>
               <button
                 type="button"
                 onClick={() => {
@@ -7876,6 +7964,89 @@ export default function Arena3DPage() {
           </div>
         </div>
       </aside>
+
+      {/* Compact Corner MMORPG Camera Mode & Style Switcher UI */}
+      {!isJoinOpen && !games.isAnyGameOpen && (
+        <div className="fixed top-[58px] md:top-[68px] left-2 sm:left-3 z-20 flex flex-col items-start gap-1 pointer-events-auto select-none">
+          <div className="rpg-panel rounded-xl p-1 flex items-center gap-0.5 shadow-lg">
+            <span className="text-[11px] px-1" title="โหมดมุมกล้อง 3D">
+              🎥
+            </span>
+            {(
+              [
+                { id: 'follow', label: 'Follow', title: 'มุมมองตามหลังตัวละคร (คลิกขวาค้าง/นิ้วลากหมุน 360°)' },
+                { id: 'closeup', label: 'Close-up', title: 'ซูมดูใบหน้า/ชุด/สัตว์ขี่ด้านหน้า (FOV 35°)' },
+                { id: 'overview', label: 'Overview', title: 'มุมสูงเห็นภาพรวมทั้งเกาะและกระดาน' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                title={m.title}
+                onClick={() => handleSwitchCameraMode(m.id)}
+                className={`px-2 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-extrabold transition cursor-pointer ${
+                  cameraModeUi === m.id
+                    ? 'bg-amber-400 text-slate-950 shadow-[0_1px_0_#000]'
+                    : 'text-amber-100/85 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          {cameraModeUi !== 'overview' && (
+            <div className="rpg-panel rounded-xl p-1 flex items-center gap-1 shadow-md">
+              <button
+                type="button"
+                title="สไตล์ Dragon Nest: FOV 55° + กล้องเยื้องไหล่ขวา (shoulderOffsetX = 0.6)"
+                onClick={() => handleSwitchCameraPreset('dragon_nest')}
+                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
+                  cameraPresetUi === 'dragon_nest'
+                    ? 'bg-emerald-400 text-slate-950'
+                    : 'text-emerald-200/80 hover:bg-slate-800'
+                }`}
+              >
+                🐉 DN
+              </button>
+              <button
+                type="button"
+                title="สไตล์ Dekaron: ตัวละครกลางจอเป๊ะ (shoulderOffsetX = 0) + ซูมมุมกว้าง"
+                onClick={() => handleSwitchCameraPreset('dekaron')}
+                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
+                  cameraPresetUi === 'dekaron'
+                    ? 'bg-sky-400 text-slate-950'
+                    : 'text-sky-200/80 hover:bg-slate-800'
+                }`}
+              >
+                ⚔️ Dekaron
+              </button>
+              <button
+                type="button"
+                title="ทดสอบเอฟเฟกต์ Action Zoom + FOV + Camera Shake"
+                onClick={() => cameraCtrlRef.current?.triggerActionZoom(1.2, 480)}
+                className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-500/85 hover:bg-rose-400 text-white cursor-pointer transition"
+              >
+                💥 Action
+              </button>
+              {cameraModeUi === 'follow' && (
+                <button
+                  type="button"
+                  title="โหมดแอ็กชัน Pointer Lock บน PC (กด Esc เพื่อปลดเมาส์)"
+                  onClick={() => cameraCtrlRef.current?.togglePointerLock()}
+                  className={`hidden md:inline-block px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
+                    cameraPointerLockedUi
+                      ? 'bg-amber-300 text-black'
+                      : 'bg-slate-800 text-amber-200 hover:bg-slate-700'
+                  }`}
+                >
+                  {cameraPointerLockedUi ? '🔓 Locked' : '🎯 Aim'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {walkingSpectatorId === null && (
         <div className="fixed bottom-3 left-3 z-20 pointer-events-none hidden xl:block">
@@ -8222,6 +8393,12 @@ export default function Arena3DPage() {
                         const shortcutEndpointUrl = syncKey
                           ? `${originUrl}/api/health-sync?key=${syncKey}`
                           : `${originUrl}/api/health-sync`;
+                        const quickStepPageUrl = syncKey
+                          ? `${originUrl}/steps?key=${syncKey}`
+                          : `${originUrl}/steps`;
+                        const androidMacroDroidUrl = syncKey
+                          ? `${originUrl}/api/health-sync?key=${syncKey}&source=android_shortcut&steps=[step_count]`
+                          : `${originUrl}/api/health-sync?source=android_shortcut&steps=[step_count]`;
                         const maskedKey =
                           syncKey.length > 10
                             ? `${syncKey.slice(0, 6)}••••••••••••${syncKey.slice(-4)}`
@@ -8229,7 +8406,38 @@ export default function Arena3DPage() {
 
                         return (
                           <div className="space-y-3">
-                            {/* แถบสลับโหมดชัดเจน: บันทึกเอง vs ซิงก์อัตโนมัติ (iPhone) */}
+                            {/* การ์ดทางลัดเปิดไวไร้ 3D สำหรับมือถือ/Android */}
+                            <div className="bg-gradient-to-r from-emerald-950/90 via-slate-900 to-teal-950/90 border border-emerald-400/60 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="min-w-0 text-left">
+                                <div className="text-[11.5px] font-extrabold text-emerald-300 flex items-center gap-1">
+                                  <span>⚡</span>
+                                  <span>หน้ากรอกก้าวด่วน (ไร้ 3D โหลดไว &lt;0.2 วิ)</span>
+                                </div>
+                                <p className="text-[10.5px] text-amber-100/75 leading-snug">
+                                  ปักหมุดไว้หน้าจอมือถือ กดปุ๊บพิมพ์ก้าว/แนบรูปได้เลย ไม่ต้องรอโหลดเกาะ 3D!
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={!syncKey && loadingSyncStatus}
+                                  onClick={() => handleCopySyncText(quickStepPageUrl, 'quick_url')}
+                                  className="flex-1 sm:flex-initial bg-emerald-400 hover:bg-emerald-300 text-slate-950 border border-black shadow-[0_2px_0_#000] rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                                >
+                                  {copiedSyncField === 'quick_url' ? '✅ คัดลอกแล้ว!' : '📋 คัดลอกลิงก์ด่วน'}
+                                </button>
+                                <a
+                                  href={quickStepPageUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-400/50 rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold"
+                                >
+                                  ↗ เปิด
+                                </a>
+                              </div>
+                            </div>
+
+                            {/* แถบสลับโหมดชัดเจน: บันทึกเอง vs ทางลัด/ซิงก์อัตโนมัติ (iOS & Android) */}
                             <div className="grid grid-cols-2 gap-1.5 bg-slate-950/90 p-1 rounded-xl border border-slate-700">
                               <button
                                 type="button"
@@ -8237,11 +8445,10 @@ export default function Arena3DPage() {
                                   setStepEntryView('manual');
                                   setModalError('');
                                 }}
-                                className={`rounded-lg py-2 px-2 text-xs font-extrabold transition cursor-pointer ${
-                                  stepEntryView === 'manual'
+                                className={`rounded-lg py-2 px-2 text-xs font-extrabold transition cursor-pointer ${stepEntryView === 'manual'
                                     ? 'bg-emerald-400 text-slate-950 shadow-[0_2px_0_#000]'
                                     : 'text-amber-100/75 hover:text-white'
-                                }`}
+                                  }`}
                               >
                                 ✍️ กรอกเอง / แนบรูป
                               </button>
@@ -8251,13 +8458,12 @@ export default function Arena3DPage() {
                                   setStepEntryView('ios_auto');
                                   setModalError('');
                                 }}
-                                className={`rounded-lg py-2 px-2 text-xs font-extrabold transition cursor-pointer ${
-                                  stepEntryView === 'ios_auto'
+                                className={`rounded-lg py-2 px-2 text-xs font-extrabold transition cursor-pointer ${stepEntryView === 'ios_auto'
                                     ? 'bg-sky-400 text-slate-950 shadow-[0_2px_0_#000]'
                                     : 'text-sky-200/80 hover:text-white'
-                                }`}
+                                  }`}
                               >
-                                🍎 ซิงก์อัตโนมัติ (iOS)
+                                ⚡ ซิงก์อัตโนมัติ (iOS/Android)
                               </button>
                             </div>
 
@@ -8320,8 +8526,8 @@ export default function Arena3DPage() {
                                         <div className="text-[11px] font-bold text-amber-200 leading-snug">
                                           {ocrResult.steps > effectiveSyncedToday
                                             ? `จะบวกเพิ่มให้ +${(
-                                                ocrResult.steps - effectiveSyncedToday
-                                              ).toLocaleString()} ก้าว กดปุ่มบันทึกด้านล่างได้เลย!`
+                                              ocrResult.steps - effectiveSyncedToday
+                                            ).toLocaleString()} ก้าว กดปุ่มบันทึกด้านล่างได้เลย!`
                                             : `ยอดวันนี้บันทึกครบ ${effectiveSyncedToday.toLocaleString()} ก้าวแล้ว`}
                                         </div>
                                       </div>
@@ -8353,33 +8559,30 @@ export default function Arena3DPage() {
                                       <button
                                         type="button"
                                         onClick={() => setStepInputMode('daily_sync')}
-                                        className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${
-                                          stepInputMode === 'daily_sync'
+                                        className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${stepInputMode === 'daily_sync'
                                             ? 'bg-amber-300 text-black border-white'
                                             : 'bg-slate-900 text-amber-100/75 border-slate-700'
-                                        }`}
+                                          }`}
                                       >
                                         ยอดวันนี้ (แนะนำ)
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setStepInputMode('add')}
-                                        className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${
-                                          stepInputMode === 'add'
+                                        className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${stepInputMode === 'add'
                                             ? 'bg-emerald-400 text-black border-white'
                                             : 'bg-slate-900 text-amber-100/75 border-slate-700'
-                                        }`}
+                                          }`}
                                       >
                                         + บวกเพิ่มเอง
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setStepInputMode('set')}
-                                        className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${
-                                          stepInputMode === 'set'
+                                        className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${stepInputMode === 'set'
                                             ? 'bg-sky-400 text-black border-white'
                                             : 'bg-slate-900 text-amber-100/75 border-slate-700'
-                                        }`}
+                                          }`}
                                       >
                                         แก้ยอดรวมซีซั่น
                                       </button>
@@ -8436,76 +8639,179 @@ export default function Arena3DPage() {
                                 </div>
                               </div>
                             ) : (
-                              /* ==================== TAB 2: AUTO SYNC FOR iOS ==================== */
+                              /* ==================== TAB 2: AUTO SYNC FOR iOS & ANDROID ==================== */
                               <div className="bg-slate-950/90 border-2 border-sky-500/50 rounded-xl p-3.5 space-y-3 text-left">
-                                <div>
-                                  <div className="text-xs font-extrabold text-sky-300">
-                                    🍎 ตั้งค่าครั้งเดียว ให้ iPhone ส่งก้าวเข้าเกมเองอัตโนมัติ
-                                  </div>
-                                  <p className="text-[11px] text-amber-100/75 mt-0.5">
-                                    ใช้แอป <b>คำสั่งลัด (Shortcuts)</b> ที่มีติดเครื่อง iPhone ทุกเครื่อง ไม่ต้องโหลดแอปเพิ่ม
-                                  </p>
-                                </div>
-
-                                {/* ขั้นที่ 1: ปุ่มเดียวจบ */}
-                                <div className="bg-slate-900 border border-sky-400/35 rounded-xl p-2.5 space-y-1.5">
-                                  <div className="text-[11px] font-extrabold text-amber-300">
-                                    ขั้นที่ 1: คัดลอกลิงก์ส่วนตัวของคุณ
-                                  </div>
+                                {/* ตัวสลับระบบปฏิบัติการ Android vs iPhone */}
+                                <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-700">
                                   <button
                                     type="button"
-                                    disabled={!syncKey || loadingSyncStatus}
-                                    onClick={() => handleCopySyncText(shortcutEndpointUrl, 'url')}
-                                    className="w-full bg-sky-400 hover:bg-sky-300 text-slate-950 border-2 border-black shadow-[0_2px_0_#000] rounded-xl py-2 px-3 text-xs font-extrabold cursor-pointer disabled:opacity-50 transition"
+                                    onClick={() => setAutoSyncOsTab('android')}
+                                    className={`rounded-lg py-1.5 px-2 text-xs font-extrabold cursor-pointer transition ${autoSyncOsTab === 'android'
+                                        ? 'bg-emerald-400 text-slate-950 shadow-[0_2px_0_#000]'
+                                        : 'text-emerald-200/80 hover:text-white'
+                                      }`}
                                   >
-                                    {loadingSyncStatus
-                                      ? 'กำลังเตรียมลิงก์ของคุณ...'
-                                      : copiedSyncField === 'url'
-                                        ? '✅ คัดลอกลิงก์เรียบร้อย! ไปทำขั้นที่ 2 ต่อเลย'
-                                        : '🔗 กดคัดลอกลิงก์ซิงก์ก้าวส่วนตัว'}
+                                    🤖 Android
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAutoSyncOsTab('ios')}
+                                    className={`rounded-lg py-1.5 px-2 text-xs font-extrabold cursor-pointer transition ${autoSyncOsTab === 'ios'
+                                        ? 'bg-sky-400 text-slate-950 shadow-[0_2px_0_#000]'
+                                        : 'text-sky-200/80 hover:text-white'
+                                      }`}
+                                  >
+                                    🍎 iPhone (iOS)
                                   </button>
                                 </div>
 
-                                {/* ขั้นที่ 2: วิธีตั้งในแอป Shortcuts แบบอ่านง่าย */}
-                                <div className="bg-slate-900 border border-slate-700 rounded-xl p-2.5 space-y-2">
-                                  <div className="text-[11px] font-extrabold text-amber-300">
-                                    ขั้นที่ 2: เปิดแอป “คำสั่งลัด (Shortcuts)” กด + สร้างตามนี้
-                                  </div>
-                                  <div className="space-y-1.5 text-[11px] text-amber-50/90 leading-snug">
-                                    <div className="bg-black/40 rounded-lg px-2.5 py-1.5">
-                                      <span className="font-black text-sky-300">1. ดึงก้าววันนี้:</span> เพิ่มคำสั่ง{' '}
-                                      <b>ค้นหาตัวอย่างข้อมูลสุขภาพ</b> → เลือก <b>จำนวนก้าว</b> และวันที่เริ่ม{' '}
-                                      <b>คือวันนี้</b>
-                                    </div>
-                                    <div className="bg-black/40 rounded-lg px-2.5 py-1.5">
-                                      <span className="font-black text-sky-300">2. รวมยอดก้าว:</span> เพิ่มคำสั่ง{' '}
-                                      <b>คำนวณสถิติ</b> → เปลี่ยนเป็น <b>ผลรวม (Sum)</b>
-                                    </div>
-                                    <div className="bg-black/40 rounded-lg px-2.5 py-1.5 space-y-0.5">
-                                      <div>
-                                        <span className="font-black text-sky-300">3. ส่งเข้าเว็บ:</span> เพิ่มคำสั่ง{' '}
-                                        <b>รับเนื้อหาของ URL</b>
+                                {autoSyncOsTab === 'android' ? (
+                                  <div className="space-y-2.5">
+                                    <div>
+                                      <div className="text-xs font-extrabold text-emerald-300">
+                                        🤖 3 ทางเลือกส่งก้าวไวบน Android (ไม่ต้องรอโหลด 3D)
                                       </div>
-                                      <div className="pl-3 text-[10.5px] text-sky-200/90">
-                                        • ช่อง URL = <b>วางลิงก์ที่คัดลอกจากขั้นที่ 1</b>
-                                        <br />• กดลูกศรขยาย เลือกวิธีการเป็น <b>POST</b>
-                                        <br />• กดเพิ่มข้อมูลแบบ <b>ข้อความ (Text)</b> ช่องซ้ายพิมพ์{' '}
-                                        <code className="bg-slate-800 px-1 rounded text-emerald-300">steps</code>{' '}
-                                        ช่องขวาเลือก <b>ผลรวม (Sum)</b>
-                                      </div>
+                                      <p className="text-[11px] text-amber-100/75 mt-0.5">
+                                        เลือกวิธีที่ถนัดที่สุดได้เลย ตั้งค่าครั้งเดียวใช้ได้ตลอดทั้งซีซั่น!
+                                      </p>
                                     </div>
-                                  </div>
-                                </div>
 
-                                {/* ขั้นที่ 3: ตั้งเวลา/เปิดแอปให้รันเอง */}
-                                <div className="bg-emerald-950/50 border border-emerald-400/40 rounded-xl p-2.5 text-[11px] text-emerald-100 leading-snug">
-                                  <span className="font-extrabold text-emerald-300">
-                                    💡 ขั้นที่ 3 (ให้ส่งก้าวเองทุกวันไม่ต้องกด):
-                                  </span>{' '}
-                                  เข้าแถบ <b>การทำงานอัตโนมัติ (Automation)</b> ด้านล่างแอปคำสั่งลัด → เลือก{' '}
-                                  <b>แอป (App)</b> → เลือกแอปที่เปิดทุกวัน เช่น <b>LINE</b> → ติ๊ก{' '}
-                                  <b>ทำงานทันที</b> แล้วเลือกคำสั่งลัดที่สร้างไว้ เท่านี้ก้าวจะอัปเดตเข้าเกมเองทุกวัน!
-                                </div>
+                                    {/* ทางเลือก 1: ปักหมุดหน้าเว็บ /steps ไร้ 3D */}
+                                    <div className="bg-slate-900 border border-emerald-400/40 rounded-xl p-2.5 space-y-1.5">
+                                      <div className="text-[11px] font-extrabold text-emerald-300">
+                                        1) ง่ายสุด (ไม่ต้องลงแอปเพิ่ม): ปักหมุดหน้าด่วนไว้บนจอมือถือ
+                                      </div>
+                                      <p className="text-[10.5px] text-amber-50/85 leading-snug">
+                                        กดปุ่มเปิดหน้าด่วนด้านบนใน Chrome → แตะเมนู <b>⋮</b> → เลือก{' '}
+                                        <b>“เพิ่มลงในหน้าจอหลัก”</b> จะได้ไอคอนกดเข้ากรอกก้าว/แนบรูปใน 0.2 วินาที!
+                                      </p>
+                                    </div>
+
+                                    {/* ทางเลือก 2: HTTP Shortcuts Widget */}
+                                    <div className="bg-slate-900 border border-amber-400/40 rounded-xl p-2.5 space-y-2">
+                                      <div className="text-[11px] font-extrabold text-amber-300">
+                                        2) ปุ่มลัดเด้งกรอกตัวเลขบนจอโฮม (ไม่ต้องเปิดเบราว์เซอร์เลย!)
+                                      </div>
+                                      <p className="text-[10.5px] text-amber-50/85 leading-snug">
+                                        โหลดแอปฟรี <b>HTTP Shortcuts</b> จาก Play Store (ไม่มีโฆษณา) → กดดาวน์โหลดไฟล์ตั้งค่าด้านล่างไป <b>Import From File</b> แล้ววางปุ่มไว้หน้าจอหลักได้เลย!
+                                      </p>
+                                      <button
+                                        type="button"
+                                        disabled={!syncKey || loadingSyncStatus}
+                                        onClick={() =>
+                                          handleDownloadAndroidHttpShortcut(
+                                            originUrl,
+                                            syncKey,
+                                            selectedPlayerObj?.name || ''
+                                          )
+                                        }
+                                        className="w-full bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-black shadow-[0_2px_0_#000] rounded-xl py-2 px-3 text-xs font-extrabold cursor-pointer disabled:opacity-50 transition"
+                                      >
+                                        {loadingSyncStatus
+                                          ? 'กำลังเตรียมไฟล์ตั้งค่า...'
+                                          : '📥 ดาวน์โหลดไฟล์ตั้งค่า HTTP Shortcuts (.json)'}
+                                      </button>
+                                    </div>
+
+                                    {/* ทางเลือก 3: MacroDroid อัตโนมัติรายวัน */}
+                                    <div className="bg-slate-900 border border-sky-400/35 rounded-xl p-2.5 space-y-1.5">
+                                      <div className="text-[11px] font-extrabold text-sky-300">
+                                        3) ส่งก้าวเองอัตโนมัติทุกวันด้วยแอป MacroDroid
+                                      </div>
+                                      <div className="text-[10.5px] text-amber-50/85 leading-snug space-y-1">
+                                        <div>
+                                          • ตั้ง <b>Trigger</b> = วัน/เวลา (เช่น ทุกวัน 21:30 น.)
+                                        </div>
+                                        <div>
+                                          • ตั้ง <b>Action</b> = <b>HTTP Request</b> → เลือก Method <b>POST</b> แล้ววาง URL ด้านล่าง (เปลี่ยน <code className="bg-slate-800 px-1 rounded text-emerald-300">[step_count]</code> เป็นตัวแปรก้าวเดินในเครื่อง)
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={!syncKey || loadingSyncStatus}
+                                        onClick={() =>
+                                          handleCopySyncText(androidMacroDroidUrl, 'android_url')
+                                        }
+                                        className="w-full bg-sky-400 hover:bg-sky-300 text-slate-950 border-2 border-black shadow-[0_2px_0_#000] rounded-xl py-1.5 px-3 text-[11px] font-extrabold cursor-pointer disabled:opacity-50 transition"
+                                      >
+                                        {copiedSyncField === 'android_url'
+                                          ? '✅ คัดลอก URL สำหรับ Android แล้ว!'
+                                          : '🔗 คัดลอก URL ซิงก์ก้าวสำหรับ MacroDroid'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-3">
+                                    <div>
+                                      <div className="text-xs font-extrabold text-sky-300">
+                                        🍎 ตั้งค่าครั้งเดียว ให้ iPhone ส่งก้าวเข้าเกมเองอัตโนมัติ
+                                      </div>
+                                      <p className="text-[11px] text-amber-100/75 mt-0.5">
+                                        ใช้แอป <b>คำสั่งลัด (Shortcuts)</b> ที่มีติดเครื่อง iPhone ทุกเครื่อง ไม่ต้องโหลดแอปเพิ่ม
+                                      </p>
+                                    </div>
+
+                                    {/* ขั้นที่ 1: ปุ่มเดียวจบ */}
+                                    <div className="bg-slate-900 border border-sky-400/35 rounded-xl p-2.5 space-y-1.5">
+                                      <div className="text-[11px] font-extrabold text-amber-300">
+                                        ขั้นที่ 1: คัดลอกลิงก์ส่วนตัวของคุณ
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={!syncKey || loadingSyncStatus}
+                                        onClick={() => handleCopySyncText(shortcutEndpointUrl, 'url')}
+                                        className="w-full bg-sky-400 hover:bg-sky-300 text-slate-950 border-2 border-black shadow-[0_2px_0_#000] rounded-xl py-2 px-3 text-xs font-extrabold cursor-pointer disabled:opacity-50 transition"
+                                      >
+                                        {loadingSyncStatus
+                                          ? 'กำลังเตรียมลิงก์ของคุณ...'
+                                          : copiedSyncField === 'url'
+                                            ? '✅ คัดลอกลิงก์เรียบร้อย! ไปทำขั้นที่ 2 ต่อเลย'
+                                            : '🔗 กดคัดลอกลิงก์ซิงก์ก้าวส่วนตัว'}
+                                      </button>
+                                    </div>
+
+                                    {/* ขั้นที่ 2: วิธีตั้งในแอป Shortcuts แบบอ่านง่าย */}
+                                    <div className="bg-slate-900 border border-slate-700 rounded-xl p-2.5 space-y-2">
+                                      <div className="text-[11px] font-extrabold text-amber-300">
+                                        ขั้นที่ 2: เปิดแอป “คำสั่งลัด (Shortcuts)” กด + สร้างตามนี้
+                                      </div>
+                                      <div className="space-y-1.5 text-[11px] text-amber-50/90 leading-snug">
+                                        <div className="bg-black/40 rounded-lg px-2.5 py-1.5">
+                                          <span className="font-black text-sky-300">1. ดึงก้าววันนี้:</span> เพิ่มคำสั่ง{' '}
+                                          <b>ค้นหาตัวอย่างข้อมูลสุขภาพ</b> → เลือก <b>จำนวนก้าว</b> และวันที่เริ่ม{' '}
+                                          <b>คือวันนี้</b>
+                                        </div>
+                                        <div className="bg-black/40 rounded-lg px-2.5 py-1.5">
+                                          <span className="font-black text-sky-300">2. รวมยอดก้าว:</span> เพิ่มคำสั่ง{' '}
+                                          <b>คำนวณสถิติ</b> → เปลี่ยนเป็น <b>ผลรวม (Sum)</b>
+                                        </div>
+                                        <div className="bg-black/40 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                                          <div>
+                                            <span className="font-black text-sky-300">3. ส่งเข้าเว็บ:</span> เพิ่มคำสั่ง{' '}
+                                            <b>รับเนื้อหาของ URL</b>
+                                          </div>
+                                          <div className="pl-3 text-[10.5px] text-sky-200/90">
+                                            • ช่อง URL = <b>วางลิงก์ที่คัดลอกจากขั้นที่ 1</b>
+                                            <br />• กดลูกศรขยาย เลือกวิธีการเป็น <b>POST</b>
+                                            <br />• กดเพิ่มข้อมูลแบบ <b>ข้อความ (Text)</b> ช่องซ้ายพิมพ์{' '}
+                                            <code className="bg-slate-800 px-1 rounded text-emerald-300">steps</code>{' '}
+                                            ช่องขวาเลือก <b>ผลรวม (Sum)</b>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {/* ขั้นที่ 3: ตั้งเวลา/เปิดแอปให้รันเอง */}
+                                    <div className="bg-emerald-950/50 border border-emerald-400/40 rounded-xl p-2.5 text-[11px] text-emerald-100 leading-snug">
+                                      <span className="font-extrabold text-emerald-300">
+                                        💡 ขั้นที่ 3 (ให้ส่งก้าวเองทุกวันไม่ต้องกด):
+                                      </span>{' '}
+                                      เข้าแถบ <b>การทำงานอัตโนมัติ (Automation)</b> ด้านล่างแอปคำสั่งลัด → เลือก{' '}
+                                      <b>แอป (App)</b> → เลือกแอปที่เปิดทุกวัน เช่น <b>LINE</b> → ติ๊ก{' '}
+                                      <b>ทำงานทันที</b> แล้วเลือกคำสั่งลัดที่สร้างไว้ เท่านี้ก้าวจะอัปเดตเข้าเกมเองทุกวัน!
+                                    </div>
+                                  </div>
+                                )}
 
                                 {/* ซ่อนส่วนจัดการรหัสความปลอดภัยไว้ด้านล่าง ไม่ให้รกตา */}
                                 <div className="pt-1 border-t border-slate-800">
@@ -8545,11 +8851,10 @@ export default function Arena3DPage() {
                                           type="button"
                                           disabled={!syncKey || rotatingSyncKey}
                                           onClick={handleRotateSyncKey}
-                                          className={`rounded-lg py-1 text-[10px] font-bold border cursor-pointer ${
-                                            confirmRotateKey
+                                          className={`rounded-lg py-1 text-[10px] font-bold border cursor-pointer ${confirmRotateKey
                                               ? 'bg-rose-600 text-white border-amber-300'
                                               : 'bg-slate-800 hover:bg-slate-700 text-rose-300 border-rose-500/40'
-                                          }`}
+                                            }`}
                                         >
                                           {rotatingSyncKey
                                             ? 'กำลังสุ่ม...'
@@ -8608,8 +8913,8 @@ export default function Arena3DPage() {
                                 !Number.isNaN(Number(stepInput)) &&
                                 Math.round(Number(stepInput)) > todaySyncedSteps
                                 ? `👟 บันทึกก้าววันนี้ (+${(
-                                    Math.round(Number(stepInput)) - todaySyncedSteps
-                                  ).toLocaleString()} ก้าว)`
+                                  Math.round(Number(stepInput)) - todaySyncedSteps
+                                ).toLocaleString()} ก้าว)`
                                 : '👟 บันทึกก้าวเดิน!'
                               : '🚀 ส่งผลภารกิจรอง & รับโบนัส!'}
                       </button>

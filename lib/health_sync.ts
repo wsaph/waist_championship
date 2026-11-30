@@ -5,6 +5,8 @@ import { turso } from '@/lib/turso_client';
 export type StepSyncMode = 'daily_sync' | 'add' | 'set';
 export type StepSyncSource =
   | 'apple_shortcut'
+  | 'android_shortcut'
+  | 'quick_url'
   | 'ocr_screenshot'
   | 'web_daily_sync'
   | 'manual_add'
@@ -550,6 +552,10 @@ export async function recordStepsWithRewards(
     mode === 'daily_sync'
       ? source === 'apple_shortcut'
         ? `🍎 Apple Health Sync: วันนี้ ${rawSteps.toLocaleString()} ก้าว (+${diff.toLocaleString()})`
+        : source === 'android_shortcut'
+        ? `🤖 Android Auto Sync: วันนี้ ${rawSteps.toLocaleString()} ก้าว (+${diff.toLocaleString()})`
+        : source === 'quick_url'
+        ? `⚡ หน้ากรอกก้าวด่วน: วันนี้ ${rawSteps.toLocaleString()} ก้าว (+${diff.toLocaleString()})`
         : source === 'ocr_screenshot'
         ? `📸 AI Health Screenshot: วันนี้ ${rawSteps.toLocaleString()} ก้าว (+${diff.toLocaleString()})`
         : `🔄 ซิงก์ก้าวเดินวันนี้: ${rawSteps.toLocaleString()} ก้าว (+${diff.toLocaleString()})`
