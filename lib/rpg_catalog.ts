@@ -971,6 +971,7 @@ export const SHOP_ITEMS: ShopItem[] = [
   { id: 'mount_gacha_ufo', category: 'mount', name: 'จานบิน UFO ลำแสงนีออน', icon: '🛸', cost: 0, desc: 'ขี่จานบินอวกาศไฟนีออนหมุนรอบลำพร้อมลำแสงแทรกเตอร์! (MapleSim Legendary)', colorHex: 0x94A3B8, accentHex: 0x38BDF8, isGachaOnly: true, rarity: 'legendary' },
   { id: 'mount_gacha_phoenix', category: 'mount', name: 'นกฟีนิกซ์เพลิงอมตะ', icon: '🔥', cost: 0, desc: 'พญาฟีนิกซ์สีเพลิงสยายปีกไฟศักดิ์สิทธิ์ทะยานฟ้า! (Legendary Gacha)', colorHex: 0xF97316, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'legendary' },
   { id: 'pet_gacha_dragon', category: 'pet', name: 'ลูกมังกรทองพ่นไฟ', icon: '🐉', cost: 0, desc: 'ลูกมังกรทองคำติดปีกเพลิงบินวนตามเจ้านาย! (Legendary Gacha)', colorHex: 0xF59E0B, accentHex: 0xEF4444, isGachaOnly: true, rarity: 'legendary' },
+  { id: 'pet_gacha_calico_cat', category: 'pet', name: 'แมวสามสีนำโชคซากุระ', icon: '🐱', cost: 0, desc: 'น้องแมวสามสีขนฟูผูกโบว์แดงกระดิ่งทอง พร้อมกลีบซากุระและประกายดาวนำโชคลอยวนรอบตัว! (Legendary Gacha)', colorHex: 0xFFF7ED, accentHex: 0xF97316, isGachaOnly: true, rarity: 'legendary' },
 
   // Category 9: Marker (ป้ายจองลู่ 3D — 10 ชนิด! อัปเกรดได้ตั้งแต่ฟรีถึง 1,200 🪙!)
   { id: 'marker_wood', category: 'marker', name: 'ป้ายไม้ตอกตะปูบ้านๆ', icon: '📍', cost: 0, desc: 'แผ่นไม้ปักดินเอียงนิดๆ จองคิวบนลู่ตอนแวะไปเดินเล่น (ฟรี)', colorHex: 0x92400E, accentHex: 0xFDE68A },

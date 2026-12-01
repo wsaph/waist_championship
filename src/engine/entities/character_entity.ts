@@ -6309,6 +6309,7 @@ export interface PetMeshParts {
   tailMesh: THREE.Mesh;
   leashMesh?: THREE.Mesh;
   mixer?: THREE.AnimationMixer | null;
+  animateFx?: (elapsed: number, idx: number) => void;
 }
 
 const PET_COLORS: Record<string, { body: number; accent: number; baseSpecies: string }> = {
@@ -6339,6 +6340,7 @@ const PET_COLORS: Record<string, { body: number; accent: number; baseSpecies: st
   pet_gacha_ghost: { body: 0xf8fafc, accent: 0xc084fc, baseSpecies: 'ghost' },
   pet_gacha_unicorn: { body: 0xfdf4ff, accent: 0xf472b6, baseSpecies: 'dog' },
   pet_gacha_dragon: { body: 0xf59e0b, accent: 0xef4444, baseSpecies: 'dragon' },
+  pet_gacha_calico_cat: { body: 0xfff7ed, accent: 0xf97316, baseSpecies: 'cat' },
   pet_capybara_orange: { body: 0xb45309, accent: 0xf97316, baseSpecies: 'bear' },
   pet_gacha_axolotl: { body: 0xfbcfe8, accent: 0xec4899, baseSpecies: 'frog' },
 };
@@ -6413,6 +6415,355 @@ function recolorGlbGroup(root: THREE.Object3D, hex: string) {
 
 export function buildPetMesh(petType: string, customHex?: string): PetMeshParts | null {
   if (!petType || petType === 'none' || petType === 'pet_none' || !PET_COLORS[petType]) return null;
+
+  // 🌸🐱 Handcrafted Legendary Gacha Calico Cat (แมวสามสีนำโชคซากุระ + เอฟเฟคกลีบซากุระและประกายดาว!)
+  if (petType === 'pet_gacha_calico_cat') {
+    const petGroup = new THREE.Group();
+
+    const baseCreamColor =
+      customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex)
+        ? new THREE.Color(customHex)
+        : new THREE.Color(0xfffbf5);
+    const whiteFurMat = new THREE.MeshStandardMaterial({ color: baseCreamColor, roughness: 0.58 });
+    const pureWhiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 });
+    const gingerMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.6 });
+    const softOrangeMat = new THREE.MeshStandardMaterial({ color: 0xfb923c, roughness: 0.62 });
+    const charcoalMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.64 });
+    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xfda4af, roughness: 0.45 });
+    const sakuraMat = new THREE.MeshStandardMaterial({
+      color: 0xf9a8d4,
+      emissive: 0xf472b6,
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const sakuraLightMat = new THREE.MeshStandardMaterial({
+      color: 0xfce7f3,
+      emissive: 0xf9a8d4,
+      emissiveIntensity: 0.32,
+      roughness: 0.32,
+      side: THREE.DoubleSide,
+    });
+    const scleraMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const irisMat = new THREE.MeshBasicMaterial({ color: 0x3b2f2f });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+    const whiskerMat = new THREE.MeshBasicMaterial({ color: 0x52525b });
+    const ribbonMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.16,
+      roughness: 0.38,
+    });
+    const goldBellMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.38,
+      metalness: 0.82,
+      roughness: 0.18,
+    });
+
+    // ลำตัวกลมนุ่มฟูสีขาวครีม + อกฟูนุ่ม
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.36, 22, 18), whiteFurMat);
+    torso.scale.set(1.22, 0.95, 0.98);
+    torso.position.set(0, 0.38, 0);
+    torso.castShadow = true;
+    petGroup.add(torso);
+
+    const chestFluff = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), pureWhiteMat);
+    chestFluff.scale.set(0.95, 0.92, 0.92);
+    chestFluff.position.set(0.19, 0.37, 0);
+    petGroup.add(chestFluff);
+
+    // ลายแต้มสามสีบนตัว (ส้มขิง + ดำช็อกโกแลต)
+    const bodyOrangePatch = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), gingerMat);
+    bodyOrangePatch.scale.set(1.18, 0.82, 0.72);
+    bodyOrangePatch.position.set(-0.1, 0.48, 0.16);
+    bodyOrangePatch.rotation.y = 0.28;
+    petGroup.add(bodyOrangePatch);
+
+    const bodyCharcoalPatch = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 14), charcoalMat);
+    bodyCharcoalPatch.scale.set(1.08, 0.78, 0.7);
+    bodyCharcoalPatch.position.set(0.05, 0.49, -0.17);
+    bodyCharcoalPatch.rotation.y = -0.22;
+    petGroup.add(bodyCharcoalPatch);
+
+    const rumpOrangeSpot = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 12), softOrangeMat);
+    rumpOrangeSpot.scale.set(0.95, 0.8, 0.78);
+    rumpOrangeSpot.position.set(-0.27, 0.44, -0.1);
+    petGroup.add(rumpOrangeSpot);
+
+    const sideDarkSpot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 12), charcoalMat);
+    sideDarkSpot.scale.set(0.95, 0.82, 0.65);
+    sideDarkSpot.position.set(-0.22, 0.38, 0.21);
+    petGroup.add(sideDarkSpot);
+
+    // หัวกลมโตน่ารัก + ลายสามสีหน้าผากซ้ายส้ม ขวาเทาดำ
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.3, 22, 18), whiteFurMat);
+    head.scale.set(1.02, 0.95, 1.08);
+    head.position.set(0.32, 0.63, 0);
+    head.castShadow = true;
+    petGroup.add(head);
+
+    const headOrangePatch = new THREE.Mesh(new THREE.SphereGeometry(0.205, 16, 14), gingerMat);
+    headOrangePatch.scale.set(0.96, 0.84, 0.82);
+    headOrangePatch.position.set(0.33, 0.74, -0.14);
+    petGroup.add(headOrangePatch);
+
+    const headCharcoalPatch = new THREE.Mesh(new THREE.SphereGeometry(0.195, 16, 14), charcoalMat);
+    headCharcoalPatch.scale.set(0.92, 0.82, 0.8);
+    headCharcoalPatch.position.set(0.28, 0.75, 0.14);
+    petGroup.add(headCharcoalPatch);
+
+    // หูซ้ายสีส้ม หูขวาสีดำช็อกโกแลต + ด้านในหูสีชมพูซากุระ
+    [-1, 1].forEach((side) => {
+      const earMat = side < 0 ? gingerMat : charcoalMat;
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.26, 4), earMat);
+      ear.position.set(0.28, 0.9, side * 0.175);
+      ear.rotation.x = side * 0.22;
+      ear.rotation.y = Math.PI / 4;
+      const innerEar = new THREE.Mesh(new THREE.ConeGeometry(0.062, 0.16, 4), pinkMat);
+      innerEar.position.set(0.325, 0.89, side * 0.175);
+      innerEar.rotation.x = side * 0.22;
+      innerEar.rotation.y = Math.PI / 4;
+      petGroup.add(ear, innerEar);
+    });
+
+    // ดอกซากุระจิ๋วทัดหูข้างขวา
+    const earBlossom = new THREE.Group();
+    earBlossom.position.set(0.39, 0.85, 0.21);
+    earBlossom.rotation.set(0.2, 0.55, -0.35);
+    const petalGeoSmall = new THREE.SphereGeometry(0.042, 8, 8);
+    for (let pIdx = 0; pIdx < 5; pIdx++) {
+      const ang = (pIdx / 5) * Math.PI * 2;
+      const pMesh = new THREE.Mesh(petalGeoSmall, pIdx % 2 === 0 ? sakuraMat : sakuraLightMat);
+      pMesh.scale.set(0.55, 1.0, 0.75);
+      pMesh.position.set(0, Math.cos(ang) * 0.048, Math.sin(ang) * 0.048);
+      earBlossom.add(pMesh);
+    }
+    const blossomCore = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), goldBellMat);
+    blossomCore.position.set(0.015, 0, 0);
+    earBlossom.add(blossomCore);
+    petGroup.add(earBlossom);
+
+    // ตาโตเป็นประกายคู่ + แก้มชมพูระเรื่อ + หนวดแมวน่ารัก
+    [-1, 1].forEach((side) => {
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 14), scleraMat);
+      sclera.scale.set(0.58, 1.12, 1.04);
+      sclera.position.set(0.57, 0.66, side * 0.112);
+
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 14), irisMat);
+      iris.scale.set(0.55, 1.14, 1.02);
+      iris.position.set(0.59, 0.66, side * 0.112);
+
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 12), pupilMat);
+      pupil.scale.set(0.52, 1.15, 0.96);
+      pupil.position.set(0.604, 0.66, side * 0.112);
+
+      const shineTop = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), scleraMat);
+      shineTop.position.set(0.622, 0.695, side * 0.095);
+      const shineBot = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), scleraMat);
+      shineBot.position.set(0.62, 0.635, side * 0.128);
+      petGroup.add(sclera, iris, pupil, shineTop, shineBot);
+
+      const blush = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 10), pinkMat);
+      blush.scale.set(0.45, 0.68, 1.15);
+      blush.position.set(0.57, 0.565, side * 0.19);
+      petGroup.add(blush);
+
+      [-0.024, 0, 0.024].forEach((wy) => {
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.16, 4), whiskerMat);
+        w.rotation.x = Math.PI / 2 + side * (wy * 5);
+        w.position.set(0.57, 0.565 + wy, side * 0.22);
+        petGroup.add(w);
+      });
+    });
+
+    // แก้มปาก ":3" นุ่มฟู + จมูกชมพูจิ๋ว
+    [-0.046, 0.046].forEach((mz) => {
+      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.062, 12, 12), pureWhiteMat);
+      muzzle.position.set(0.58, 0.555, mz);
+      petGroup.add(muzzle);
+    });
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.027, 10, 10), pinkMat);
+    nose.scale.set(0.8, 0.72, 1.25);
+    nose.position.set(0.625, 0.595, 0);
+    petGroup.add(nose);
+
+    // ปลอกคอริบบิ้นแดงผูกโบว์ + กระดิ่งทองคำนำโชคเรืองแสง
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.034, 8, 18), ribbonMat);
+    collar.rotation.y = Math.PI / 2;
+    collar.rotation.x = 0.25;
+    collar.position.set(0.22, 0.48, 0);
+    const bell = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 14), goldBellMat);
+    bell.position.set(0.42, 0.39, 0);
+    [-1, 1].forEach((side) => {
+      const bowLoop = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.095, 6), ribbonMat);
+      bowLoop.rotation.z = side * Math.PI * 0.48;
+      bowLoop.rotation.y = side * 0.35;
+      bowLoop.position.set(0.39, 0.415, side * 0.075);
+      petGroup.add(bowLoop);
+    });
+    petGroup.add(collar, bell);
+
+    // อุ้งเท้าขาวอวบ 4 ข้าง + อุ้งชมพูจิ๋ว
+    const pawGeo = new THREE.SphereGeometry(0.088, 10, 10);
+    const padGeo = new THREE.SphereGeometry(0.038, 8, 8);
+    [
+      [0.2, 0.09, -0.16],
+      [0.2, 0.09, 0.16],
+      [-0.22, 0.09, -0.16],
+      [-0.22, 0.09, 0.16],
+    ].forEach(([px, py, pz]) => {
+      const paw = new THREE.Mesh(pawGeo, pureWhiteMat);
+      paw.scale.set(1.15, 0.85, 1.0);
+      paw.position.set(px, py, pz);
+      const pad = new THREE.Mesh(padGeo, pinkMat);
+      pad.scale.set(0.9, 0.5, 0.9);
+      pad.position.set(px + 0.04, py - 0.02, pz);
+      petGroup.add(paw, pad);
+    });
+
+    // หางสามสีฟูงอน (โคนดำ + กลางส้ม + ปลายขาว)
+    const tailMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.36, 6, 10), charcoalMat);
+    tailMesh.position.set(-0.42, 0.54, 0);
+    tailMesh.rotation.z = 0.62;
+    const tailMidOrange = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), gingerMat);
+    tailMidOrange.scale.set(1.0, 1.45, 1.0);
+    tailMidOrange.position.set(0, 0.04, 0);
+    const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), pureWhiteMat);
+    tailTip.position.set(0, 0.19, 0);
+    tailMesh.add(tailMidOrange, tailTip);
+    petGroup.add(tailMesh);
+
+    // =========================================================================
+    // ✨ LEGENDARY CALICO FX: วงแหวนแสงซากุระ-ทอง + กลีบซากุระ 6 กลีบ + ดาวประกาย 6 ดวง + หัวใจนำโชค
+    // =========================================================================
+    const fxGroup = new THREE.Group();
+
+    const auraRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf9a8d4,
+      transparent: true,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
+    });
+    const auraRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.56, 28), auraRingMat);
+    auraRing.rotation.x = -Math.PI / 2;
+    auraRing.position.y = 0.04;
+    fxGroup.add(auraRing);
+
+    const goldSubRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    });
+    const goldSubRing = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.38, 24), goldSubRingMat);
+    goldSubRing.rotation.x = -Math.PI / 2;
+    goldSubRing.position.y = 0.045;
+    fxGroup.add(goldSubRing);
+
+    const petalGeoFx = new THREE.SphereGeometry(0.068, 8, 6);
+    const petalItems: Array<{ mesh: THREE.Mesh; phase: number; radius: number; baseY: number; speed: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const pMesh = new THREE.Mesh(petalGeoFx, i % 2 === 0 ? sakuraMat : sakuraLightMat);
+      pMesh.scale.set(1.15, 0.16, 0.72);
+      const phase = (i / 6) * Math.PI * 2;
+      petalItems.push({
+        mesh: pMesh,
+        phase,
+        radius: 0.62 + (i % 2) * 0.14,
+        baseY: 0.34 + (i % 3) * 0.22,
+        speed: 1.55 + (i % 2) * 0.35,
+      });
+      fxGroup.add(pMesh);
+    }
+
+    const sparkleGeo = new THREE.OctahedronGeometry(0.052, 0);
+    const sparkleGoldMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const sparklePeachMat = new THREE.MeshBasicMaterial({
+      color: 0xfdba74,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const sparkleItems: Array<{ mesh: THREE.Mesh; phase: number; radius: number; baseY: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const sMesh = new THREE.Mesh(sparkleGeo, i % 2 === 0 ? sparkleGoldMat : sparklePeachMat);
+      sparkleItems.push({
+        mesh: sMesh,
+        phase: (i / 6) * Math.PI * 2 + 0.52,
+        radius: 0.52 + (i % 3) * 0.12,
+        baseY: 0.45 + (i % 3) * 0.24,
+      });
+      fxGroup.add(sMesh);
+    }
+
+    // หัวใจนำโชคลอยวิบวับเหนือหัวแมวสามสี
+    const luckyHeart = new THREE.Group();
+    const heartMat = new THREE.MeshStandardMaterial({
+      color: 0xfb7185,
+      emissive: 0xf43f5e,
+      emissiveIntensity: 0.48,
+      roughness: 0.25,
+    });
+    const hL = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 10), heartMat);
+    hL.position.set(0, 0.02, -0.036);
+    const hR = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 10), heartMat);
+    hR.position.set(0, 0.02, 0.036);
+    const hTip = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.11, 8), heartMat);
+    hTip.rotation.x = Math.PI;
+    hTip.position.set(0, -0.045, 0);
+    luckyHeart.add(hL, hR, hTip);
+    luckyHeart.position.set(0.28, 1.24, 0);
+    fxGroup.add(luckyHeart);
+
+    petGroup.add(fxGroup);
+
+    const animateFx = (elapsed: number, idx: number) => {
+      const s = elapsed + idx * 0.73;
+      const ringPulse = 1 + Math.sin(s * 3.2) * 0.08;
+      auraRing.scale.set(ringPulse, ringPulse, 1);
+      auraRingMat.opacity = 0.44 + Math.sin(s * 3.2) * 0.18;
+      goldSubRing.rotation.z = s * 1.4;
+      goldSubRingMat.opacity = 0.36 + Math.cos(s * 2.8) * 0.16;
+
+      petalItems.forEach((p, i) => {
+        const ang = s * p.speed + p.phase;
+        const bob = Math.sin(s * 2.6 + i * 1.1) * 0.14;
+        p.mesh.position.set(
+          Math.cos(ang) * p.radius,
+          p.baseY + bob,
+          Math.sin(ang) * p.radius
+        );
+        p.mesh.rotation.set(s * 2.2 + i, ang + 0.6, Math.sin(s * 3 + i) * 0.8);
+      });
+
+      sparkleItems.forEach((sp, i) => {
+        const ang = -s * 1.85 + sp.phase;
+        const lift = Math.sin(s * 3.4 + i * 1.3) * 0.12;
+        sp.mesh.position.set(
+          Math.cos(ang) * sp.radius,
+          sp.baseY + lift,
+          Math.sin(ang) * sp.radius
+        );
+        const twinkle = 0.55 + Math.abs(Math.sin(s * 5.2 + i * 1.7)) * 0.75;
+        sp.mesh.scale.setScalar(twinkle);
+        sp.mesh.rotation.y = s * 4.0 + i;
+      });
+
+      luckyHeart.position.y = 1.22 + Math.sin(s * 3.6) * 0.08;
+      luckyHeart.rotation.y = s * 2.4;
+      const heartScale = 0.92 + Math.sin(s * 5.5) * 0.12;
+      luckyHeart.scale.setScalar(heartScale);
+      earBlossom.rotation.x = 0.2 + Math.sin(s * 4.0) * 0.08;
+    };
+    animateFx(0, 0);
+
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
 
   // 🐈 Handcrafted Studio Ghibli Cats (แมวส้มอ้วน / แมวส้มมงกุฎ / แมวดำจิจิหมวกแม่มด)
   if (
@@ -7864,6 +8215,7 @@ export function animatePetMotion(
 
   petParts.petGroup.position.set(targetX, hop, targetZ);
   petParts.tailMesh.rotation.y = Math.sin(elapsed * 14) * 0.5;
+  petParts.animateFx?.(elapsed, idx);
 
   if (petParts.leashMesh) {
     const start = new THREE.Vector3(0.1, 1.05, 0.72);

@@ -5942,6 +5942,7 @@ export default function Arena3DPage() {
           if (tk.petParts.tailMesh) {
             tk.petParts.tailMesh.rotation.x = Math.sin(elapsed * 14 + tkIdx) * 0.45;
           }
+          tk.petParts.animateFx?.(elapsed, tkIdx);
         } else if (tk.markerParts) {
           animateTrackMarkerMesh(tk.markerParts, elapsed, tkIdx + 20);
         }
