@@ -6,6 +6,7 @@ import type { ActiveFestivalController } from '@/festivals/useActiveFestival';
 import type { IslandGamesController } from '@/games/useIslandGames';
 import { FestivalShoreActions } from '@/src/components/hud/festival_hud';
 import { GameProximityActions } from '@/src/components/lobby/game_lobby_modal';
+import type { PublicIslandHouse } from '@/lib/housing_catalog';
 import type { PlayerProfile } from '@/types/game_types';
 
 export const GROUP_PAIR_ACTIVITIES: ReadonlyArray<{ animType: string; label: string }> = [
@@ -38,6 +39,7 @@ export interface IslandProximityHudProps {
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
   isNearOcean: boolean;
+  nearbyHouse?: { house: PublicIslandHouse; isOwner: boolean } | null;
   fishingPhase: 'idle' | 'waiting' | 'bite' | 'reeling';
   fishingResult: FishingResultState | null;
   quickStatusInput: string;
@@ -51,6 +53,7 @@ export interface IslandProximityHudProps {
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
   onOpenQuestBoard: () => void;
+  onEnterOwnHouse?: () => void;
   onStartFishing: () => void;
   onReelInFish: () => void;
   onCancelFishing: () => void;
@@ -74,6 +77,7 @@ export function IslandProximityHud({
   isNearFortune,
   isNearQuestBoard,
   isNearOcean,
+  nearbyHouse,
   fishingPhase,
   fishingResult,
   quickStatusInput,
@@ -87,6 +91,7 @@ export function IslandProximityHud({
   onOpenPetCafe,
   onOpenFortune,
   onOpenQuestBoard,
+  onEnterOwnHouse,
   onStartFishing,
   onReelInFish,
   onCancelFishing,
@@ -196,6 +201,22 @@ export function IslandProximityHud({
             >
               📜 กระดานเควส<span className="hidden sm:inline"> • Mission Board!</span>
             </button>
+          )}
+
+          {!isPairMenuOpen && nearbyHouse && (
+            nearbyHouse.isOwner && onEnterOwnHouse ? (
+              <button
+                type="button"
+                onClick={onEnterOwnHouse}
+                className="neo-btn bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
+              >
+                🚪 เข้าบ้านของฉัน ({nearbyHouse.house.houseName || `Lv.${nearbyHouse.house.tier}`})
+              </button>
+            ) : (
+              <div className="bg-slate-950/90 text-amber-200 border-2 border-amber-400/70 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] sm:text-xs px-3.5 py-1.5 rounded-full shadow-lg whitespace-nowrap">
+                🔒 {nearbyHouse.house.houseName || `บ้านของ ${nearbyHouse.house.ownerName}`} (เฉพาะเจ้าของเข้าได้)
+              </div>
+            )
           )}
 
           {!isPairMenuOpen && isNearOcean && (

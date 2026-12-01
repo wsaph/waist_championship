@@ -1,0 +1,523 @@
+/**
+ * Catalog and pure validation rules for the 3D Player Housing & Interior Decorator System.
+ * Zero React or DB imports so it can be shared across Pure TS 3D Engine, API, UI, and tests.
+ */
+
+export type HouseTierLevel = 1 | 2 | 3;
+
+export interface HouseTierDef {
+  tier: HouseTierLevel;
+  id: string;
+  name: string;
+  shortName: string;
+  icon: string;
+  cost: number;
+  gridSize: number;
+  maxPlacements: number;
+  desc: string;
+  defaultRoofColor: string;
+  defaultWallColor: string;
+}
+
+export interface HouseThemeDef {
+  id: string;
+  name: string;
+  icon: string;
+  cost: number;
+  isStarterFree?: boolean;
+  floorColor: number;
+  floorTileAlt: number;
+  wallColor: number;
+  trimColor: number;
+  desc: string;
+}
+
+export type FurnitureCategory = 'seating' | 'table' | 'decor' | 'pet_fitness';
+
+export interface HouseFurnitureDef {
+  id: string;
+  name: string;
+  icon: string;
+  category: FurnitureCategory;
+  cost: number;
+  footprintW: number;
+  footprintD: number;
+  /** True for floor rugs that the character can walk on top of */
+  walkable?: boolean;
+  isStarterFree?: boolean;
+  primaryColor: number;
+  accentColor: number;
+  desc: string;
+}
+
+export interface PublicIslandHouse {
+  userId: number;
+  ownerName: string;
+  ownerEmoji: string;
+  tier: HouseTierLevel;
+  roofColor: string;
+  wallColor: string;
+  interiorTheme: string;
+  houseName: string;
+  plotIndex: number;
+}
+
+export interface HousePlacementRecord {
+  id?: number;
+  itemId: string;
+  gridX: number;
+  gridZ: number;
+  rotation: 0 | 90 | 180 | 270;
+}
+
+export interface HouseInventoryEntry {
+  itemId: string;
+  quantity: number;
+}
+
+export interface OwnerHouseDetail {
+  house: PublicIslandHouse;
+  inventory: HouseInventoryEntry[];
+  unlockedThemes: string[];
+  placements: HousePlacementRecord[];
+  points: number;
+}
+
+export const HOUSE_TIERS: readonly HouseTierDef[] = [
+  {
+    tier: 1,
+    id: 'tier_1_cabin',
+    name: 'กระท่อมไม้ฮอกไกโด',
+    shortName: 'กระท่อมไม้ Lv.1',
+    icon: '🏡',
+    cost: 500,
+    gridSize: 6,
+    maxPlacements: 14,
+    desc: 'กระท่อมไม้อบอุ่นหลังคาหิมะ พื้นที่ห้อง 6×6 ช่อง พร้อมเฟอร์นิเจอร์เริ่มต้นฟรี 2 ชิ้น!',
+    defaultRoofColor: '#9a3412',
+    defaultWallColor: '#fef3c7',
+  },
+  {
+    tier: 2,
+    id: 'tier_2_chalet',
+    name: 'บ้านชาเล่ต์สองชั้น',
+    shortName: 'บ้านชาเล่ต์ Lv.2',
+    icon: '🏘️',
+    cost: 1200,
+    gridSize: 8,
+    maxPlacements: 24,
+    desc: 'บ้านไม้สองชั้นสไตล์สวิส-ฮอกไกโดพร้อมระเบียงและปล่องไฟ ขยายพื้นที่ห้องเป็น 8×8 ช่อง!',
+    defaultRoofColor: '#1d4ed8',
+    defaultWallColor: '#fffbeb',
+  },
+  {
+    tier: 3,
+    id: 'tier_3_manor',
+    name: 'คฤหาสน์คริสตัลหรู',
+    shortName: 'คฤหาสน์ Lv.3',
+    icon: '🏰',
+    cost: 2500,
+    gridSize: 10,
+    maxPlacements: 36,
+    desc: 'คฤหาสน์หอคอยคู่ประดับโคมไฟทองคำสุดอลังการ ขยายพื้นที่ห้องกว้างสะใจ 10×10 ช่อง!',
+    defaultRoofColor: '#6d28d9',
+    defaultWallColor: '#f8fafc',
+  },
+];
+
+export const HOUSE_THEMES: readonly HouseThemeDef[] = [
+  {
+    id: 'theme_nordic_wood',
+    name: 'ไม้อบอุ่นฮอกไกโด',
+    icon: '🪵',
+    cost: 0,
+    isStarterFree: true,
+    floorColor: 0xd6a77a,
+    floorTileAlt: 0xc99667,
+    wallColor: 0xfff8eb,
+    trimColor: 0x78350f,
+    desc: 'พื้นไม้สนสีน้ำผึ้งคู่ผนังครีมอบอุ่น (ฟรีเริ่มต้น)',
+  },
+  {
+    id: 'theme_sakura_tatami',
+    name: 'เรียวกังทาทามิซากุระ',
+    icon: '🌸',
+    cost: 220,
+    floorColor: 0xcbd5a5,
+    floorTileAlt: 0xbec992,
+    wallColor: 0xfff1f2,
+    trimColor: 0x9f1239,
+    desc: 'เสื่อทาทามิญี่ปุ่นหอมกรุ่นคู่ผนังชมพูซากุระละมุน',
+  },
+  {
+    id: 'theme_pastel_cafe',
+    name: 'คาเฟ่พาสเทลมินต์',
+    icon: '🧁',
+    cost: 260,
+    floorColor: 0xfef3c7,
+    floorTileAlt: 0xfde68a,
+    wallColor: 0xecfeff,
+    trimColor: 0x0e7490,
+    desc: 'ห้องคาเฟ่โทนมินต์-ครีมสว่างสดใสสายหวาน',
+  },
+  {
+    id: 'theme_royal_marble',
+    name: 'หินอ่อนทองคำคฤหาสน์',
+    icon: '👑',
+    cost: 380,
+    floorColor: 0xf1f5f9,
+    floorTileAlt: 0xe2e8f0,
+    wallColor: 0x1e293b,
+    trimColor: 0xfacc15,
+    desc: 'พื้นหินอ่อนลายตารางคู่ผนังน้ำเงินเข้มขลิบทองหรูหรา',
+  },
+];
+
+export const HOUSE_FURNITURE_CATALOG: readonly HouseFurnitureDef[] = [
+  // Seating & Sleep (5)
+  {
+    id: 'furn_rug_cozy',
+    name: 'พรมทอสีอบอุ่น',
+    icon: '🧶',
+    category: 'seating',
+    cost: 0,
+    footprintW: 2,
+    footprintD: 2,
+    walkable: true,
+    isStarterFree: true,
+    primaryColor: 0xf59e0b,
+    accentColor: 0xfef3c7,
+    desc: 'พรมนุ่มปูกลางห้องเดินเหยียบสบาย (ฟรีเริ่มต้น)',
+  },
+  {
+    id: 'furn_bed_wooden',
+    name: 'เตียงไม้สนผ้านวมนุ่ม',
+    icon: '🛏️',
+    category: 'seating',
+    cost: 180,
+    footprintW: 2,
+    footprintD: 2,
+    primaryColor: 0x92400e,
+    accentColor: 0x38bdf8,
+    desc: 'เตียงไม้ฮอกไกโดพร้อมผ้านวมสีฟ้าอุ่นน่านอน',
+  },
+  {
+    id: 'furn_bed_royal',
+    name: 'เตียงเจ้าหญิงม่านทอง',
+    icon: '👑',
+    category: 'seating',
+    cost: 360,
+    footprintW: 2,
+    footprintD: 2,
+    primaryColor: 0xfacc15,
+    accentColor: 0xf472b6,
+    desc: 'เตียงเสาสูงหุ้มผ้ากำมะหยี่ชมพูขลิบทองสุดหรู',
+  },
+  {
+    id: 'furn_sofa_cream',
+    name: 'โซฟาครีมหนานุ่ม',
+    icon: '🛋️',
+    category: 'seating',
+    cost: 220,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0xfef3c7,
+    accentColor: 0xf97316,
+    desc: 'โซฟา 2 ที่นั่งพร้อมหมอนอิงสีส้มสดใส',
+  },
+  {
+    id: 'furn_beanbag_pink',
+    name: 'บีนแบ็กซากุระนุ่มนิ่ม',
+    icon: '🩷',
+    category: 'seating',
+    cost: 120,
+    footprintW: 1,
+    footprintD: 1,
+    primaryColor: 0xf472b6,
+    accentColor: 0xfce7f3,
+    desc: 'เบาะนั่งกลมสีชมพูเอนหลังชิล ๆ หลังวิ่ง',
+  },
+
+  // Tables & Storage (4)
+  {
+    id: 'furn_table_dining',
+    name: 'โต๊ะอาหารไม้โอ๊ค',
+    icon: '🍽️',
+    category: 'table',
+    cost: 160,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x78350f,
+    accentColor: 0xfef08a,
+    desc: 'โต๊ะอาหารไม้เนื้อแข็งพร้อมชุดถ้วยชาอุ่น ๆ',
+  },
+  {
+    id: 'furn_bookshelf',
+    name: 'ตู้หนังสือแฟนตาซี',
+    icon: '📚',
+    category: 'table',
+    cost: 200,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x92400e,
+    accentColor: 0x22c55e,
+    desc: 'ชั้นหนังสือไม้สูงเรียงตำราฟิตเนสและนิยายหลากสี',
+  },
+  {
+    id: 'furn_coffee_bar',
+    name: 'เคาน์เตอร์บาร์กาแฟ',
+    icon: '☕',
+    category: 'table',
+    cost: 280,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x5c3317,
+    accentColor: 0x38bdf8,
+    desc: 'บาร์ชงเอสเปรสโซ่และมัทฉะหอมกรุ่นในบ้าน',
+  },
+  {
+    id: 'furn_wardrobe_oak',
+    name: 'ตู้เสื้อผ้าโอ๊คบานคู่',
+    icon: '🚪',
+    category: 'table',
+    cost: 240,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x854d0e,
+    accentColor: 0xfacc15,
+    desc: 'ตู้เสื้อผ้าบานคู่จับทองเหลืองสำหรับเก็บคอสตูม',
+  },
+
+  // Cozy Decor (5)
+  {
+    id: 'furn_plant_potted',
+    name: 'ต้นมอนสเตอร่ากระถางดินเผา',
+    icon: '🪴',
+    category: 'decor',
+    cost: 0,
+    footprintW: 1,
+    footprintD: 1,
+    isStarterFree: true,
+    primaryColor: 0x22c55e,
+    accentColor: 0xc2410c,
+    desc: 'ต้นไม้ฟอกอากาศเพิ่มความสดชื่นมุมห้อง (ฟรีเริ่มต้น)',
+  },
+  {
+    id: 'furn_lamp_warm',
+    name: 'โคมไฟตั้งพื้นแสงอุ่น',
+    icon: '💡',
+    category: 'decor',
+    cost: 110,
+    footprintW: 1,
+    footprintD: 1,
+    primaryColor: 0xfde047,
+    accentColor: 0x78350f,
+    desc: 'โคมไฟผ้าสีครีมส่องแสงวอร์มไวท์ละมุนตา',
+  },
+  {
+    id: 'furn_fireplace',
+    name: 'เตาผิงอิฐไฟลุกโชน',
+    icon: '🔥',
+    category: 'decor',
+    cost: 380,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0xb91c1c,
+    accentColor: 0xf97316,
+    desc: 'เตาผิงอิฐฮอกไกโดจุดเปลวไฟอุ่นสบายคลายหนาว',
+  },
+  {
+    id: 'furn_tv_console',
+    name: 'ทีวีจอกว้าง & คอนโซลเกม',
+    icon: '📺',
+    category: 'decor',
+    cost: 320,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x1e293b,
+    accentColor: 0x38bdf8,
+    desc: 'โต๊ะวางทีวีจอแบนพร้อมเครื่องเกมสุดมันส์',
+  },
+  {
+    id: 'furn_aquarium',
+    name: 'ตู้ปลาปะการังเรืองแสง',
+    icon: '🐠',
+    category: 'decor',
+    cost: 420,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x0ea5e9,
+    accentColor: 0xf97316,
+    desc: 'ตู้ปลาทะเลใสพร้อมปลานีโม่ว่ายวนไปมา',
+  },
+
+  // Pet & Fitness Corner (4)
+  {
+    id: 'furn_pet_bed',
+    name: 'เบาะนอนน้องสัตว์เลี้ยง',
+    icon: '🐾',
+    category: 'pet_fitness',
+    cost: 150,
+    footprintW: 1,
+    footprintD: 1,
+    primaryColor: 0xfb923c,
+    accentColor: 0xfff7ed,
+    desc: 'เบาะกลมนุ่มฟูสำหรับให้น้องสัตว์เลี้ยงนอนพัก',
+  },
+  {
+    id: 'furn_cat_tower',
+    name: 'คอนโดแมวสามชั้น',
+    icon: '🐱',
+    category: 'pet_fitness',
+    cost: 260,
+    footprintW: 1,
+    footprintD: 1,
+    primaryColor: 0xd6a77a,
+    accentColor: 0xf472b6,
+    desc: 'เสาลับเล็บและคอนโด 3 ชั้นถูกใจน้องแมวสุด ๆ',
+  },
+  {
+    id: 'furn_dumbbell_rack',
+    name: 'ชั้นวางดัมเบลล์โฮมยิม',
+    icon: '🏋️',
+    category: 'pet_fitness',
+    cost: 190,
+    footprintW: 2,
+    footprintD: 1,
+    primaryColor: 0x334155,
+    accentColor: 0xef4444,
+    desc: 'มุมยกเวทส่วนตัว ฟิตหุ่นต่อได้แม้อยู่ในบ้าน!',
+  },
+  {
+    id: 'furn_trophy_case',
+    name: 'ตู้โชว์ถ้วยแชมป์ทองคำ',
+    icon: '🏆',
+    category: 'pet_fitness',
+    cost: 450,
+    footprintW: 1,
+    footprintD: 1,
+    primaryColor: 0xfacc15,
+    accentColor: 0x38bdf8,
+    desc: 'ตู้กระจกตั้งถ้วยรางวัลแชมเปี้ยนเปล่งประกาย',
+  },
+];
+
+export const STARTER_FREE_FURNITURE_IDS = HOUSE_FURNITURE_CATALOG.filter(
+  (f) => f.isStarterFree
+).map((f) => f.id);
+
+export const STARTER_FREE_THEME_ID = 'theme_nordic_wood';
+
+export function getHouseTierDef(tier: number): HouseTierDef {
+  return HOUSE_TIERS.find((t) => t.tier === tier) ?? HOUSE_TIERS[0];
+}
+
+export function getNextHouseTierDef(currentTier: number): HouseTierDef | null {
+  return HOUSE_TIERS.find((t) => t.tier === currentTier + 1) ?? null;
+}
+
+export function getHouseThemeDef(themeId: string): HouseThemeDef {
+  return HOUSE_THEMES.find((t) => t.id === themeId) ?? HOUSE_THEMES[0];
+}
+
+export function getFurnitureDef(itemId: string): HouseFurnitureDef | undefined {
+  return HOUSE_FURNITURE_CATALOG.find((f) => f.id === itemId);
+}
+
+export function getRotatedFootprint(
+  def: Pick<HouseFurnitureDef, 'footprintW' | 'footprintD'>,
+  rotation: number
+): { w: number; d: number } {
+  const norm = ((Math.round(rotation / 90) * 90) % 360 + 360) % 360;
+  return norm === 90 || norm === 270
+    ? { w: def.footprintD, d: def.footprintW }
+    : { w: def.footprintW, d: def.footprintD };
+}
+
+export function sanitizeHexColor(input: unknown, fallback: string): string {
+  if (typeof input === 'string' && /^#[0-9A-Fa-f]{6}$/.test(input.trim())) {
+    return input.trim();
+  }
+  return fallback;
+}
+
+export function validateHousePlacements(
+  placements: readonly HousePlacementRecord[],
+  tier: HouseTierLevel,
+  ownedCounts: ReadonlyMap<string, number>
+): { ok: true; normalized: HousePlacementRecord[] } | { ok: false; error: string } {
+  const tierDef = getHouseTierDef(tier);
+  if (placements.length > tierDef.maxPlacements) {
+    return {
+      ok: false,
+      error: `บ้าน Lv.${tier} วางเฟอร์นิเจอร์ได้สูงสุด ${tierDef.maxPlacements} ชิ้นครับ`,
+    };
+  }
+
+  const usedCounts = new Map<string, number>();
+  const solidOccupied = new Set<string>();
+  const normalized: HousePlacementRecord[] = [];
+
+  for (const p of placements) {
+    const def = getFurnitureDef(p.itemId);
+    if (!def) {
+      return { ok: false, error: `ไม่พบเฟอร์นิเจอร์รหัส ${p.itemId}` };
+    }
+    const owned = ownedCounts.get(p.itemId) ?? 0;
+    const nextUsed = (usedCounts.get(p.itemId) ?? 0) + 1;
+    if (nextUsed > owned) {
+      return {
+        ok: false,
+        error: `คุณมี "${def.name}" เพียง ${owned} ชิ้น ไม่พอวาง ${nextUsed} ชิ้นครับ`,
+      };
+    }
+    usedCounts.set(p.itemId, nextUsed);
+
+    const rotNorm = (((Math.round(Number(p.rotation || 0) / 90) * 90) % 360) + 360) % 360 as
+      | 0
+      | 90
+      | 180
+      | 270;
+    const gx = Math.floor(Number(p.gridX));
+    const gz = Math.floor(Number(p.gridZ));
+    const { w, d } = getRotatedFootprint(def, rotNorm);
+
+    if (
+      !Number.isFinite(gx) ||
+      !Number.isFinite(gz) ||
+      gx < 0 ||
+      gz < 0 ||
+      gx + w > tierDef.gridSize ||
+      gz + d > tierDef.gridSize
+    ) {
+      return {
+        ok: false,
+        error: `"${def.name}" วางเกินขอบห้อง (${tierDef.gridSize}×${tierDef.gridSize})`,
+      };
+    }
+
+    if (!def.walkable) {
+      for (let ix = gx; ix < gx + w; ix++) {
+        for (let iz = gz; iz < gz + d; iz++) {
+          const cellKey = `${ix},${iz}`;
+          if (solidOccupied.has(cellKey)) {
+            return {
+              ok: false,
+              error: `ตำแหน่งวาง "${def.name}" ซ้อนทับกับเฟอร์นิเจอร์ชิ้นอื่นครับ`,
+            };
+          }
+          solidOccupied.add(cellKey);
+        }
+      }
+    }
+
+    normalized.push({
+      itemId: def.id,
+      gridX: gx,
+      gridZ: gz,
+      rotation: rotNorm,
+    });
+  }
+
+  return { ok: true, normalized };
+}

@@ -1,6 +1,7 @@
 import { createClient, type Client } from '@libsql/client';
 import { ensureFestivalSchemas } from '@/festivals/schema';
 import { ensureGameSchemas } from '@/games/schema';
+import { ensureHousingSchemas } from '@/lib/housing_schema';
 import { ensureTycoonSchemas } from '@/lib/tycoon_schema';
 
 const url = process.env.TURSO_DATABASE_URL || 'file:local.db';
@@ -320,6 +321,7 @@ async function ensureSchema() {
 
       await ensureFestivalSchemas(client, safeAlter);
       await ensureGameSchemas(client, safeAlter);
+      await ensureHousingSchemas(client);
       await ensureTycoonSchemas(client, safeAlter);
 
       const seasonCheck = await client.execute(`SELECT id FROM seasons LIMIT 1`);

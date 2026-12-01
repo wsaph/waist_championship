@@ -138,6 +138,17 @@ const IslandTycoonOverlay = dynamic(
   () => import('@/src/components/hud/tycoon_overlay_hud').then((m) => m.IslandTycoonOverlay),
   { ssr: false }
 );
+const HouseInteriorModal = dynamic(
+  () => import('@/src/components/housing/house_interior_modal').then((m) => m.HouseInteriorModal),
+  { ssr: false }
+);
+import {
+  buildDefaultIslandObstacles,
+  projectWalkTargetOutsideObstacles,
+  resolveWalkStep,
+} from '@/engine/physics/island_collision';
+import { createIslandVillageController } from '@/engine/entities/housing_entity';
+import type { PublicIslandHouse } from '@/lib/housing_catalog';
 import { formatCountdownTh, type QuestBoardItem } from '@/lib/quest_board';
 import {
   fetchHokkaidoHybridWeather,
@@ -483,6 +494,13 @@ export default function Arena3DPage() {
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
+  const [islandHouses, setIslandHouses] = useState<PublicIslandHouse[]>([]);
+  const [isHouseModalOpen, setIsHouseModalOpen] = useState<boolean>(false);
+  const [nearbyHouse, setNearbyHouse] = useState<{
+    house: PublicIslandHouse;
+    isOwner: boolean;
+  } | null>(null);
+  const nearbyHouseKeyRef = useRef<string>('');
   const islandTycoonCtrlRef = useRef<IslandTycoonBoardController | null>(null);
   const roamMarkersRef = useRef<IslandRoamMarkerRefItem[]>([]);
   const isNearOceanRef = useRef<boolean>(false);
@@ -1012,6 +1030,7 @@ export default function Arena3DPage() {
       isPetCafeOpen ||
       isQuestBoardOpen ||
       isFortuneOpen ||
+      isHouseModalOpen ||
       festival.isModalOpen ||
       (authChecked && currentUserId === null)
     );
@@ -1032,10 +1051,36 @@ export default function Arena3DPage() {
     isPetCafeOpen,
     isQuestBoardOpen,
     isFortuneOpen,
+    isHouseModalOpen,
     festival.isModalOpen,
     authChecked,
     currentUserId,
   ]);
+
+  const fetchIslandHouses = useCallback(async () => {
+    try {
+      const res = await fetch('/api/housing', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.houses)) {
+        setIslandHouses(data.houses as PublicIslandHouse[]);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchIslandHouses();
+  }, [fetchIslandHouses]);
+
+  const islandHousesSignature = useMemo(
+    () =>
+      JSON.stringify(
+        islandHouses.map((h) => [h.userId, h.tier, h.roofColor, h.wallColor, h.houseName, h.plotIndex])
+      ),
+    [islandHouses]
+  );
 
   // ซิงก์สถานะว่าผู้เล่นกำลังทำกิจกรรมหน้าต่างไหนอยู่ ให้เพื่อนเห็นป้ายบนหัวแบบเรียลไทม์!
   useEffect(() => {
@@ -1212,6 +1257,7 @@ export default function Arena3DPage() {
       setIsPetCafeOpen(false);
       setIsQuestBoardOpen(false);
       setIsFortuneOpen(false);
+      setIsHouseModalOpen(false);
       festival.closeModal();
       setIsJoinOpen(false);
       setIsLogOpen(false);
@@ -2666,10 +2712,11 @@ export default function Arena3DPage() {
         ? new THREE.Vector3(0, 82 + extra, 86 + extra * 0.9)
         : new THREE.Vector3(0, 62 + extra, 66 + extra * 0.85);
     }
-    const extra = Math.min(6, Math.max(0, players.length - 6) * 0.35);
+    const extra = Math.min(8, Math.max(0, players.length - 6) * 0.35);
+    const villagePull = islandHouses.length > 4 ? 8 : islandHouses.length > 0 ? 4 : 0;
     return isPortrait
-      ? new THREE.Vector3(-2, 26 + extra, 40 + extra * 0.9)
-      : new THREE.Vector3(-2, 19 + extra, 29 + extra * 0.8);
+      ? new THREE.Vector3(4, 34 + extra + villagePull, 50 + extra * 0.9 + villagePull)
+      : new THREE.Vector3(4, 26 + extra + villagePull, 38 + extra * 0.8 + villagePull);
   };
 
   const handleSwitchCameraMode = useCallback(
@@ -2771,16 +2818,30 @@ export default function Arena3DPage() {
     const arenaClearWidth = trackWidth;
     const foodZoneCenter = TYCOON_FEATURE_ENABLED
       ? { x: -31.5, z: -20.5 }
-      : { x: -halfLen - 10.5, z: 0 };
-    const onsenCenter = { x: -15.5, z: -20.8 };
-    const sportsCourtyardX = 34.8;
+      : { x: -halfLen - 11.5, z: 0 };
+    const onsenCenter = TYCOON_FEATURE_ENABLED
+      ? { x: -15.5, z: -20.8 }
+      : { x: -18.5, z: -23.5 };
+    // คำนวณโซนลานกีฬา 2×2 (วอลเลย์บอล / ฟุตบอล / ซูโม่ / เทควันโด / ประติมากรรมน้ำแข็ง)
+    // อ้างอิงจากปลายลู่วิ่ง (trackEndX) พร้อมเว้นทางเดินกว้างรอบทิศ ไม่ซ้อนลู่วิ่ง แท่นผู้พิชิต หรือหมู่บ้าน!
+    const sportsPlazaX = TYCOON_FEATURE_ENABLED ? 27.5 : trackEndX + 18.5;
+    const sportsCourtyardX = TYCOON_FEATURE_ENABLED ? 34.8 : sportsPlazaX + 9.0;
+    const sportsPlazaBackX = TYCOON_FEATURE_ENABLED ? 41.5 : sportsPlazaX + 16.0;
     const specPerSide = Math.max(1, Math.ceil(roamingList.length / 2));
     const specRows = Math.max(1, Math.ceil(specPerSide / 14));
-    const islandCenterX = TYCOON_FEATURE_ENABLED ? 0 : 11.5;
-    const islandW = TYCOON_FEATURE_ENABLED ? 142 : halfLen * 2 + 58;
+    const classicIslandMinX = trackStartX - 26.0;
+    const classicIslandMaxX = sportsPlazaBackX + 12.0;
+    const islandCenterX = TYCOON_FEATURE_ENABLED
+      ? 0
+      : (classicIslandMinX + classicIslandMaxX) / 2;
+    const islandW = TYCOON_FEATURE_ENABLED
+      ? 142
+      : classicIslandMaxX - classicIslandMinX;
+    // ขยายความกว้างเกาะเหนือ-ใต้ให้โปร่งสบาย (ขั้นต่ำ 76 หน่วย) เพื่อไม่ให้ซุ้มพักริมหาด บ้านฝั่งเหนือ ออนเซ็น และร้านฝั่งใต้เบียดกัน!
+    const villageExtraRows = islandHouses.length > 4 ? Math.ceil((islandHouses.length - 4) / 4) : 0;
     const islandD = TYCOON_FEATURE_ENABLED
       ? 108
-      : Math.max(58, trackWidth + 42 + (specRows - 1) * 5.0);
+      : Math.max(76, trackWidth + 56 + (specRows - 1) * 5.0, 76 + villageExtraRows * 18);
     islandBoundsRef.current = { centerX: islandCenterX, w: islandW, d: islandD };
 
     // Adaptive quality profile (Desktop = High unchanged, iPad = Medium, Mobile = Lite)
@@ -3190,12 +3251,14 @@ export default function Arena3DPage() {
     );
     scene.add(decorGroup);
 
-    // Outer Island Ring: Grand 28-Tile Thailand 3D Tycoon Boardwalk + Central Dice Fountain & Castle!
-    const islandTycoonBoard = createIslandTycoonBoardController({
-      scene,
-      onSelectTile: (idx) => setTycoonInspectedTile(idx),
-    });
-    islandTycoonBoard.syncTiles(tycoonTilesRef.current, tycoonPlayersRef.current);
+    // Outer Island Ring: Grand 40-Tile 3D Tycoon Boardwalk (สร้างเฉพาะเมื่อเปิด TYCOON_FEATURE_ENABLED)
+    const islandTycoonBoard = TYCOON_FEATURE_ENABLED
+      ? createIslandTycoonBoardController({
+          scene,
+          onSelectTile: (idx) => setTycoonInspectedTile(idx),
+        })
+      : null;
+    islandTycoonBoard?.syncTiles(tycoonTilesRef.current, tycoonPlayersRef.current);
     islandTycoonCtrlRef.current = islandTycoonBoard;
 
     const stepTrackBannerTagEl = document.createElement('div');
@@ -3343,8 +3406,8 @@ export default function Arena3DPage() {
     let currentGuardBadgeKey = 'idle';
     let lastGuardWarnAt = 0;
 
-    // 3D Pet Café Building (โซนลานกลางฝั่งซ้ายล่าง — หันเฉียง 3/4 รับทั้งลานกลางและมุมกล้องหลัก!)
-    const cafePos = new THREE.Vector3(-31.5, 0.2, 20.5);
+    // 3D Pet Café Building (โซนลานกลางฝั่งซ้ายล่าง — เว้นระยะโปร่งจากแนวคนเดินเล่นและริมหาด!)
+    const cafePos = new THREE.Vector3(-31.5, 0.2, TYCOON_FEATURE_ENABLED ? 20.5 : 23.5);
     const petCafeGroup = new THREE.Group();
     petCafeGroup.position.copy(cafePos);
     petCafeGroup.rotation.y = 0.28;
@@ -3451,7 +3514,7 @@ export default function Arena3DPage() {
     labelsContainer.appendChild(cafeTagEl);
 
     // 3D Fortune Teller Booth (ซุ้มโต๊ะแม่หมอพยากรณ์ ลานกลางฝั่งซ้ายล่าง ข้าง Pet Café!)
-    const fortunePos = new THREE.Vector3(-17.5, 0.2, 20.5);
+    const fortunePos = new THREE.Vector3(-17.5, 0.2, TYCOON_FEATURE_ENABLED ? 20.5 : 23.5);
     const fortuneBoothController = createFortuneBoothController({
       scene,
       labelsContainer,
@@ -3464,9 +3527,8 @@ export default function Arena3DPage() {
       },
     });
 
-    // Spacious Hokkaido 2×2 Grand Sports Park on the Right Plaza inside the 40-Tile Ring (`@/games`)
-    const sportsPlazaX = 27.5;
-    const sportsPlazaBackX = 41.5;
+    // Spacious Hokkaido 2×2 Grand Sports Park on the Right Plaza (`@/games`)
+    // ใช้ sportsPlazaX และ sportsPlazaBackX ที่คำนวณพ้นแนวลู่วิ่ง + แท่นผู้พิชิต 100% ด้านบนแล้ว
     const gameZonesController = createIslandGameZonesController({
       scene,
       labelsContainer,
@@ -3490,8 +3552,8 @@ export default function Arena3DPage() {
       openGame: (opts) => openGameRef.current(opts),
     });
 
-    // 3D Ragnarok Mobile Style Wooden Quest Board (วางไว้ใกล้พี่ยามในลานกลางเกาะ — กดเปิดกระดานเควสได้ทันที!)
-    const questBoardPos = new THREE.Vector3(-5.8, 0.2, 18.2);
+    // 3D Ragnarok Mobile Style Wooden Quest Board (วางไว้ฝั่งใต้โปร่งสบาย ไม่ชนพี่ยามหรือซุ้มแม่หมอ!)
+    const questBoardPos = new THREE.Vector3(-4.5, 0.2, TYCOON_FEATURE_ENABLED ? 18.2 : 21.8);
     const questBoardGroup = new THREE.Group();
     questBoardGroup.position.copy(questBoardPos);
     questBoardGroup.rotation.y = 0.14;
@@ -4602,7 +4664,51 @@ export default function Arena3DPage() {
     };
     requestAnimationFrame(refreshLayoutMetrics);
 
-    cameraController.setColliders([island, petCafeGroup, decorGroup]);
+    // 3D North Village Row (บ้าน 3D ของผู้เล่นฝั่งเหนือของเกาะ ข้างบ่อออนเซ็น!)
+    const villageController = createIslandVillageController({
+      scene,
+      labelsContainer,
+      houses: islandHouses,
+      onsenCenter,
+      sportsPlazaX,
+      trackStartX,
+      onSelectHouse: (house, doorPos) => {
+        if (walkingSpectatorIdRef.current !== null) {
+          walkTargetRef.current = doorPos.clone();
+        }
+        cameraLookAtRef.current.set(doorPos.x, 2.2, doorPos.z - 2.4);
+        cameraTargetPosRef.current = new THREE.Vector3(doorPos.x + 2.0, 5.4, doorPos.z + 7.2);
+        if (currentUserIdRef.current && house.userId === currentUserIdRef.current) {
+          setIsHouseModalOpen(true);
+        } else {
+          showToast(
+            '🔒',
+            house.houseName || `บ้านของ ${house.ownerName}`,
+            'เข้าชมภายในบ้านได้เฉพาะเจ้าของบ้านเท่านั้นครับ!'
+          );
+        }
+      },
+    });
+
+    // 2D Solid Obstacle Colliders สำหรับเดินชนและไถลเลียบตึกบนเกาะ (Pet Café, ออนเซ็น, ซุ้มแม่หมอ, ซุ้มอาหาร, กระดานเควส, แท่นผู้พิชิต, ประติมากรรมน้ำแข็ง, และบ้านทุกหลัง!)
+    const islandObstacles = buildDefaultIslandObstacles({
+      cafePos,
+      fortunePos,
+      onsenCenter,
+      foodZoneCenter,
+      questBoardPos,
+      finishersPodiumPos,
+      sportsCourtyardX,
+      extraObstacles: villageController.getObstacles(),
+    });
+
+    cameraController.setColliders([
+      island,
+      petCafeGroup,
+      decorGroup,
+      questBoardGroup,
+      villageController.group,
+    ]);
     const initialCamTarget = resolveCameraTargetMesh();
     if (initialCamTarget) {
       cameraController.setTarget(initialCamTarget, { immediate: true });
@@ -4916,8 +5022,22 @@ export default function Arena3DPage() {
             const minBeachX = islandCenterX - islandW / 2 + 1.8;
             const maxBeachX = islandCenterX + islandW / 2 - 1.8;
             const maxBeachZ = islandD / 2 - 1.8;
-            c.rootGroup.position.x = Math.max(minBeachX, Math.min(maxBeachX, c.rootGroup.position.x + dx * speed));
-            c.rootGroup.position.z = Math.max(-maxBeachZ, Math.min(maxBeachZ, c.rootGroup.position.z + dz * speed));
+            const walkStep = resolveWalkStep({
+              fromX: c.rootGroup.position.x,
+              fromZ: c.rootGroup.position.z,
+              deltaX: dx * speed,
+              deltaZ: dz * speed,
+              actorRadius: 0.62,
+              bounds: {
+                minX: minBeachX,
+                maxX: maxBeachX,
+                minZ: -maxBeachZ,
+                maxZ: maxBeachZ,
+              },
+              obstacles: islandObstacles,
+            });
+            c.rootGroup.position.x = walkStep.x;
+            c.rootGroup.position.z = walkStep.z;
             c.targetPos.copy(c.rootGroup.position);
             c.rootGroup.rotation.y = Math.atan2(-dz, dx);
             savedSpectatorPosRef.current[c.id] = {
@@ -6000,7 +6120,29 @@ export default function Arena3DPage() {
         viewportHeight: cachedVh,
       });
 
-      islandTycoonBoard.update(elapsed, now);
+      islandTycoonBoard?.update(elapsed, now);
+
+      const activeVillageWalker =
+        walkingSpectatorIdRef.current !== null
+          ? meshes.find((m) => m.id === walkingSpectatorIdRef.current)?.rootGroup.position ?? null
+          : null;
+      const nearHouseHit = villageController.update(
+        elapsed,
+        camera,
+        cachedVw,
+        cachedVh,
+        activeVillageWalker,
+        currentUserIdRef.current
+      );
+      const nextNearHouseKey = nearHouseHit
+        ? `${nearHouseHit.house.userId}:${nearHouseHit.isOwner ? 1 : 0}`
+        : '';
+      if (nextNearHouseKey !== nearbyHouseKeyRef.current) {
+        nearbyHouseKeyRef.current = nextNearHouseKey;
+        setNearbyHouse(
+          nearHouseHit ? { house: nearHouseHit.house, isOwner: nearHouseHit.isOwner } : null
+        );
+      }
 
       tempProjVec.set(trackCenterX, 1.35, sideTrackZ - trackWidth / 2 - 0.65);
       tempProjVec.project(camera);
@@ -6223,7 +6365,11 @@ export default function Arena3DPage() {
         return;
       }
 
-      if (islandTycoonBoard.onPointerTap(raycaster)) {
+      if (villageController.onPointerTap(raycaster)) {
+        return;
+      }
+
+      if (islandTycoonBoard?.onPointerTap(raycaster)) {
         return;
       }
 
@@ -6238,11 +6384,19 @@ export default function Arena3DPage() {
           const minBeachX = islandCenterX - islandW / 2 + 1.8;
           const maxBeachX = islandCenterX + islandW / 2 - 1.8;
           const maxBeachZ = islandD / 2 - 1.8;
-          walkTargetRef.current = new THREE.Vector3(
-            Math.max(minBeachX, Math.min(maxBeachX, pHit.x)),
-            0.2,
-            Math.max(-maxBeachZ, Math.min(maxBeachZ, pHit.z))
+          const safeDest = projectWalkTargetOutsideObstacles(
+            pHit.x,
+            pHit.z,
+            0.62,
+            {
+              minX: minBeachX,
+              maxX: maxBeachX,
+              minZ: -maxBeachZ,
+              maxZ: maxBeachZ,
+            },
+            islandObstacles
           );
+          walkTargetRef.current = new THREE.Vector3(safeDest.x, 0.2, safeDest.z);
         }
       }
     };
@@ -6298,8 +6452,9 @@ export default function Arena3DPage() {
         tk.tagEl.remove();
       });
       roamMarkersRef.current = [];
-      islandTycoonBoard.dispose();
+      islandTycoonBoard?.dispose();
       islandTycoonCtrlRef.current = null;
+      villageController.dispose();
       gameZonesController.disposeAll();
       festivalSceneController?.dispose();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -6315,7 +6470,7 @@ export default function Arena3DPage() {
       renderer.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playersLoadedOnce, sceneSignature, pairedActivities, currentUserId, qualityMode, festival.definition?.id]);
+  }, [playersLoadedOnce, sceneSignature, pairedActivities, currentUserId, qualityMode, festival.definition?.id, islandHousesSignature]);
 
   const loadFeedbackItems = useCallback(async () => {
     setLoadingFeedback(true);
@@ -7724,6 +7879,22 @@ export default function Arena3DPage() {
               <Trophy className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden md:inline">อันดับ</span>
             </button>
+            {currentUserId && currentUserId > 0 && (
+              <button
+                onClick={() => setIsHouseModalOpen(true)}
+                className="px-2 py-1.5 rounded-lg text-xs font-extrabold text-emerald-200 hover:bg-emerald-400 hover:text-black transition cursor-pointer flex items-center gap-1"
+                title={
+                  islandHouses.some((h) => h.userId === currentUserId)
+                    ? 'เข้าบ้านส่วนตัว 3D ของฉัน'
+                    : 'สะสมแต้มซื้อบ้าน 3D (เริ่มต้น 500 🪙)'
+                }
+              >
+                <span>🏡</span>
+                <span className="hidden md:inline">
+                  {islandHouses.some((h) => h.userId === currentUserId) ? 'บ้านของฉัน' : 'ซื้อบ้าน'}
+                </span>
+              </button>
+            )}
             <button
               onClick={openFeedbackModal}
               className="px-2 py-1.5 rounded-lg text-xs font-extrabold text-cyan-200 hover:bg-cyan-400 hover:text-black transition cursor-pointer flex items-center gap-1"
@@ -7805,6 +7976,23 @@ export default function Arena3DPage() {
 
           {isMobileMenuOpen && (
             <div className="absolute right-0 top-12 w-56 rpg-panel rounded-2xl p-2.5 space-y-1.5 shadow-2xl z-40">
+              {currentUserId && currentUserId > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsHouseModalOpen(true);
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-emerald-700/85 hover:bg-emerald-600 text-white border border-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>🏡</span>
+                  <span>
+                    {islandHouses.some((h) => h.userId === currentUserId)
+                      ? 'เข้าบ้านส่วนตัว 3D'
+                      : 'ซื้อบ้าน 3D (500 🪙)'}
+                  </span>
+                </button>
+              )}
               <div className="text-[10px] font-extrabold text-amber-300/90 px-1.5 pb-1 border-b border-amber-500/30">
                 ⚡ โหมดกราฟิก 3D
               </div>
@@ -9346,55 +9534,57 @@ export default function Arena3DPage() {
         }}
       />
 
-      {/* Island Tycoon Board Overlay (Dice Roller + Title Deeds + Sabotage Cards) */}
-      <IslandTycoonOverlay
-        visible={
-          Boolean(currentUserId && currentUserId > 0) &&
-          !isJoinOpen &&
-          !isLogOpen &&
-          !isPetCafeOpen &&
-          !isQuestBoardOpen &&
-          !isFortuneOpen &&
-          !games.isAnyGameOpen &&
-          !festival.isModalOpen
-        }
-        isRoaming={walkingSpectatorId !== null}
-        players={tycoonPlayers}
-        tiles={tycoonTiles}
-        currentPlayer={tycoonPlayers.find((tp) => tp.userId === currentUserId) || null}
-        inspectedTileIndex={tycoonInspectedTile}
-        rolling={tycoonRolling}
-        busy={tycoonBusy}
-        adminUnlocked={tycoonAdminUnlocked}
-        onCloseInspectTile={() => setTycoonInspectedTile(null)}
-        onRoll={(chargePower) => void handleIslandTycoonRoll({ chargePower })}
-        onClaimStepDice={() => void handleIslandTycoonAction({ action: 'claim_step_dice' }, true)}
-        onAdminTestRoll={(forcedTotal) =>
-          void handleIslandTycoonRoll({ chargePower: 0.85, isTestRoll: true, forcedTotal })
-        }
-        onUnlockAdminPin={(pin) => {
-          if (pin === '9999') {
-            setTycoonAdminUnlocked(true);
-            showToast('🧪', 'เปิดโหมดทดลองทอยเต๋าแล้ว!', 'กดปุ่ม Test Roll ทอยเดินรอบกระดานได้เลย');
-            return true;
+      {/* Island Tycoon Board Overlay (Dice Roller + Title Deeds + Sabotage Cards — ซ่อนเมื่อปิด TYCOON_FEATURE_ENABLED) */}
+      {TYCOON_FEATURE_ENABLED && (
+        <IslandTycoonOverlay
+          visible={
+            Boolean(currentUserId && currentUserId > 0) &&
+            !isJoinOpen &&
+            !isLogOpen &&
+            !isPetCafeOpen &&
+            !isQuestBoardOpen &&
+            !isFortuneOpen &&
+            !games.isAnyGameOpen &&
+            !festival.isModalOpen
           }
-          return false;
-        }}
-        onBuyOrUpgrade={() => void handleIslandTycoonAction({ action: 'buy_or_upgrade' }, true)}
-        onPayBail={() => void handleIslandTycoonAction({ action: 'pay_bail' })}
-        onPlayMiniGame={(sportKind) =>
-          void handleIslandTycoonAction({ action: 'play_minigame', sportKind }, true)
-        }
-        onSkyWarp={(targetTileIndex) =>
-          void handleIslandTycoonAction({ action: 'sky_warp', targetTileIndex }, true)
-        }
-        onUseCard={(cardId: TycoonCardId) =>
-          void handleIslandTycoonAction({ action: 'use_card', cardId }, true)
-        }
-        onToggleRoam={handleToggleRoam}
-        togglingRoam={togglingRoam}
-        onFocusBoard25D={() => setCameraView('overview')}
-      />
+          isRoaming={walkingSpectatorId !== null}
+          players={tycoonPlayers}
+          tiles={tycoonTiles}
+          currentPlayer={tycoonPlayers.find((tp) => tp.userId === currentUserId) || null}
+          inspectedTileIndex={tycoonInspectedTile}
+          rolling={tycoonRolling}
+          busy={tycoonBusy}
+          adminUnlocked={tycoonAdminUnlocked}
+          onCloseInspectTile={() => setTycoonInspectedTile(null)}
+          onRoll={(chargePower) => void handleIslandTycoonRoll({ chargePower })}
+          onClaimStepDice={() => void handleIslandTycoonAction({ action: 'claim_step_dice' }, true)}
+          onAdminTestRoll={(forcedTotal) =>
+            void handleIslandTycoonRoll({ chargePower: 0.85, isTestRoll: true, forcedTotal })
+          }
+          onUnlockAdminPin={(pin) => {
+            if (pin === '9999') {
+              setTycoonAdminUnlocked(true);
+              showToast('🧪', 'เปิดโหมดทดลองทอยเต๋าแล้ว!', 'กดปุ่ม Test Roll ทอยเดินรอบกระดานได้เลย');
+              return true;
+            }
+            return false;
+          }}
+          onBuyOrUpgrade={() => void handleIslandTycoonAction({ action: 'buy_or_upgrade' }, true)}
+          onPayBail={() => void handleIslandTycoonAction({ action: 'pay_bail' })}
+          onPlayMiniGame={(sportKind) =>
+            void handleIslandTycoonAction({ action: 'play_minigame', sportKind }, true)
+          }
+          onSkyWarp={(targetTileIndex) =>
+            void handleIslandTycoonAction({ action: 'sky_warp', targetTileIndex }, true)
+          }
+          onUseCard={(cardId: TycoonCardId) =>
+            void handleIslandTycoonAction({ action: 'use_card', cardId }, true)
+          }
+          onToggleRoam={handleToggleRoam}
+          togglingRoam={togglingRoam}
+          onFocusBoard25D={() => setCameraView('overview')}
+        />
+      )}
 
       {/* Mobile (< md) Thumb-Friendly Bottom Action Bar */}
       {walkingSpectatorId === null && !isJoinOpen && (() => {
@@ -9546,6 +9736,7 @@ export default function Arena3DPage() {
         isNearFortune={isNearFortune}
         isNearQuestBoard={isNearQuestBoard}
         isNearOcean={isNearOcean}
+        nearbyHouse={nearbyHouse}
         fishingPhase={fishingPhase}
         fishingResult={fishingResult}
         quickStatusInput={quickStatusInput}
@@ -9627,6 +9818,7 @@ export default function Arena3DPage() {
         onOpenPetCafe={() => setIsPetCafeOpen(true)}
         onOpenFortune={() => setIsFortuneOpen(true)}
         onOpenQuestBoard={() => openQuestBoard(null)}
+        onEnterOwnHouse={() => setIsHouseModalOpen(true)}
         onStartFishing={startFishing}
         onReelInFish={reelInFish}
         onCancelFishing={cancelFishing}
@@ -9639,6 +9831,23 @@ export default function Arena3DPage() {
           openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
         }
         onToggleRoam={handleToggleRoam}
+      />
+
+      {/* Owner-Only 3D Private House Interior & Real-Estate Shop Modal */}
+      <HouseInteriorModal
+        isOpen={isHouseModalOpen}
+        onClose={() => setIsHouseModalOpen(false)}
+        owner={players.find((pl) => pl.id === currentUserId) ?? null}
+        qualityMode={qualityMode}
+        onHousesUpdated={(nextHouses, nextPoints) => {
+          setIslandHouses(nextHouses);
+          if (typeof nextPoints === 'number' && currentUserId && currentUserId > 0) {
+            setPlayers((prev) =>
+              prev.map((pl) => (pl.id === currentUserId ? { ...pl, points: nextPoints } : pl))
+            );
+          }
+        }}
+        onToast={(icon, title, desc) => showToast(icon, title, desc || '')}
       />
 
       {radialMenu && (
