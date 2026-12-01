@@ -141,7 +141,7 @@ export function CameraToggleHud({
             </button>
           )}
 
-          {activeMode === 'follow' && canStartFreeWalk && onStartFreeWalk && (
+          {canStartFreeWalk && onStartFreeWalk && (
             <button
               type="button"
               disabled={togglingRoam}
@@ -149,7 +149,7 @@ export function CameraToggleHud({
               title="ปักป้ายไว้ในลู่แล้วออกมาบังคับตัวละครเดินเล่นอิสระ (WASD / จอยจำลอง / แตะพื้น)"
               className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-cyan-400 hover:bg-cyan-300 text-slate-950 cursor-pointer transition disabled:opacity-50"
             >
-              🏃 เดินอิสระ
+              🚩 ปักป้ายเดินเล่น
             </button>
           )}
         </div>

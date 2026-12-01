@@ -900,9 +900,9 @@ export default function Arena3DPage() {
               currentUserIdRef.current = null;
               setCurrentUserId(null);
               setWalkingSpectatorId(null);
-            } else if (shouldWalk && walkingSpectatorIdRef.current === null) {
+            } else if (shouldWalk && walkingSpectatorIdRef.current !== me.id) {
               setWalkingSpectatorId(me.id);
-            } else if (!shouldWalk && walkingSpectatorIdRef.current === me.id) {
+            } else if (!shouldWalk && walkingSpectatorIdRef.current !== null) {
               setWalkingSpectatorId(null);
             }
           }
@@ -4328,7 +4328,7 @@ export default function Arena3DPage() {
       });
       const { rootGroup, bounceGroup, bodyMesh, legL, legR, armL, armR, normalEyes, happyFace, angryFace } = charParts;
       const savedPos = isBeachWalker ? savedSpectatorPosRef.current[p.id] : undefined;
-      if (savedPos) {
+      if (savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.z)) {
         let safeZ = savedPos.z;
         if (
           savedPos.x > trackStartX - 1.0 &&
@@ -4342,7 +4342,9 @@ export default function Arena3DPage() {
           0.2,
           Math.max(-(islandD / 2 - 2.0), Math.min(islandD / 2 - 2.0, safeZ))
         );
-        facingY = savedPos.rotY;
+        if (Number.isFinite(savedPos.rotY)) {
+          facingY = savedPos.rotY;
+        }
       }
       rootGroup.position.copy(targetPos);
       rootGroup.rotation.y = facingY;
@@ -4700,6 +4702,29 @@ export default function Arena3DPage() {
       finishersPodiumPos,
       sportsCourtyardX,
       extraObstacles: villageController.getObstacles(),
+    });
+
+    // Ensure roaming walkers never spawn trapped inside newly added/shifted buildings or player houses
+    const spawnBounds = {
+      minX: islandCenterX - islandW / 2 + 1.8,
+      maxX: islandCenterX + islandW / 2 - 1.8,
+      minZ: -(islandD / 2 - 1.8),
+      maxZ: islandD / 2 - 1.8,
+    };
+    meshes.forEach((m) => {
+      if (!m.isSpectator) return;
+      const safeSpawn = projectWalkTargetOutsideObstacles(
+        m.rootGroup.position.x,
+        m.rootGroup.position.z,
+        0.62,
+        spawnBounds,
+        islandObstacles
+      );
+      if (safeSpawn.adjusted) {
+        m.rootGroup.position.x = safeSpawn.x;
+        m.rootGroup.position.z = safeSpawn.z;
+        m.targetPos.set(safeSpawn.x, 0.2, safeSpawn.z);
+      }
     });
 
     cameraController.setColliders([
@@ -7537,7 +7562,9 @@ export default function Arena3DPage() {
           const newUid = Number(data.id);
           const claimed = claimBrowserSession(newUid, data.sessionToken);
           currentUserIdRef.current = newUid;
+          walkingSpectatorIdRef.current = null;
           setCurrentUserId(newUid);
+          setWalkingSpectatorId(null);
           setBoardSenderId(String(newUid));
           setSelectedPlayerId(newUid);
           try {
@@ -7754,6 +7781,16 @@ export default function Arena3DPage() {
   };
 
   const selectedPlayerObj = players.find((p) => p.id === selectedPlayerId);
+  const isArenaModalOrGameOpen = Boolean(
+    isJoinOpen ||
+      isLogOpen ||
+      isPetCafeOpen ||
+      isQuestBoardOpen ||
+      isFortuneOpen ||
+      isHouseModalOpen ||
+      games.isAnyGameOpen ||
+      festival.isModalOpen
+  );
 
   return (
     <div className={`w-full h-dvh overflow-hidden relative ${shakeScreen ? 'shake-active' : ''}`}>
@@ -9272,8 +9309,29 @@ export default function Arena3DPage() {
               </div>
 
               {liveTarget.id === currentUserId ? (
-                <div className="rounded-xl border-2 border-black bg-amber-100/90 px-3 py-2 text-[11px] font-bold text-stone-800 text-center leading-snug">
-                  💡 ไม่สามารถเติมไฟหรือแกล้งตัวเองได้ — คลิกที่ป้ายชื่อบนหัวเพื่อนในสนามเพื่อส่งไฟเชียร์ (+1) หรือแกล้งเพื่อน (-1) และรับโบนัสเหรียญ!
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border-2 border-black bg-amber-100/90 px-3 py-2 text-[11px] font-bold text-stone-800 text-center leading-snug">
+                    💡 ไม่สามารถเติมไฟหรือแกล้งตัวเองได้ — คลิกที่ป้ายชื่อบนหัวเพื่อนในสนามเพื่อส่งไฟเชียร์ (+1) หรือแกล้งเพื่อน (-1) และรับโบนัสเหรียญ!
+                  </div>
+                  {liveTarget.role !== 'spectator' && (
+                    <button
+                      type="button"
+                      disabled={togglingRoam}
+                      onClick={() => {
+                        setActionTargetPlayer(null);
+                        void handleToggleRoam();
+                      }}
+                      className={`w-full neo-btn border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm py-2 rounded-xl cursor-pointer shadow-[0_3px_0_#000] disabled:opacity-60 ${
+                        liveTarget.isRoaming
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950'
+                      }`}
+                    >
+                      {liveTarget.isRoaming
+                        ? '🏃 เก็บป้ายแล้วกลับเข้าลู่'
+                        : '🚩 ปักป้ายในลู่แล้วออกมาเดินเล่น'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -9537,16 +9595,7 @@ export default function Arena3DPage() {
       {/* Island Tycoon Board Overlay (Dice Roller + Title Deeds + Sabotage Cards — ซ่อนเมื่อปิด TYCOON_FEATURE_ENABLED) */}
       {TYCOON_FEATURE_ENABLED && (
         <IslandTycoonOverlay
-          visible={
-            Boolean(currentUserId && currentUserId > 0) &&
-            !isJoinOpen &&
-            !isLogOpen &&
-            !isPetCafeOpen &&
-            !isQuestBoardOpen &&
-            !isFortuneOpen &&
-            !games.isAnyGameOpen &&
-            !festival.isModalOpen
-          }
+          visible={Boolean(currentUserId && currentUserId > 0) && !isArenaModalOrGameOpen}
           isRoaming={walkingSpectatorId !== null}
           players={tycoonPlayers}
           tiles={tycoonTiles}
@@ -9586,8 +9635,33 @@ export default function Arena3DPage() {
         />
       )}
 
+      {/* Desktop/iPad Roam Pill (md+) when Tycoon overlay is hidden */}
+      {!TYCOON_FEATURE_ENABLED &&
+        walkingSpectatorId === null &&
+        !isArenaModalOrGameOpen &&
+        (() => {
+          const currentUser = players.find((pl) => pl.id === currentUserId);
+          if (!currentUser || currentUser.role === 'spectator') return null;
+          return (
+            <div className="hidden md:flex fixed bottom-4 left-1/2 -translate-x-1/2 z-30 items-center gap-2 pointer-events-auto">
+              <button
+                type="button"
+                onClick={handleToggleRoam}
+                disabled={togglingRoam}
+                className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-4 py-2 rounded-full flex items-center gap-1.5 cursor-pointer shadow-[0_3px_0_#000] disabled:opacity-60"
+                title="ปักป้ายจองตำแหน่งไว้ในลู่ แล้วเดินออกมาเล่นริมหาดทรายและรอบเกาะ!"
+              >
+                <span>🚩</span>
+                <span>ปักป้ายเดินเล่นริมหาด</span>
+              </button>
+            </div>
+          );
+        })()}
+
       {/* Mobile (< md) Thumb-Friendly Bottom Action Bar */}
-      {walkingSpectatorId === null && !isJoinOpen && (() => {
+      {walkingSpectatorId === null &&
+        !isArenaModalOrGameOpen &&
+        (() => {
         const currentUser = players.find((pl) => pl.id === currentUserId);
         return (
           <div className="flex md:hidden fixed bottom-2 inset-x-2 pb-safe z-30 flex-col items-center gap-1.5 pointer-events-none">
@@ -9603,10 +9677,11 @@ export default function Arena3DPage() {
                   type="button"
                   onClick={handleToggleRoam}
                   disabled={togglingRoam}
-                  className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer"
+                  title="ปักป้ายจองตำแหน่งไว้ในลู่ แล้วเดินออกมาเล่นริมหาดทรายและรอบเกาะ!"
+                  className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer disabled:opacity-60"
                 >
                   <span>🚩</span>
-                  <span>เดินเล่นริมหาด</span>
+                  <span>ปักป้ายเดินเล่น</span>
                 </button>
               )}
             </div>
@@ -9684,15 +9759,7 @@ export default function Arena3DPage() {
       })()}
 
       <VirtualGamepad
-        visible={
-          walkingSpectatorId !== null &&
-          !games.isAnyGameOpen &&
-          !isJoinOpen &&
-          !isPetCafeOpen &&
-          !isQuestBoardOpen &&
-          !isFortuneOpen &&
-          !festival.isModalOpen
-        }
+        visible={walkingSpectatorId !== null && !isArenaModalOrGameOpen}
         mode="island"
         showPortraitHint={false}
         onEmotePress={() =>
