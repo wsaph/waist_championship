@@ -3,7 +3,12 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
+import {
+  BaseRoomController,
+  compareHostCandidates,
+  type RoomNetworkMetrics,
+} from '@/network/realtime_sync';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   buildCharacterMesh,
   buildCustomGuardCharacter,
@@ -81,6 +86,21 @@ interface TableMember {
   emoji: string;
   points: number;
   joinedAt?: number;
+  isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
+}
+
+interface CasinoPresenceMember {
+  clientId: string;
+  userId: number;
+  name: string;
+  emoji: string;
+  points: number;
+  joinedAt: number;
+  isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
 }
 
 interface SeatRoundState {
@@ -266,6 +286,11 @@ export function CasinoCardModal({
   const [muted, setMuted] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string>('');
   const [amIHost, setAmIHost] = useState<boolean>(initialIsHost);
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
 
   const myClientIdRef = useRef<string>(`card-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   const [mySeat, setMySeat] = useState<SeatId>('S1');
@@ -289,9 +314,7 @@ export function CasinoCardModal({
   const guardBankRef = useRef(guardBank);
   guardBankRef.current = guardBank;
 
-  const channelRef = useRef<RealtimeChannel | null>(null);
-  const supabaseRef = useRef<SupabaseClient | null>(null);
-  const bcRef = useRef<BroadcastChannel | null>(null);
+  const roomCtrlRef = useRef<BaseRoomController<CasinoPresenceMember> | null>(null);
   const membersRef = useRef(members);
   const effectiveMembers = useMemo<Partial<Record<SeatId, TableMember>>>(() => {
     if (Object.keys(members).length > 0) return members;
@@ -330,14 +353,7 @@ export function CasinoCardModal({
   onPointsUpdatedRef.current = onPointsUpdated;
   const playersRef = useRef(players);
   playersRef.current = players;
-  const myPresenceRef = useRef<{
-    clientId: string;
-    userId: number;
-    name: string;
-    emoji: string;
-    points: number;
-    joinedAt: number;
-  } | null>(null);
+  const myPresenceRef = useRef<CasinoPresenceMember | null>(null);
   const handlePlayerActionAsHostRef = useRef<
     (seatId: SeatId, action: string, value?: number) => void
   >(() => { });
@@ -359,12 +375,7 @@ export function CasinoCardModal({
   }, []);
 
   const sendRoomMsg = useCallback((event: string, payload: Record<string, unknown>) => {
-    if (channelRef.current) {
-      channelRef.current.send({ type: 'broadcast', event, payload });
-    }
-    if (bcRef.current) {
-      bcRef.current.postMessage({ event, payload });
-    }
+    roomCtrlRef.current?.broadcast(event, payload);
   }, []);
 
   const showTableToast = useCallback((msg: string) => {
@@ -484,7 +495,7 @@ export function CasinoCardModal({
             );
             if (myUp && myPresenceRef.current && myPresenceRef.current.points !== myUp.points) {
               myPresenceRef.current = { ...myPresenceRef.current, points: myUp.points };
-              void channelRef.current?.track(myPresenceRef.current);
+              void roomCtrlRef.current?.updateMyPresence({ points: myUp.points });
             }
           }
 
@@ -1290,7 +1301,8 @@ export function CasinoCardModal({
   const handleDisconnectedSeatRef = useRef(handleDisconnectedSeatAsHost);
   handleDisconnectedSeatRef.current = handleDisconnectedSeatAsHost;
 
-  // Connect to Realtime Casino Room via Supabase Presence (isolated client per session)
+  // Connect via unified BaseRoomController (Singleton WebSocket Multiplexing, Presence,
+  // Smart Host Election, 1.5s Auto Host Migration, Live Ping/Pong, Heartbeat & Watchdog Reconnect)
   useEffect(() => {
     if (!isOpen || !roomCode) return;
 
@@ -1306,7 +1318,7 @@ export function CasinoCardModal({
         ? playersRef.current.find((p) => p.id === currentUserId)
         : undefined;
     const now = Date.now();
-    const myPresence = {
+    const myPresence: CasinoPresenceMember = {
       clientId: myClientIdRef.current,
       userId: me?.id ?? 0,
       name: me?.name ?? `นักเล่น #${myClientIdRef.current.slice(-3)}`,
@@ -1316,25 +1328,22 @@ export function CasinoCardModal({
     };
     myPresenceRef.current = myPresence;
 
-    let destroyed = false;
-    let isSub = false;
-    const bcastPeers = new Map<string, typeof myPresence>();
-    let prevHostClientId: string | null = null;
-    const localPeers = new Map<string, { member: typeof myPresence; seenAt: number }>();
-    localPeers.set(myPresence.clientId, { member: myPresence, seenAt: now });
-
-    const rebuildMembersFromPresence = (list: Array<typeof myPresence>) => {
-      const sorted = [...list].sort((a, b) => {
-        if ((a.joinedAt || 0) !== (b.joinedAt || 0)) return (a.joinedAt || 0) - (b.joinedAt || 0);
-        return a.clientId.localeCompare(b.clientId);
-      });
-      const hostCid = sorted[0]?.clientId ?? null;
+    const rebuildMembersFromPresence = (
+      list: CasinoPresenceMember[],
+      electedHostCid: string | null
+    ) => {
+      const hostOrder = [...list].sort(compareHostCandidates);
+      const hostCid = electedHostCid ?? hostOrder[0]?.clientId ?? null;
       const iAmNowHost = hostCid === myClientIdRef.current;
       setAmIHost(iAmNowHost);
       isHostRef.current = iAmNowHost;
 
+      const seatOrder = [...list].sort((a, b) => {
+        if ((a.joinedAt || 0) !== (b.joinedAt || 0)) return (a.joinedAt || 0) - (b.joinedAt || 0);
+        return a.clientId.localeCompare(b.clientId);
+      });
       const nextMem: Partial<Record<SeatId, TableMember>> = {};
-      sorted.slice(0, 5).forEach((m, idx) => {
+      seatOrder.slice(0, 5).forEach((m, idx) => {
         const sid = SEAT_ORDER[idx];
         nextMem[sid] = { ...m, seatId: sid };
         if (m.clientId === myClientIdRef.current) {
@@ -1342,14 +1351,6 @@ export function CasinoCardModal({
           mySeatRef.current = sid;
         }
       });
-
-      if (prevHostClientId && hostCid && prevHostClientId !== hostCid && !list.some((x) => x.clientId === prevHostClientId)) {
-        const newHostObj = sorted[0];
-        if (newHostObj) {
-          showTableToast(`👑 โอนสิทธิ์หัวโต๊ะไพ่ให้ ${newHostObj.name} อัตโนมัติ!`);
-        }
-      }
-      prevHostClientId = hostCid;
 
       setMembers(nextMem);
       membersRef.current = nextMem;
@@ -1359,285 +1360,131 @@ export function CasinoCardModal({
       return { hostCid, nextMem };
     };
 
-    rebuildMembersFromPresence([myPresence]);
-
-    const handleRoomEvent = (event: string, payload: Record<string, unknown>) => {
-      if (destroyed || !payload) return;
-
-      if (event === 'lobby_sync' && !isHostRef.current) {
-        if (screenRef.current === 'table') return;
-        const incGame = (payload.gameType as CasinoGameType) || 'pokdeng';
-        setGameType(incGame);
-        gameTypeRef.current = incGame;
-      } else if (event === 'enter_table') {
-        const incMem = (payload.members || {}) as Partial<Record<SeatId, TableMember>>;
-        const incGame = (payload.gameType as CasinoGameType) || 'pokdeng';
-        const incRound = payload.round as CasinoRoundState | undefined;
-        setGameType(incGame);
-        gameTypeRef.current = incGame;
-        setMembers(incMem);
-        membersRef.current = incMem;
-        const mine = (Object.keys(incMem) as SeatId[]).find(
-          (s) => incMem[s]?.clientId === myClientIdRef.current
+    const ctrl = new BaseRoomController<CasinoPresenceMember>({
+      roomCode,
+      topic: `waist-card-presence-${roomCode}`,
+      localChannelName: `waist-card-local-${roomCode}`,
+      localBusMode: 'fallback',
+      me: myPresence,
+      events: ['lobby_sync', 'enter_table', 'back_to_lobby', 'player_action', 'round_sync'],
+      isMatchActive: () => screenRef.current === 'table',
+      getRoomStatus: () => (screenRef.current === 'table' ? 'playing' : 'waiting'),
+      onMembersChange: (list, electedHostId) => {
+        const { hostCid } = rebuildMembersFromPresence(list, electedHostId);
+        if (hostCid === myClientIdRef.current && screenRef.current === 'lobby' && list.length > 1) {
+          ctrl.broadcast('lobby_sync', { gameType: gameTypeRef.current });
+        }
+      },
+      onMemberLeft: (left) => {
+        const prevMemSnap = { ...membersRef.current };
+        showTableToast(`⚠️ ${left.emoji} ${left.name} ออกจากวงไพ่`);
+        const oldSeat = (Object.keys(prevMemSnap) as SeatId[]).find(
+          (sid) => prevMemSnap[sid]?.clientId === left.clientId
         );
-        if (mine) {
-          setMySeat(mine);
-          mySeatRef.current = mine;
+        if (oldSeat && screenRef.current === 'table') {
+          handleDisconnectedSeatRef.current(oldSeat);
         }
-        if (incRound) {
-          setRound(incRound);
-          roundRef.current = incRound;
+      },
+      onHostMigrated: (newHost) => {
+        showTableToast(`👑 โอนสิทธิ์หัวโต๊ะไพ่ให้ ${newHost.name} อัตโนมัติ!`);
+      },
+      onPeerHelloRequest: () => {
+        if (ctrl.isHost() && screenRef.current === 'lobby') {
+          ctrl.broadcast('lobby_sync', { gameType: gameTypeRef.current });
         }
-        setGuardMood(resolveGuardMood(0));
-        screenRef.current = 'table';
-        setScreen('table');
-      } else if (event === 'back_to_lobby') {
-        screenRef.current = 'lobby';
-        setScreen('lobby');
-        setRound(null);
-        roundRef.current = null;
-        setGuardMood(resolveGuardMood(0));
-      } else if (event === 'player_action' && isHostRef.current) {
-        handlePlayerActionAsHostRef.current(
-          payload.seatId as SeatId,
-          String(payload.action || ''),
-          payload.value !== undefined ? Number(payload.value) : undefined
-        );
-      } else if (event === 'round_sync' && !isHostRef.current) {
-        const incRound = payload.round as CasinoRoundState | undefined;
-        if (
-          incRound &&
-          screenRef.current === 'table' &&
-          incRound.gameType === gameTypeRef.current
-        ) {
-          setRound(incRound);
-          roundRef.current = incRound;
-        }
-        if (payload.guardBank) {
-          const b = payload.guardBank as { guardBalance: number; guardTotalWon: number; guardRoundsPlayed: number };
-          setGuardBank(b);
-          onPointsUpdatedRef.current?.();
-        }
-        if (payload.members) {
-          const incMem = payload.members as Partial<Record<SeatId, TableMember>>;
+      },
+      onPingUpdate: (metrics) => {
+        setLivePing(metrics);
+      },
+      onEvent: (event, payload) => {
+        if (!payload) return;
+        if (event === 'lobby_sync' && !isHostRef.current) {
+          if (screenRef.current === 'table') return;
+          const incGame = (payload.gameType as CasinoGameType) || 'pokdeng';
+          setGameType(incGame);
+          gameTypeRef.current = incGame;
+        } else if (event === 'enter_table') {
+          const incMem = (payload.members || {}) as Partial<Record<SeatId, TableMember>>;
+          const incGame = (payload.gameType as CasinoGameType) || 'pokdeng';
+          const incRound = payload.round as CasinoRoundState | undefined;
+          setGameType(incGame);
+          gameTypeRef.current = incGame;
           setMembers(incMem);
           membersRef.current = incMem;
-          const myUp = Object.values(incMem).find(
-            (m) => m?.clientId === myClientIdRef.current
+          const mine = (Object.keys(incMem) as SeatId[]).find(
+            (s) => incMem[s]?.clientId === myClientIdRef.current
           );
-          if (myUp && myPresenceRef.current && myPresenceRef.current.points !== myUp.points) {
-            myPresenceRef.current = { ...myPresenceRef.current, points: myUp.points };
-            void channelRef.current?.track(myPresenceRef.current);
+          if (mine) {
+            setMySeat(mine);
+            mySeatRef.current = mine;
           }
-        }
-        if (payload.guardMood) {
-          setGuardMood(payload.guardMood as GuardMoodMeta);
-        }
-      }
-    };
-
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    let hb: ReturnType<typeof setInterval> | null = null;
-
-    if (url && key) {
-      const sb = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        realtime: { params: { eventsPerSecond: 30 } },
-      });
-      const ch = sb.channel(`waist-card-presence-${roomCode}`, {
-        config: {
-          presence: { key: myPresence.clientId },
-          broadcast: { self: false, ack: false },
-        },
-      });
-
-      const syncPresence = () => {
-        if (destroyed) return;
-        const raw = ch.presenceState<typeof myPresence>();
-        const merged = new Map<string, typeof myPresence>();
-        for (const [cid, bp] of bcastPeers.entries()) {
-          merged.set(cid, bp);
-        }
-        for (const arr of Object.values(raw)) {
-          if (Array.isArray(arr) && arr.length > 0) {
-            const latest = arr[arr.length - 1];
-            if (latest?.clientId) {
-              merged.set(latest.clientId, latest);
-              bcastPeers.set(latest.clientId, latest);
-            }
+          if (incRound) {
+            setRound(incRound);
+            roundRef.current = incRound;
           }
-        }
-        merged.set(myPresence.clientId, myPresenceRef.current || myPresence);
-        const { hostCid } = rebuildMembersFromPresence(Array.from(merged.values()));
-        if (hostCid === myClientIdRef.current && screenRef.current === 'lobby') {
-          ch.send({ type: 'broadcast', event: 'lobby_sync', payload: { gameType: gameTypeRef.current } });
-        }
-      };
-
-      ch.on('presence', { event: 'sync' }, syncPresence)
-        .on('presence', { event: 'join' }, syncPresence)
-        .on('presence', { event: 'leave' }, ({ leftPresences }) => {
-          if (destroyed) return;
-          const prevMemSnap = { ...membersRef.current };
-          const leftArr = (leftPresences || []) as unknown as Array<typeof myPresence>;
-          for (const lp of leftArr) {
-            if (lp?.clientId) bcastPeers.delete(lp.clientId);
-          }
-          syncPresence();
-          for (const left of leftArr) {
-            if (!left?.clientId || left.clientId === myClientIdRef.current) continue;
-            showTableToast(`⚠️ ${left.emoji} ${left.name} ออกจากวงไพ่`);
-            const oldSeat = (Object.keys(prevMemSnap) as SeatId[]).find(
-              (sid) => prevMemSnap[sid]?.clientId === left.clientId
-            );
-            if (oldSeat && screenRef.current === 'table') {
-              handleDisconnectedSeatRef.current(oldSeat);
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_hello' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const p = payload as { member?: typeof myPresence; requestReply?: boolean };
-          if (p.member?.clientId && p.member.clientId !== myClientIdRef.current) {
-            bcastPeers.set(p.member.clientId, p.member);
-            syncPresence();
-            if (p.requestReply) {
-              ch.send({
-                type: 'broadcast',
-                event: 'peer_hello',
-                payload: { member: myPresenceRef.current || myPresence, requestReply: false },
-              });
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_bye' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const cid = String((payload as { clientId?: string }).clientId || '');
-          if (cid && cid !== myClientIdRef.current) {
-            const prevMemSnap = { ...membersRef.current };
-            const gone = bcastPeers.get(cid);
-            bcastPeers.delete(cid);
-            syncPresence();
-            if (gone) showTableToast(`⚠️ ${gone.emoji} ${gone.name} ออกจากวงไพ่`);
-            const oldSeat = (Object.keys(prevMemSnap) as SeatId[]).find(
-              (sid) => prevMemSnap[sid]?.clientId === cid
-            );
-            if (oldSeat && screenRef.current === 'table') {
-              handleDisconnectedSeatRef.current(oldSeat);
-            }
-          }
-        })
-        .on('broadcast', { event: 'lobby_sync' }, ({ payload }) => handleRoomEvent('lobby_sync', payload))
-        .on('broadcast', { event: 'enter_table' }, ({ payload }) => handleRoomEvent('enter_table', payload))
-        .on('broadcast', { event: 'back_to_lobby' }, ({ payload }) => handleRoomEvent('back_to_lobby', payload || {}))
-        .on('broadcast', { event: 'player_action' }, ({ payload }) => handleRoomEvent('player_action', payload))
-        .on('broadcast', { event: 'round_sync' }, ({ payload }) => handleRoomEvent('round_sync', payload))
-        .subscribe(async (status) => {
-          if (!destroyed && status === 'SUBSCRIBED') {
-            isSub = true;
-            const curMe = myPresenceRef.current || myPresence;
-            ch.send({
-              type: 'broadcast',
-              event: 'peer_hello',
-              payload: { member: curMe, requestReply: true },
-            });
-            const res = await ch.track(curMe);
-            if (res !== 'ok' && !destroyed) {
-              setTimeout(() => {
-                if (!destroyed && isSub) {
-                  void ch.track(myPresenceRef.current || myPresence);
-                }
-              }, 750);
-            }
-          }
-        });
-
-      supabaseRef.current = sb;
-      channelRef.current = ch;
-    } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      const bc = new BroadcastChannel(`waist-card-local-${roomCode}`);
-      bc.onmessage = (ev) => {
-        if (destroyed || !ev.data) return;
-        const { event, payload } = ev.data;
-        if (event === 'presence_ping' && payload?.clientId && payload.clientId !== myClientIdRef.current) {
-          localPeers.set(payload.clientId, { member: payload, seenAt: Date.now() });
-          rebuildMembersFromPresence(Array.from(localPeers.values()).map((v) => v.member));
-        } else if (event === 'presence_leave' && payload?.clientId) {
-          const prevMemSnap = { ...membersRef.current };
-          const gone = localPeers.get(payload.clientId)?.member;
-          localPeers.delete(payload.clientId);
-          rebuildMembersFromPresence(Array.from(localPeers.values()).map((v) => v.member));
-          if (gone) showTableToast(`⚠️ ${gone.emoji} ${gone.name} ออกจากวงไพ่`);
-          const oldSeat = (Object.keys(prevMemSnap) as SeatId[]).find(
-            (sid) => prevMemSnap[sid]?.clientId === payload.clientId
+          setGuardMood(resolveGuardMood(0));
+          screenRef.current = 'table';
+          setScreen('table');
+        } else if (event === 'back_to_lobby') {
+          screenRef.current = 'lobby';
+          setScreen('lobby');
+          setRound(null);
+          roundRef.current = null;
+          setGuardMood(resolveGuardMood(0));
+        } else if (event === 'player_action' && isHostRef.current) {
+          handlePlayerActionAsHostRef.current(
+            payload.seatId as SeatId,
+            String(payload.action || ''),
+            payload.value !== undefined ? Number(payload.value) : undefined
           );
-          if (oldSeat && screenRef.current === 'table') {
-            handleDisconnectedSeatRef.current(oldSeat);
+        } else if (event === 'round_sync' && !isHostRef.current) {
+          const incRound = payload.round as CasinoRoundState | undefined;
+          if (
+            incRound &&
+            screenRef.current === 'table' &&
+            incRound.gameType === gameTypeRef.current
+          ) {
+            setRound(incRound);
+            roundRef.current = incRound;
           }
-        } else {
-          handleRoomEvent(event, payload);
-        }
-      };
-      bcRef.current = bc;
-      bc.postMessage({ event: 'presence_ping', payload: myPresence });
-      hb = setInterval(() => {
-        if (destroyed) return;
-        const t = Date.now();
-        localPeers.set(myPresence.clientId, { member: myPresence, seenAt: t });
-        bc.postMessage({ event: 'presence_ping', payload: myPresence });
-        for (const [cid, entry] of localPeers.entries()) {
-          if (cid !== myPresence.clientId && t - entry.seenAt > 3500) {
-            const prevMemSnap = { ...membersRef.current };
-            localPeers.delete(cid);
-            rebuildMembersFromPresence(Array.from(localPeers.values()).map((v) => v.member));
-            showTableToast(`⚠️ ${entry.member.name} หลุดออกจากวงไพ่`);
-            const oldSeat = (Object.keys(prevMemSnap) as SeatId[]).find(
-              (sid) => prevMemSnap[sid]?.clientId === cid
+          if (payload.guardBank) {
+            const b = payload.guardBank as {
+              guardBalance: number;
+              guardTotalWon: number;
+              guardRoundsPlayed: number;
+            };
+            setGuardBank(b);
+            onPointsUpdatedRef.current?.();
+          }
+          if (payload.members) {
+            const incMem = payload.members as Partial<Record<SeatId, TableMember>>;
+            setMembers(incMem);
+            membersRef.current = incMem;
+            const myUp = Object.values(incMem).find(
+              (m) => m?.clientId === myClientIdRef.current
             );
-            if (oldSeat && screenRef.current === 'table') {
-              handleDisconnectedSeatRef.current(oldSeat);
+            if (myUp && myPresenceRef.current && myPresenceRef.current.points !== myUp.points) {
+              myPresenceRef.current = { ...myPresenceRef.current, points: myUp.points };
+              void ctrl.updateMyPresence({ points: myUp.points });
             }
           }
+          if (payload.guardMood) {
+            setGuardMood(payload.guardMood as GuardMoodMeta);
+          }
         }
-      }, 1100);
-    }
+      },
+    });
+
+    roomCtrlRef.current = ctrl;
+    ctrl.connect();
 
     return () => {
-      destroyed = true;
-      if (hb) clearInterval(hb);
       if (isHostRef.current) {
         broadcastArenaLobby('closed', gameTypeRef.current, membersRef.current);
       }
-      if (bcRef.current) {
-        try {
-          bcRef.current.postMessage({ event: 'presence_leave', payload: { clientId: myClientIdRef.current } });
-          bcRef.current.close();
-        } catch {
-          // ignore
-        }
-        bcRef.current = null;
-      }
-      const sb = supabaseRef.current;
-      const ch = channelRef.current;
-      supabaseRef.current = null;
-      channelRef.current = null;
-      if (ch && sb) {
-        if (isSub) {
-          ch.send({
-            type: 'broadcast',
-            event: 'peer_bye',
-            payload: { clientId: myClientIdRef.current },
-          });
-        }
-        void ch
-          .untrack()
-          .catch(() => { })
-          .finally(() => {
-            void sb.removeChannel(ch).finally(() => {
-              sb.realtime.disconnect();
-            });
-          });
+      ctrl.destroy();
+      if (roomCtrlRef.current === ctrl) {
+        roomCtrlRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2181,9 +2028,12 @@ export function CasinoCardModal({
                 <h2 className="font-[family-name:var(--font-kanit)] text-lg sm:text-xl font-extrabold text-amber-300 leading-tight">
                   🃏 วงไพ่เจ้ามือพี่ยาม ({joinedCount}/5 คน)
                 </h2>
-                <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 bg-emerald-950/90 border border-amber-400/70 rounded-xl px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200">
-                  <span>🏦 คลังพี่ยาม:</span>
-                  <span className="text-yellow-300">{guardBank.guardBalance.toLocaleString()} 💰 GP</span>
+                <div className="mt-1 inline-flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 bg-emerald-950/90 border border-amber-400/70 rounded-xl px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200">
+                    <span>🏦 คลังพี่ยาม:</span>
+                    <span className="text-yellow-300">{guardBank.guardBalance.toLocaleString()} 💰 GP</span>
+                  </span>
+                  <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
                 </div>
               </div>
             </div>
@@ -2330,6 +2180,7 @@ export function CasinoCardModal({
             </div>
 
             <div className="flex items-center gap-1.5">
+              <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
               <span className="rpg-panel px-2.5 py-1.5 rounded-xl text-xs font-extrabold text-amber-300">
                 💰 {currentUserPoints.toLocaleString()} GP
               </span>

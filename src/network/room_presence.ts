@@ -14,6 +14,68 @@ import {
 
 export const HOST_YIELD_DELAY_MS = 1500;
 export const LIVE_LOBBY_EXPIRY_MS = 15_000;
+export const HOST_PING_BUCKET_MS = 25;
+const DEFAULT_UNKNOWN_PING_BUCKET = 3; // Equivalent to ~75-99ms (fair) when ping is not yet measured
+
+export interface BaseHostCandidate {
+  clientId: string;
+  joinedAt: number;
+  isCreator?: boolean;
+  isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
+}
+
+/**
+ * Detects whether the current client is running on a desktop browser (less aggressive timer/network throttling)
+ * versus mobile/tablet devices (iOS/iPadOS/Android). Safe to call in SSR/Node tests.
+ */
+export function detectIsDesktopDevice(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const ua = navigator.userAgent || '';
+  if (/android|iphone|ipad|ipod|mobile|tablet|blackberry|iemobile|opera mini/i.test(ua)) {
+    return false;
+  }
+  const nav = navigator as Navigator & { maxTouchPoints?: number };
+  if (navigator.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Strict, deterministic Host Election comparator shared across all 6 mini-games:
+ *   1. Active foreground tab (`!isHidden`) always beats background/minimized tabs.
+ *   2. Desktop device (`isDesktop !== false`) beats mobile/tablet to avoid timer throttling.
+ *   3. Lowest EWMA Ping (`pingMs` quantized into 25ms buckets to prevent flip-flopping).
+ *   4. Room creator (`isCreator`) -> earliest `joinedAt` -> `clientId`.
+ */
+export function compareHostCandidates(a: BaseHostCandidate, b: BaseHostCandidate): number {
+  const hiddenA = Boolean(a.isHidden);
+  const hiddenB = Boolean(b.isHidden);
+  if (hiddenA !== hiddenB) return hiddenA ? 1 : -1;
+
+  const desktopRankA = a.isDesktop === false ? 1 : 0;
+  const desktopRankB = b.isDesktop === false ? 1 : 0;
+  if (desktopRankA !== desktopRankB) return desktopRankA - desktopRankB;
+
+  const pingBucketA =
+    typeof a.pingMs === 'number' && Number.isFinite(a.pingMs) && a.pingMs >= 0
+      ? Math.floor(a.pingMs / HOST_PING_BUCKET_MS)
+      : DEFAULT_UNKNOWN_PING_BUCKET;
+  const pingBucketB =
+    typeof b.pingMs === 'number' && Number.isFinite(b.pingMs) && b.pingMs >= 0
+      ? Math.floor(b.pingMs / HOST_PING_BUCKET_MS)
+      : DEFAULT_UNKNOWN_PING_BUCKET;
+  if (pingBucketA !== pingBucketB) return pingBucketA - pingBucketB;
+
+  const creatorA = Boolean(a.isCreator);
+  const creatorB = Boolean(b.isCreator);
+  if (creatorA !== creatorB) return creatorA ? -1 : 1;
+
+  if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
+  return a.clientId.localeCompare(b.clientId);
+}
 
 export function generateRoomCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
@@ -31,6 +93,8 @@ export interface PresencePlayer {
   joinedAt: number;
   isCreator: boolean;
   isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
 }
 
 export interface ResolvedLobbyState {
@@ -63,12 +127,7 @@ export function resolveLobbyPresence(
   members: PresencePlayer[],
   mode: GameMode
 ): ResolvedLobbyState {
-  const byHostOrder = [...members].sort((a, b) => {
-    if (Boolean(a.isHidden) !== Boolean(b.isHidden)) return a.isHidden ? 1 : -1;
-    if (a.isCreator !== b.isCreator) return a.isCreator ? -1 : 1;
-    if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-    return a.clientId.localeCompare(b.clientId);
-  });
+  const byHostOrder = [...members].sort(compareHostCandidates);
 
   const hostClientId = byHostOrder[0]?.clientId ?? null;
   const validSlots = getActiveSlots(mode);
@@ -143,6 +202,8 @@ export interface PenaltyPresenceMember {
   joinedAt: number;
   isCreator: boolean;
   isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
 }
 
 export interface PenaltyResolvedLobby {
@@ -196,12 +257,7 @@ export function resolvePenaltyLobbyPresence(
     };
   }
 
-  const sorted = [...members].sort((a, b) => {
-    if (Boolean(a.isHidden) !== Boolean(b.isHidden)) return a.isHidden ? 1 : -1;
-    if (a.isCreator !== b.isCreator) return a.isCreator ? -1 : 1;
-    if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-    return a.clientId.localeCompare(b.clientId);
-  });
+  const sorted = [...members].sort(compareHostCandidates);
 
   const hostClientId = sorted[0]?.clientId ?? null;
   const activeMembers = [...members]

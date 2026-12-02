@@ -3,7 +3,14 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
+import {
+  BaseRoomController,
+  InputHistoryBuffer,
+  SnapshotRingBuffer,
+  compareHostCandidates,
+  type RoomNetworkMetrics,
+} from '@/network/realtime_sync';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   buildCharacterMesh,
   type CharacterMeshParts,
@@ -106,6 +113,9 @@ interface PresenceSlotMember {
   slotUpdatedAt: number;
   ready: boolean;
   joinedAt: number;
+  isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
   inMatch?: boolean;
   matchMode?: VbMode;
   scoreLeft?: number;
@@ -142,6 +152,7 @@ interface CompactNetState {
   bvy: number;
   bsp: boolean;
   pl: CompactNetPlayer[];
+  ackSeq?: Record<string, number>;
   ev?: { h?: 1; sp?: 1; dv?: 1; sc?: VbTeam; win?: VbTeam };
 }
 
@@ -196,18 +207,15 @@ function resolvePresenceSlots(
   allFilled: boolean;
   allReady: boolean;
 } {
-  const byJoin = [...members].sort((a, b) => {
-    if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-    return a.clientId.localeCompare(b.clientId);
-  });
-  const hostClientId = byJoin[0]?.clientId ?? null;
+  const byHostOrder = [...members].sort(compareHostCandidates);
+  const hostClientId = byHostOrder[0]?.clientId ?? null;
   const validSlots: VbSlotId[] = mode === '2v2' ? ['L1', 'L2', 'R1', 'R2'] : ['L1', 'R1'];
   const balancedOrder: VbSlotId[] = mode === '2v2' ? ['L1', 'R1', 'L2', 'R2'] : ['L1', 'R1'];
 
   const assigned: Partial<Record<VbSlotId, PresenceSlotMember>> = {};
   const overflow: PresenceSlotMember[] = [];
 
-  const bySlotClaim = [...byJoin].sort((a, b) => {
+  const bySlotClaim = [...byHostOrder].sort((a, b) => {
     if (a.slotUpdatedAt !== b.slotUpdatedAt) return a.slotUpdatedAt - b.slotUpdatedAt;
     return a.joinedAt - b.joinedAt;
   });
@@ -235,7 +243,7 @@ function resolvePresenceSlots(
       return occ.clientId === hostClientId || occ.ready;
     });
 
-  return { hostClientId, slots: assigned, onlineList: byJoin, allFilled, allReady };
+  return { hostClientId, slots: assigned, onlineList: byHostOrder, allFilled, allReady };
 }
 
 function buildVolleyballTexture(): THREE.CanvasTexture {
@@ -316,6 +324,11 @@ export function BeachVolleyballModal({
   const [botDifficulty, setBotDifficulty] = useState<VbDifficulty>('normal');
   const [muted, setMuted] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string>('');
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
 
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
@@ -363,13 +376,10 @@ export function BeachVolleyballModal({
     R2: { ...EMPTY_INPUT },
   });
 
-  // 20Hz Snapshot Linear Interpolation (Lerp) Buffer on Guest
-  const prevNetSnapRef = useRef<CompactNetState | null>(null);
-  const currNetSnapRef = useRef<CompactNetState | null>(null);
-  const currSnapRecvMsRef = useRef<number>(0);
-  const expectedSnapGapMsRef = useRef<number>(HOST_BROADCAST_INTERVAL_MS);
-  const lastRecvSeqRef = useRef<number>(0);
-  const lastRecvHostIdRef = useRef<string | null>(null);
+  // Timestamped Snapshot Ring Buffer (6 frames + Adaptive Delay) & Input History Reconciliation
+  const netRingRef = useRef<SnapshotRingBuffer<CompactNetState>>(new SnapshotRingBuffer(6));
+  const inputHistoryRef = useRef<InputHistoryBuffer<VbInputState>>(new InputHistoryBuffer(60));
+  const guestAckSeqRef = useRef<Partial<Record<VbSlotId, number>>>({});
 
   const matchStateRef = useRef<VbMatchState | null>(null);
   const activeMatchUidRef = useRef<string>('');
@@ -403,11 +413,7 @@ export function BeachVolleyballModal({
   const onRewardEarnedRef = useRef(onRewardEarned);
   onRewardEarnedRef.current = onRewardEarned;
 
-  const channelRef = useRef<RealtimeChannel | null>(null);
-  const channelSubscribedRef = useRef<boolean>(false);
-  const broadcastPeersRef = useRef<Map<string, PresenceSlotMember>>(new Map());
-  const supabaseRef = useRef<SupabaseClient | null>(null);
-  const bcRef = useRef<BroadcastChannel | null>(null);
+  const roomCtrlRef = useRef<BaseRoomController<PresenceSlotMember> | null>(null);
   const mePresenceRef = useRef<PresenceSlotMember | null>(null);
   const currentHostIdRef = useRef<string | null>(null);
 
@@ -529,7 +535,7 @@ export function BeachVolleyballModal({
   }, [externalLobbyInfo, screen, currentUserId]);
 
   const amIAssignedInConnectedLobby = useMemo(() => {
-    if (!channelRef.current && !bcRef.current) return false;
+    if (!roomCtrlRef.current) return false;
     if (!presenceMembers.some((m) => m.clientId === myClientIdRef.current)) return false;
     return Object.values(lobbyResolved.slots).some(
       (m) => m?.clientId === myClientIdRef.current
@@ -585,16 +591,7 @@ export function BeachVolleyballModal({
   const skipRoomConnection = Boolean(externalLockedMatch) || isPractice;
 
   const sendBroadcast = useCallback((event: string, payload: unknown) => {
-    if (channelRef.current) {
-      channelRef.current.send({ type: 'broadcast', event, payload });
-    }
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage({ event, payload });
-      } catch {
-        // ignore
-      }
-    }
+    roomCtrlRef.current?.broadcast(event, payload);
   }, []);
 
   const broadcastActiveMatchToIsland = useCallback(
@@ -765,9 +762,9 @@ export function BeachVolleyballModal({
     rewardClaimedRef.current = false;
     winHandledRef.current = false;
 
-    prevNetSnapRef.current = null;
-    currNetSnapRef.current = null;
-    lastRecvSeqRef.current = 0;
+    netRingRef.current.reset();
+    inputHistoryRef.current.clear();
+    guestAckSeqRef.current = {};
     localInputRef.current = { ...EMPTY_INPUT };
     lastSentInputRef.current = { ...EMPTY_INPUT };
     slidePointerIdRef.current = null;
@@ -836,9 +833,9 @@ export function BeachVolleyballModal({
       matchSavedRef.current = false;
       activeMatchUidRef.current = '';
       matchStateRef.current = null;
-      prevNetSnapRef.current = null;
-      currNetSnapRef.current = null;
-      lastRecvSeqRef.current = 0;
+      netRingRef.current.reset();
+      inputHistoryRef.current.clear();
+      guestAckSeqRef.current = {};
       localInputRef.current = { ...EMPTY_INPUT };
       lastSentInputRef.current = { ...EMPTY_INPUT };
       slidePointerIdRef.current = null;
@@ -977,7 +974,8 @@ export function BeachVolleyballModal({
     return () => clearTimeout(t);
   }, [isOpen, screen, winnerTeam]);
 
-  // Connect to Supabase Realtime Presence + Broadcast Channel (skipped automatically for locked spectators & solo practice!)
+  // Connect via unified BaseRoomController (Singleton WebSocket Multiplexing, Presence, RTT Ping/Pong,
+  // Smart Host Election, 1.5s Auto Host Migration, Watchdog Reconnect & Heartbeat; skipped for spectators/practice)
   useEffect(() => {
     if (!isOpen || !roomCode || skipRoomConnection) return;
 
@@ -997,132 +995,7 @@ export function BeachVolleyballModal({
       joinedAt: now,
     };
     mePresenceRef.current = myPresence;
-    broadcastPeersRef.current.clear();
-    channelSubscribedRef.current = false;
     setPresenceMembers([myPresence]);
-
-    let destroyed = false;
-    const localPeers = new Map<string, { member: PresenceSlotMember; seenAt: number }>();
-    localPeers.set(myPresence.clientId, { member: myPresence, seenAt: now });
-
-    const handleBroadcastEvent = (event: string, payload: Record<string, unknown>) => {
-      if (destroyed || !payload) return;
-      if (event === 'room_mode') {
-        // Never mutate mode mid-match if a bystander joins the room code while we are playing!
-        if (screenRef.current === 'playing') return;
-        const nextMode: VbMode = payload.mode === '1v1' ? '1v1' : '2v2';
-        setMode(nextMode);
-        modeRef.current = nextMode;
-      } else if (event === 'start_match') {
-        if (isPracticeRef.current) return;
-        startFromMatchPacket(payload as unknown as StartMatchPayload);
-      } else if (event === 'back_to_waiting') {
-        if (isPracticeRef.current) return;
-        returnToWaitingRoomRef.current('from_remote');
-      } else if (event === 'guest_leave_match') {
-        if (isPracticeRef.current || screenRef.current !== 'playing') return;
-        const leftSlot = payload.slot as VbSlotId | undefined;
-        const leftClientId = String(payload.clientId || '');
-        const leftName = String(payload.name || 'ผู้เล่น');
-        const leftEmoji = String(payload.emoji || '🏐');
-        if (leftSlot && matchStateRef.current) {
-          const expected = activeMatchSlotsRef.current[leftSlot]?.clientId;
-          if (!expected || expected === leftClientId) {
-            const pl = matchStateRef.current.players.find((p) => p.slotId === leftSlot);
-            if (pl) pl.isBot = true;
-            remoteInputsRef.current[leftSlot] = { ...EMPTY_INPUT };
-            showRoomToast(`ℹ️ ${leftEmoji} ${leftName} กลับห้องรอ (บอท AI ลงเล่นแทน)`);
-          }
-        }
-      } else if (event === 'vb_input' && amIMatchHostRef.current && !isPracticeRef.current) {
-        const pkt = payload as unknown as EventDrivenGuestInputPacket;
-        if (pkt.slot && pkt.input) {
-          const expectedClient = activeMatchSlotsRef.current[pkt.slot]?.clientId;
-          if (!expectedClient || expectedClient === pkt.clientId) {
-            remoteInputsRef.current[pkt.slot] = pkt.input;
-          }
-        }
-      } else if (event === 'vb_state' && !amIMatchHostRef.current && !isPracticeRef.current && screenRef.current === 'playing') {
-        const snap = payload.s as CompactNetState | undefined;
-        if (!snap) return;
-        const hostChanged = Boolean(
-          snap.hid && lastRecvHostIdRef.current && snap.hid !== lastRecvHostIdRef.current
-        );
-        const seqRestarted = !snap.hid && snap.seq <= 5 && lastRecvSeqRef.current > 15;
-        if (hostChanged || seqRestarted) {
-          lastRecvSeqRef.current = 0;
-        }
-        if (snap.seq <= lastRecvSeqRef.current) return;
-        lastRecvSeqRef.current = snap.seq;
-        if (snap.hid) lastRecvHostIdRef.current = snap.hid;
-
-        const nowPerf = performance.now();
-        if (currNetSnapRef.current) {
-          const gap = nowPerf - currSnapRecvMsRef.current;
-          if (gap >= 25 && gap <= 130) {
-            expectedSnapGapMsRef.current = expectedSnapGapMsRef.current * 0.75 + gap * 0.25;
-          }
-          prevNetSnapRef.current = currNetSnapRef.current;
-        } else {
-          prevNetSnapRef.current = snap;
-        }
-        currNetSnapRef.current = snap;
-        currSnapRecvMsRef.current = nowPerf;
-
-        setScoreLeft((prev) => (prev !== snap.sl ? snap.sl : prev));
-        setScoreRight((prev) => (prev !== snap.sr ? snap.sr : prev));
-
-        if (snap.ev) {
-          if (snap.ev.sp) {
-            playVbSound('spike', mutedRef.current);
-            setShakeActive(true);
-            setTimeout(() => setShakeActive(false), 260);
-          } else if (snap.ev.h) {
-            playVbSound('hit', mutedRef.current);
-          }
-          if (snap.ev.dv) playVbSound('dive', mutedRef.current);
-          if (snap.ev.sc) {
-            playVbSound('score', mutedRef.current);
-            setPointBanner(snap.ev.sc === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!');
-            setTimeout(() => setPointBanner(''), 1050);
-          }
-        }
-        if (snap.ph === 'finished' && snap.w && matchStateRef.current) {
-          matchStateRef.current.scoreLeft = snap.sl;
-          matchStateRef.current.scoreRight = snap.sr;
-          matchStateRef.current.phase = 'finished';
-          matchStateRef.current.winner = snap.w;
-          handleMatchEndOnceRef.current(matchStateRef.current, snap.w);
-        }
-      }
-    };
-
-    const applyMemberListAndMigrate = (list: PresenceSlotMember[]) => {
-      const prevHost = currentHostIdRef.current;
-      const nextResolved = resolvePresenceSlots(list, modeRef.current);
-      setPresenceMembers(list);
-
-      // Safe automatic Host migration if previous Host disconnected!
-      if (
-        prevHost &&
-        nextResolved.hostClientId &&
-        prevHost !== nextResolved.hostClientId &&
-        !list.some((m) => m.clientId === prevHost)
-      ) {
-        const newHostObj = list.find((m) => m.clientId === nextResolved.hostClientId);
-        const iAmNewHost = nextResolved.hostClientId === myClientIdRef.current;
-        lastRecvSeqRef.current = 0;
-        lastRecvHostIdRef.current = nextResolved.hostClientId;
-        if (screenRef.current === 'playing') {
-          setAmIMatchHost(iAmNewHost);
-          amIMatchHostRef.current = iAmNewHost;
-        }
-        if (newHostObj) {
-          showRoomToast(`👑 หัวห้องเดิมหลุด — โอนสิทธิ์หัวห้องให้ ${newHostObj.name} อัตโนมัติ!`);
-        }
-      }
-      return nextResolved;
-    };
 
     const markPeerBotMidMatch = (leftClientId: string) => {
       if (screenRef.current === 'playing' && matchStateRef.current) {
@@ -1131,183 +1004,157 @@ export function BeachVolleyballModal({
             const pl = matchStateRef.current.players.find((p) => p.slotId === (sid as VbSlotId));
             if (pl) pl.isBot = true;
             remoteInputsRef.current[sid as VbSlotId] = { ...EMPTY_INPUT };
+            delete guestAckSeqRef.current[sid as VbSlotId];
           }
         }
       }
     };
 
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    let localHb: ReturnType<typeof setInterval> | null = null;
-
-    if (url && key) {
-      // Dedicated isolated client per room session prevents StrictMode channel reuse crashes!
-      const sb = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        realtime: { params: { eventsPerSecond: 40 } },
-      });
-      const ch = sb.channel(`waist-vb3d-room-${roomCode}`, {
-        config: {
-          presence: { key: myPresence.clientId },
-          broadcast: { self: false, ack: false },
-        },
-      });
-
-      const syncFromPresence = () => {
-        if (destroyed) return;
-        const state = ch.presenceState<PresenceSlotMember>();
-        const mergedMap = new Map<string, PresenceSlotMember>();
-        for (const [cid, bPeer] of broadcastPeersRef.current.entries()) {
-          mergedMap.set(cid, bPeer);
+    const ctrl = new BaseRoomController<PresenceSlotMember>({
+      roomCode,
+      topic: `waist-vb3d-room-${roomCode}`,
+      localChannelName: `waist-vb3d-local-${roomCode}`,
+      localBusMode: 'fallback',
+      me: myPresence,
+      events: [
+        'room_mode',
+        'start_match',
+        'back_to_waiting',
+        'guest_leave_match',
+        'vb_input',
+        'vb_state',
+      ],
+      isMatchActive: () => screenRef.current === 'playing' && !isPracticeRef.current,
+      getRoomStatus: () => (screenRef.current === 'playing' ? 'playing' : 'waiting'),
+      mergeMember: (cached, incoming) => {
+        const base = cached.slotUpdatedAt > incoming.slotUpdatedAt ? cached : incoming;
+        return {
+          ...base,
+          isHidden: cached.isHidden ?? incoming.isHidden,
+          pingMs: cached.pingMs ?? incoming.pingMs,
+          isDesktop: cached.isDesktop ?? incoming.isDesktop,
+        };
+      },
+      onMembersChange: (members, electedHostId) => {
+        setPresenceMembers(members);
+        if (electedHostId === myClientIdRef.current && members.length > 1) {
+          ctrl.broadcast('room_mode', { mode: modeRef.current });
         }
-        for (const arr of Object.values(state)) {
-          if (Array.isArray(arr) && arr.length > 0) {
-            const latest = arr[arr.length - 1];
-            if (latest?.clientId) {
-              const cached = broadcastPeersRef.current.get(latest.clientId);
-              const newer =
-                cached && cached.slotUpdatedAt > latest.slotUpdatedAt ? cached : latest;
-              mergedMap.set(latest.clientId, newer);
-              broadcastPeersRef.current.set(latest.clientId, newer);
-            }
-          }
+      },
+      onMemberLeft: (left) => {
+        showRoomToast(`⚠️ ${left.emoji} ${left.name} ออกจากห้อง`);
+        markPeerBotMidMatch(left.clientId);
+      },
+      onHostMigrated: (newHost) => {
+        const iAmNewHost = newHost.clientId === myClientIdRef.current;
+        netRingRef.current.reset();
+        inputHistoryRef.current.clear();
+        guestAckSeqRef.current = {};
+        if (screenRef.current === 'playing') {
+          setAmIMatchHost(iAmNewHost);
+          amIMatchHostRef.current = iAmNewHost;
         }
-        if (mePresenceRef.current) {
-          mergedMap.set(myPresence.clientId, mePresenceRef.current);
+        showRoomToast(`👑 โอนสิทธิ์หัวห้องให้ ${newHost.name} อัตโนมัติ!`);
+      },
+      onPeerHelloRequest: () => {
+        if (ctrl.isHost()) {
+          ctrl.broadcast('room_mode', { mode: modeRef.current });
         }
-        const list = Array.from(mergedMap.values());
-
-        const nextResolved = applyMemberListAndMigrate(list);
-        if (nextResolved.hostClientId === myClientIdRef.current) {
-          ch.send({ type: 'broadcast', event: 'room_mode', payload: { mode: modeRef.current } });
-        }
-      };
-
-      ch.on('presence', { event: 'sync' }, syncFromPresence)
-        .on('presence', { event: 'join' }, syncFromPresence)
-        .on('presence', { event: 'leave' }, ({ leftPresences }) => {
-          if (destroyed) return;
-          const leftArr = (leftPresences || []) as unknown as PresenceSlotMember[];
-          for (const lp of leftArr) {
-            if (lp?.clientId) broadcastPeersRef.current.delete(lp.clientId);
-          }
-          syncFromPresence();
-          for (const left of leftArr) {
-            if (!left?.clientId || left.clientId === myClientIdRef.current) continue;
-            showRoomToast(`⚠️ ${left.emoji} ${left.name} ออกจากห้อง`);
-            markPeerBotMidMatch(left.clientId);
-          }
-        })
-        .on('broadcast', { event: 'peer_hello' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const p = payload as { member?: PresenceSlotMember; requestReply?: boolean };
-          if (p.member?.clientId && p.member.clientId !== myClientIdRef.current) {
-            broadcastPeersRef.current.set(p.member.clientId, p.member);
-            syncFromPresence();
-            if (p.requestReply && mePresenceRef.current) {
-              ch.send({
-                type: 'broadcast',
-                event: 'peer_hello',
-                payload: { member: mePresenceRef.current, requestReply: false },
-              });
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_bye' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const cid = String((payload as { clientId?: string }).clientId || '');
-          if (cid && cid !== myClientIdRef.current) {
-            const departed = broadcastPeersRef.current.get(cid);
-            broadcastPeersRef.current.delete(cid);
-            syncFromPresence();
-            if (departed) {
-              showRoomToast(`⚠️ ${departed.emoji} ${departed.name} ออกจากห้อง`);
-              markPeerBotMidMatch(cid);
-            }
-          }
-        })
-        .on('broadcast', { event: 'room_mode' }, ({ payload }) => handleBroadcastEvent('room_mode', payload))
-        .on('broadcast', { event: 'start_match' }, ({ payload }) => handleBroadcastEvent('start_match', payload))
-        .on('broadcast', { event: 'back_to_waiting' }, ({ payload }) => handleBroadcastEvent('back_to_waiting', payload || {}))
-        .on('broadcast', { event: 'guest_leave_match' }, ({ payload }) => handleBroadcastEvent('guest_leave_match', payload || {}))
-        .on('broadcast', { event: 'vb_input' }, ({ payload }) => handleBroadcastEvent('vb_input', payload))
-        .on('broadcast', { event: 'vb_state' }, ({ payload }) => handleBroadcastEvent('vb_state', payload))
-        .subscribe(async (status) => {
-          if (destroyed) return;
-          if (status === 'SUBSCRIBED' && mePresenceRef.current) {
-            channelSubscribedRef.current = true;
-            ch.send({
-              type: 'broadcast',
-              event: 'peer_hello',
-              payload: { member: mePresenceRef.current, requestReply: true },
-            });
-            const res = await ch.track(mePresenceRef.current);
-            if (res !== 'ok' && !destroyed) {
-              setTimeout(() => {
-                if (!destroyed && channelSubscribedRef.current && mePresenceRef.current) {
-                  void ch.track(mePresenceRef.current);
-                }
-              }, 750);
-            }
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            channelSubscribedRef.current = false;
-          }
+      },
+      onPingUpdate: (metrics) => {
+        setLivePing(metrics);
+        netRingRef.current.setNetworkMetrics({
+          rttMs: metrics.rttMs ?? undefined,
+          jitterMs: metrics.jitterMs,
         });
+      },
+      onEvent: (event, payload) => {
+        if (!payload) return;
+        if (event === 'room_mode') {
+          if (screenRef.current === 'playing') return;
+          const nextMode: VbMode = payload.mode === '1v1' ? '1v1' : '2v2';
+          setMode(nextMode);
+          modeRef.current = nextMode;
+        } else if (event === 'start_match') {
+          if (isPracticeRef.current) return;
+          startFromMatchPacket(payload as unknown as StartMatchPayload);
+        } else if (event === 'back_to_waiting') {
+          if (isPracticeRef.current) return;
+          returnToWaitingRoomRef.current('from_remote');
+        } else if (event === 'guest_leave_match') {
+          if (isPracticeRef.current || screenRef.current !== 'playing') return;
+          const leftSlot = payload.slot as VbSlotId | undefined;
+          const leftClientId = String(payload.clientId || '');
+          const leftName = String(payload.name || 'ผู้เล่น');
+          const leftEmoji = String(payload.emoji || '🏐');
+          if (leftSlot && matchStateRef.current) {
+            const expected = activeMatchSlotsRef.current[leftSlot]?.clientId;
+            if (!expected || expected === leftClientId) {
+              const pl = matchStateRef.current.players.find((p) => p.slotId === leftSlot);
+              if (pl) pl.isBot = true;
+              remoteInputsRef.current[leftSlot] = { ...EMPTY_INPUT };
+              delete guestAckSeqRef.current[leftSlot];
+              showRoomToast(`ℹ️ ${leftEmoji} ${leftName} กลับห้องรอ (บอท AI ลงเล่นแทน)`);
+            }
+          }
+        } else if (event === 'vb_input' && amIMatchHostRef.current && !isPracticeRef.current) {
+          const pkt = payload as unknown as EventDrivenGuestInputPacket;
+          if (pkt.slot && pkt.input) {
+            const expectedClient = activeMatchSlotsRef.current[pkt.slot]?.clientId;
+            if (!expectedClient || expectedClient === pkt.clientId) {
+              remoteInputsRef.current[pkt.slot] = pkt.input;
+              if (typeof pkt.seq === 'number' && pkt.seq > 0) {
+                guestAckSeqRef.current[pkt.slot] = Math.max(
+                  guestAckSeqRef.current[pkt.slot] ?? 0,
+                  pkt.seq
+                );
+              }
+            }
+          }
+        } else if (
+          event === 'vb_state' &&
+          !amIMatchHostRef.current &&
+          !isPracticeRef.current &&
+          screenRef.current === 'playing'
+        ) {
+          const snap = payload.s as CompactNetState | undefined;
+          if (!snap) return;
+          const accepted = netRingRef.current.push(snap, snap.seq, performance.now(), snap.hid);
+          if (!accepted) return;
 
-      supabaseRef.current = sb;
-      channelRef.current = ch;
-    } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      // Multi-tab fallback when Supabase env vars aren't set
-      const bc = new BroadcastChannel(`waist-vb3d-local-${roomCode}`);
-      bc.onmessage = (ev) => {
-        if (destroyed || !ev.data) return;
-        const { event, payload } = ev.data;
-        if (event === 'presence_ping' && payload?.clientId && payload.clientId !== myClientIdRef.current) {
-          const isNew = !localPeers.has(payload.clientId);
-          localPeers.set(payload.clientId, { member: payload as PresenceSlotMember, seenAt: Date.now() });
-          const nextResolved = applyMemberListAndMigrate(
-            Array.from(localPeers.values()).map((v) => v.member)
-          );
-          if (isNew && nextResolved.hostClientId === myClientIdRef.current) {
-            bc.postMessage({ event: 'room_mode', payload: { mode: modeRef.current } });
+          setScoreLeft((prev) => (prev !== snap.sl ? snap.sl : prev));
+          setScoreRight((prev) => (prev !== snap.sr ? snap.sr : prev));
+
+          if (snap.ev) {
+            if (snap.ev.sp) {
+              playVbSound('spike', mutedRef.current);
+              setShakeActive(true);
+              setTimeout(() => setShakeActive(false), 260);
+            } else if (snap.ev.h) {
+              playVbSound('hit', mutedRef.current);
+            }
+            if (snap.ev.dv) playVbSound('dive', mutedRef.current);
+            if (snap.ev.sc) {
+              playVbSound('score', mutedRef.current);
+              setPointBanner(snap.ev.sc === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!');
+              setTimeout(() => setPointBanner(''), 1050);
+            }
           }
-        } else if (event === 'presence_leave' && payload?.clientId) {
-          const gone = localPeers.get(payload.clientId)?.member;
-          localPeers.delete(payload.clientId);
-          applyMemberListAndMigrate(Array.from(localPeers.values()).map((v) => v.member));
-          if (gone) {
-            showRoomToast(`⚠️ ${gone.emoji} ${gone.name} ออกจากห้อง`);
-            markPeerBotMidMatch(gone.clientId);
-          }
-        } else {
-          handleBroadcastEvent(event, payload);
-        }
-      };
-      bcRef.current = bc;
-      bc.postMessage({ event: 'presence_ping', payload: myPresence });
-      localHb = setInterval(() => {
-        if (destroyed || !mePresenceRef.current) return;
-        const t = Date.now();
-        localPeers.set(myClientIdRef.current, { member: mePresenceRef.current, seenAt: t });
-        bc.postMessage({ event: 'presence_ping', payload: mePresenceRef.current });
-        let peerExpired = false;
-        for (const [cid, entry] of localPeers.entries()) {
-          if (cid !== myClientIdRef.current && t - entry.seenAt > 3500) {
-            localPeers.delete(cid);
-            peerExpired = true;
-            showRoomToast(`⚠️ ${entry.member.name} หลุดออกจากห้อง`);
-            markPeerBotMidMatch(cid);
+          if (snap.ph === 'finished' && snap.w && matchStateRef.current) {
+            matchStateRef.current.scoreLeft = snap.sl;
+            matchStateRef.current.scoreRight = snap.sr;
+            matchStateRef.current.phase = 'finished';
+            matchStateRef.current.winner = snap.w;
+            handleMatchEndOnceRef.current(matchStateRef.current, snap.w);
           }
         }
-        if (peerExpired) {
-          applyMemberListAndMigrate(Array.from(localPeers.values()).map((v) => v.member));
-        }
-      }, 1100);
-    }
+      },
+    });
+
+    roomCtrlRef.current = ctrl;
+    ctrl.connect();
 
     return () => {
-      destroyed = true;
-      if (localHb) clearInterval(localHb);
       if (
         !isLockedSpectatorRef.current &&
         !isPracticeRef.current &&
@@ -1332,37 +1179,9 @@ export function BeachVolleyballModal({
           });
         }
       }
-      if (bcRef.current) {
-        try {
-          bcRef.current.postMessage({ event: 'presence_leave', payload: { clientId: myClientIdRef.current } });
-          bcRef.current.close();
-        } catch {
-          // ignore
-        }
-        bcRef.current = null;
-      }
-      const sb = supabaseRef.current;
-      const ch = channelRef.current;
-      const wasSub = channelSubscribedRef.current;
-      supabaseRef.current = null;
-      channelRef.current = null;
-      channelSubscribedRef.current = false;
-      if (ch && sb) {
-        if (wasSub) {
-          ch.send({
-            type: 'broadcast',
-            event: 'peer_bye',
-            payload: { clientId: myClientIdRef.current },
-          });
-        }
-        void ch
-          .untrack()
-          .catch(() => { })
-          .finally(() => {
-            void sb.removeChannel(ch).finally(() => {
-              sb.realtime.disconnect();
-            });
-          });
+      ctrl.destroy();
+      if (roomCtrlRef.current === ctrl) {
+        roomCtrlRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1389,16 +1208,8 @@ export function BeachVolleyballModal({
       setPresenceMembers((prev) =>
         prev.map((m) => (m.clientId === updated.clientId ? updated : m))
       );
-      if (channelRef.current && channelSubscribedRef.current) {
-        channelRef.current.send({
-          type: 'broadcast',
-          event: 'peer_hello',
-          payload: { member: updated, requestReply: false },
-        });
-        await channelRef.current.track(updated);
-      }
-      if (bcRef.current) {
-        bcRef.current.postMessage({ event: 'presence_ping', payload: updated });
+      if (roomCtrlRef.current) {
+        await roomCtrlRef.current.updateMyPresence(updated);
       }
     },
     []
@@ -1817,19 +1628,10 @@ export function BeachVolleyballModal({
     let hostSeq = 0;
     let pendingEv: CompactNetState['ev'] = undefined;
 
-    const animate = () => {
-      frameId = requestAnimationFrame(animate);
-      if (typeof document !== 'undefined' && document.hidden) {
-        clock.getDelta();
-        return;
-      }
-
-      const delta = Math.min(0.05, clock.getDelta());
+    const stepVb3dTick = (delta: number, nowMs: number, skipWebgl: boolean) => {
       elapsed += delta;
       const st = isShowcaseOnly ? match : matchStateRef.current;
       if (!st) return;
-
-      const nowMs = performance.now();
 
       if (isShowcaseOnly) {
         // Zero-network local 60FPS showcase of the active players' 3D characters rallying on court!
@@ -1877,20 +1679,20 @@ export function BeachVolleyballModal({
 
           const ev = stepVolleyballMatch(st, stepInputs, FIXED_DT);
           if (ev.spike) {
-            playVbSound('spike', mutedRef.current);
+            if (!skipWebgl) playVbSound('spike', mutedRef.current);
             setShakeActive(true);
             setTimeout(() => setShakeActive(false), 260);
             pendingEv = { ...pendingEv, sp: 1 };
           } else if (ev.hit) {
-            playVbSound('hit', mutedRef.current);
+            if (!skipWebgl) playVbSound('hit', mutedRef.current);
             pendingEv = { ...pendingEv, h: 1 };
           }
           if (ev.dive) {
-            playVbSound('dive', mutedRef.current);
+            if (!skipWebgl) playVbSound('dive', mutedRef.current);
             pendingEv = { ...pendingEv, dv: 1 };
           }
           if (ev.score) {
-            playVbSound('score', mutedRef.current);
+            if (!skipWebgl) playVbSound('score', mutedRef.current);
             setScoreLeft(st.scoreLeft);
             setScoreRight(st.scoreRight);
             setPointBanner(ev.score === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!');
@@ -1906,7 +1708,7 @@ export function BeachVolleyballModal({
           }
         }
 
-        // Broadcast consolidated court state at 20 Hz ONLY when active remote human guests are playing!
+        // Broadcast consolidated court state at 20 Hz with ackSeq ONLY when remote human guests play!
         const hasActiveRemoteHumanGuest =
           !isPracticeRef.current &&
           Object.entries(activeMatchSlotsRef.current).some(([sid, mem]) => {
@@ -1920,6 +1722,7 @@ export function BeachVolleyballModal({
           if (urgent || nowMs - lastBroadcastMs >= HOST_BROADCAST_INTERVAL_MS) {
             lastBroadcastMs = nowMs;
             hostSeq += 1;
+            const ackMap = guestAckSeqRef.current as Record<string, number>;
             const snap: CompactNetState = {
               seq: hostSeq,
               hid: myClientIdRef.current,
@@ -1947,6 +1750,7 @@ export function BeachVolleyballModal({
                 sf: r2(p.spikeFlash),
                 bot: p.isBot ? 1 : undefined,
               })),
+              ackSeq: Object.keys(ackMap).length > 0 ? { ...ackMap } : undefined,
               ev: pendingEv,
             };
             sendBroadcastRef.current('vb_state', { s: snap });
@@ -1955,17 +1759,24 @@ export function BeachVolleyballModal({
         } else {
           pendingEv = undefined;
         }
-      } else {
+      } else if (!skipWebgl) {
         // Guest:
-        // 1) Immediate 60 FPS Client-Side Prediction for Local Player (0ms input delay!)
-        // 2) Smooth Reconciliation with Host snapshot (lerp on small drift, snap only on rally reset)
-        // 3) 60 FPS Linear Interpolation (Lerp) + velocity bridge for Ball & Remote Players!
-        const curr = currNetSnapRef.current;
+        // 1) Immediate 60 FPS Client-Side Prediction for Local Player + Input History Buffer
+        // 2) ackSeq Replay Reconciliation & Smooth 60ms Error Correction
+        // 3) Timestamped Snapshot Ring Buffer (6 frames + Adaptive 60-90ms Delay) for Ball & Remote Players!
         const myLocalPl = st.players.find((p) => p.slotId === activeMySlot && !p.isBot);
         if (myLocalPl && st.phase !== 'finished' && st.phase !== 'point_pause') {
           physAccum += delta;
           while (physAccum >= FIXED_DT) {
             physAccum -= FIXED_DT;
+            if (guestInputSeqRef.current > 0) {
+              inputHistoryRef.current.push(
+                guestInputSeqRef.current,
+                { ...localInputRef.current },
+                FIXED_DT,
+                nowMs
+              );
+            }
             const dived = stepLocalVolleyballPlayer(
               myLocalPl,
               localInputRef.current,
@@ -1980,20 +1791,23 @@ export function BeachVolleyballModal({
           physAccum = 0;
         }
 
-        if (curr) {
-          const prev = prevNetSnapRef.current || curr;
-          st.phase = curr.ph;
-          st.phaseTimer = curr.pt;
-          st.scoreLeft = curr.sl;
-          st.scoreRight = curr.sr;
-          st.servingTeam = curr.sv;
-          st.lastScorer = curr.ls;
-          st.winner = curr.w;
-          st.ball.isSpiked = curr.bsp;
+        const bracket = netRingRef.current.sampleBracket(nowMs);
+        if (bracket) {
+          const latest = bracket.latest.snap;
+          const prev = bracket.from.snap;
+          const curr = bracket.to.snap;
+          const alpha = bracket.alpha;
+          const extraSec = Math.min(0.055, bracket.extrapolateMs / 1000);
 
-          const windowMs = Math.max(42, Math.min(85, expectedSnapGapMsRef.current));
-          const elapsedSnapMs = Math.max(0, nowMs - currSnapRecvMsRef.current);
-          const alpha = elapsedSnapMs / windowMs;
+          st.phase = latest.ph;
+          st.phaseTimer = latest.pt;
+          st.scoreLeft = latest.sl;
+          st.scoreRight = latest.sr;
+          st.servingTeam = latest.sv;
+          st.lastScorer = latest.ls;
+          st.winner = latest.w;
+          st.ball.isSpiked = latest.bsp;
+
           const teleported =
             Math.hypot(curr.bx - prev.bx, curr.by - prev.by) > 4.2 ||
             (curr.ph === 'serve_wait' && prev.ph !== 'serve_wait');
@@ -2001,59 +1815,89 @@ export function BeachVolleyballModal({
           if (teleported) {
             st.ball.x = curr.bx;
             st.ball.y = curr.by;
-          } else if (alpha <= 1.0) {
+          } else if (extraSec <= 0) {
             st.ball.x = prev.bx + (curr.bx - prev.bx) * alpha;
             st.ball.y = prev.by + (curr.by - prev.by) * alpha;
           } else {
-            const extraSec = Math.min(0.055, (elapsedSnapMs - windowMs) / 1000);
             st.ball.x = Math.max(
               -court.halfWidth + court.ballRadius,
               Math.min(court.halfWidth - court.ballRadius, curr.bx + curr.bvx * extraSec)
             );
             st.ball.y = Math.max(court.ballRadius, curr.by + curr.bvy * extraSec);
           }
-          st.ball.vx = curr.bvx;
-          st.ball.vy = curr.bvy;
-          st.ball.spin += curr.bvx * delta * 0.9;
+          st.ball.vx = latest.bvx;
+          st.ball.vy = latest.bvy;
+          st.ball.spin += latest.bvx * delta * 0.9;
 
-          for (const np of curr.pl) {
-            const lp = st.players.find((p) => p.slotId === np.s);
+          for (const latestNp of latest.pl) {
+            const lp = st.players.find((p) => p.slotId === latestNp.s);
             if (!lp) continue;
-            lp.isBot = np.bot === 1;
-            lp.spikeFlash = np.sf;
+            lp.isBot = latestNp.bot === 1;
+            lp.spikeFlash = latestNp.sf;
 
             if (lp.slotId === activeMySlot && !lp.isBot) {
-              // Reconcile predicted local player smoothly against authoritative Host position
-              const extraHostSec = Math.min(0.05, elapsedSnapMs / 1000);
-              const authX = Math.max(
-                lp.team === 'left'
-                  ? -court.halfWidth + court.playerRadius
-                  : court.netHalfThickness + court.playerRadius,
-                Math.min(
-                  lp.team === 'left'
-                    ? -court.netHalfThickness - court.playerRadius
-                    : court.halfWidth - court.playerRadius,
-                  np.x + np.vx * extraHostSec
-                )
-              );
-              const authY = Math.max(0, np.y + np.vy * extraHostSec);
-              const errDist = Math.hypot(authX - lp.x, authY - lp.y);
-              const isRallyReset = curr.ph === 'serve_wait' && prev.ph !== 'serve_wait';
+              // ackSeq Input History Replay Reconciliation
+              const ackVal = latest.ackSeq?.[activeMySlot];
+              let authX = latestNp.x;
+              let authY = Math.max(0, latestNp.y);
+              let authVx = latestNp.vx;
+              let authVy = latestNp.vy;
 
-              if (isRallyReset || errDist > 1.85) {
-                lp.x = np.x;
-                lp.y = Math.max(0, np.y);
-                lp.vx = np.vx;
-                lp.vy = np.vy;
-              } else if (errDist > 0.12) {
-                const corr = 1 - Math.exp(-12 * delta);
+              if (typeof ackVal === 'number' && ackVal > 0) {
+                inputHistoryRef.current.acknowledge(ackVal);
+                const replayPl = {
+                  ...lp,
+                  x: latestNp.x,
+                  y: Math.max(0, latestNp.y),
+                  vx: latestNp.vx,
+                  vy: latestNp.vy,
+                  facing: latestNp.f,
+                  diveTimer: latestNp.dt,
+                  diveDir: latestNp.dd,
+                };
+                for (const pending of inputHistoryRef.current.getPending()) {
+                  stepLocalVolleyballPlayer(replayPl, pending.input, st.court, pending.dt);
+                }
+                authX = replayPl.x;
+                authY = Math.max(0, replayPl.y);
+                authVx = replayPl.vx;
+                authVy = replayPl.vy;
+              } else {
+                const extraHostSec = Math.min(0.05, Math.max(0, nowMs - bracket.latest.recvPerfMs) / 1000);
+                authX = Math.max(
+                  lp.team === 'left'
+                    ? -court.halfWidth + court.playerRadius
+                    : court.netHalfThickness + court.playerRadius,
+                  Math.min(
+                    lp.team === 'left'
+                      ? -court.netHalfThickness - court.playerRadius
+                      : court.halfWidth - court.playerRadius,
+                    latestNp.x + latestNp.vx * extraHostSec
+                  )
+                );
+                authY = Math.max(0, latestNp.y + latestNp.vy * extraHostSec);
+              }
+
+              const errDist = Math.hypot(authX - lp.x, authY - lp.y);
+              const isRallyReset = latest.ph === 'serve_wait' && prev.ph !== 'serve_wait';
+
+              if (isRallyReset || errDist > 2.0) {
+                lp.x = authX;
+                lp.y = authY;
+                lp.vx = authVx;
+                lp.vy = authVy;
+                inputHistoryRef.current.clear();
+              } else if (errDist > 0.1) {
+                // Smooth error correction (~60ms half-life) preventing snap-back jitter
+                const corr = 1 - Math.exp(-16 * delta);
                 lp.x += (authX - lp.x) * corr;
                 lp.y = Math.max(0, lp.y + (authY - lp.y) * corr);
               }
               continue;
             }
 
-            const pp = prev.pl.find((p) => p.s === np.s) || np;
+            const np = curr.pl.find((p) => p.s === latestNp.s) || latestNp;
+            const pp = prev.pl.find((p) => p.s === latestNp.s) || np;
             const pTeleported =
               Math.hypot(np.x - pp.x, np.y - pp.y) > 3.5 ||
               (curr.ph === 'serve_wait' && prev.ph !== 'serve_wait');
@@ -2061,22 +1905,23 @@ export function BeachVolleyballModal({
             if (pTeleported) {
               lp.x = np.x;
               lp.y = np.y;
-            } else if (alpha <= 1.0) {
+            } else if (extraSec <= 0) {
               lp.x = pp.x + (np.x - pp.x) * alpha;
               lp.y = Math.max(0, pp.y + (np.y - pp.y) * alpha);
             } else {
-              const extraSec = Math.min(0.05, (elapsedSnapMs - windowMs) / 1000);
               lp.x = np.x + np.vx * extraSec;
               lp.y = Math.max(0, np.y + np.vy * extraSec);
             }
-            lp.vx = np.vx;
-            lp.vy = np.vy;
-            lp.facing = np.f;
-            lp.diveTimer = np.dt;
-            lp.diveDir = np.dd;
+            lp.vx = latestNp.vx;
+            lp.vy = latestNp.vy;
+            lp.facing = latestNp.f;
+            lp.diveTimer = latestNp.dt;
+            lp.diveDir = latestNp.dd;
           }
         }
       }
+
+      if (skipWebgl) return;
 
       // Sync 3D Ball & Ground Shadow
       const renderBx = st.ball.x;
@@ -2164,10 +2009,35 @@ export function BeachVolleyballModal({
 
       renderer.render(scene, camera);
     };
+
+    const animate = () => {
+      frameId = requestAnimationFrame(animate);
+      if (typeof document !== 'undefined' && document.hidden) {
+        clock.getDelta();
+        return;
+      }
+      const delta = Math.min(0.05, clock.getDelta());
+      stepVb3dTick(delta, performance.now(), false);
+    };
+
+    let lastBgVbMs = performance.now();
+    if (!isShowcaseOnly) {
+      roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
+        if (amIMatchHostRef.current && !isPracticeRef.current) {
+          const bgDt = Math.min(0.05, Math.max(0.016, (bgNowMs - lastBgVbMs) / 1000));
+          lastBgVbMs = bgNowMs;
+          stepVb3dTick(bgDt, bgNowMs, true);
+        }
+      });
+    }
+
     animate();
 
     return () => {
       cancelAnimationFrame(frameId);
+      if (!isShowcaseOnly) {
+        roomCtrlRef.current?.setBackgroundHostTick(null);
+      }
       window.removeEventListener('resize', onResize);
       visuals.forEach((v) => {
         v.charParts.rootGroup.userData.disposed = true;
@@ -2425,6 +2295,7 @@ export function BeachVolleyballModal({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
                 <button
                   type="button"
                   onClick={() => setScreen('leaderboard')}
@@ -2718,6 +2589,9 @@ export function BeachVolleyballModal({
             </div>
 
             <div className="pointer-events-auto flex items-center gap-1.5">
+              {!isPractice && (
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+              )}
               <button
                 type="button"
                 onClick={() => setShowTouchControls((v) => !v)}

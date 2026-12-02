@@ -12,6 +12,7 @@ export interface QualityConfig {
   shadowMapSize: number;
   shadowType: THREE.ShadowMapType;
   enableBloom: boolean;
+  enableOutline: boolean;
   bloomResolutionScale: number;
   oceanSegments: number;
   oceanFrameSkip: number;

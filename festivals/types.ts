@@ -157,6 +157,7 @@ export interface FestivalFrameContext<TItem = unknown> {
   camera: THREE.PerspectiveCamera;
   viewportWidth: number;
   viewportHeight: number;
+  minVisibleY?: number;
 }
 
 export interface FestivalSceneController<TItem = unknown> {

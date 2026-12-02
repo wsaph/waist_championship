@@ -4,7 +4,15 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import dynamic from 'next/dynamic';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { createClient, type RealtimeChannel } from '@/network/supabase_client';
+import {
+  ArenaRealtimeSync,
+  ISLAND_MOVE_BROADCAST_INTERVAL_MS,
+  IslandEntityInterpolator,
+  decodeCompactIslandMove,
+  encodeCompactIslandMove,
+  shouldSendIslandMoveBroadcast,
+} from '@/network/realtime_sync';
+import type { IslandHelloReplyPacket } from '@/types/network_types';
 import confetti from 'canvas-confetti';
 import { Trophy, Scale, UserPlus, Menu, LogOut } from 'lucide-react';
 import { GameLoop } from '@/engine/core/game_loop';
@@ -14,10 +22,20 @@ import { GameCanvas } from '@/src/components/canvas/game_canvas';
 import { VirtualGamepad } from '@/src/components/hud/virtual_gamepad';
 import { CameraToggleHud } from '@/src/components/hud/camera_toggle_hud';
 import {
+  ToastStack,
+  inferToastKind,
+  type ToastEntry,
+} from '@/src/components/hud/toast_stack';
+import { useTouchDevice } from '@/src/hooks/use_touch_device';
+import {
   CompetitorProgressHud,
   IslandScoreboardDrawer,
 } from '@/src/components/hud/scoreboard_hud';
-import { IslandProximityHud } from '@/src/components/hud/island_proximity_hud';
+import {
+  IslandProximityHud,
+  buildIslandContextActions,
+  type NearbyVillageTarget,
+} from '@/src/components/hud/island_proximity_hud';
 import {
   buildCharacterMesh,
   animateCharacterMotion,
@@ -39,7 +57,6 @@ import {
 import { resolvePowerBoostMeta } from '@/lib/power_boost';
 import {
   getDailySpectatorActivity,
-  getFoodStallSlackerActivity,
   isEatPath,
   getBangkok7AmDayKey,
   FIT_ACTIVITIES,
@@ -67,11 +84,21 @@ import {
   type PropColorMap,
 } from '@/lib/rpg_catalog';
 import {
-  loadQualityMode,
-  saveQualityMode,
-  getQualityConfig,
+  configureIslandShadowCamera,
+  COOL_RIM_LIGHT_COLOR,
+  COOL_RIM_LIGHT_INTENSITY,
+  COOL_RIM_LIGHT_POSITION,
   disposeObject3D,
+  getQualityConfig,
+  IslandLightingController,
+  LIGHTING_OVERRIDE_OPTIONS,
+  loadLightingOverride,
+  loadQualityMode,
   QUALITY_MODE_OPTIONS,
+  resolveIslandLightingTarget,
+  saveLightingOverride,
+  saveQualityMode,
+  type LightingOverrideMode,
   type QualityMode,
 } from '@/engine/scene/scene_manager';
 import {
@@ -92,6 +119,7 @@ import {
   setSessionKickListener,
   updateTabSessionToken,
 } from '@/lib/client_session';
+import { isWithinBangkokLunchPollWindow } from '@/lib/weights_perf_helpers';
 
 const WardrobeShopModal = dynamic(
   () => import('@/src/components/lobby/character_wardrobe_modal').then((m) => m.WardrobeShopModal),
@@ -114,6 +142,10 @@ const FortuneTellerModal = dynamic(
   { ssr: false }
 );
 import { createFortuneBoothController } from '@/engine/entities/fortune_booth_entity';
+import {
+  computeHeaderSafeTopY,
+  shouldShowFullPlayerTag,
+} from '@/engine/scene/floating_tag_utils';
 import {
   CameraController,
   type CameraMode,
@@ -144,15 +176,62 @@ const HouseInteriorModal = dynamic(
 );
 import {
   buildDefaultIslandObstacles,
+  clampPointToRoundedBounds,
+  computeDistanceToRoundedShore,
+  computeIslandTownSpawnPositions,
   projectWalkTargetOutsideObstacles,
   resolveWalkStep,
+  type WalkBounds,
 } from '@/engine/physics/island_collision';
-import { createIslandVillageController } from '@/engine/entities/housing_entity';
-import type { PublicIslandHouse } from '@/lib/housing_catalog';
+import {
+  applyGhibliRendererSettings,
+  buildPastelSkyDome,
+  createRoundedBoxGeometry,
+} from '@/engine/scene/procedural_art';
+import { createIslandTagLayoutManager } from '@/engine/scene/tag_layout_manager';
+import {
+  applySceneOutlineSafetyPass,
+  collectWarmEmissiveMaterials,
+  CONTACT_SHADOW_DEFAULT_Y,
+  convertGroupToStylizedToon,
+  createGlowingWindowTexture,
+  createHandPaintedSnowGroundTexture,
+  createOrganicRoundedIslandGeometry,
+  createPaintedWoodTexture,
+  createSnowRoofOverhang,
+  createSoftContactShadowMesh,
+  createStylizedToonMaterial,
+  ISLAND_SNOW_GROUND_HEX,
+  ROOF_SNOW_WHITE_HEX,
+  setMaterialOutline,
+} from '@/engine/scene/toon_art_system';
+import {
+  buildIslandPathwaysMesh,
+  buildRealEstateBoothMesh,
+  buildScenicTownHousesMesh,
+  buildTownStreetDressingMesh,
+  buildWinterFountainPlazaMesh,
+  SCENIC_TOWN_HOUSES,
+  type ScenicTownHousesRig,
+  type WinterFountainPlazaRig,
+} from '@/engine/entities/village_house_mesh';
+import {
+  computeDynamicNorthEdgeMetrics,
+  computeNorthVillageSlotLayouts,
+  createIslandVillageController,
+  VILLAGE_COL_SPACING_X,
+  VILLAGE_ROW_BASE_Z,
+  VILLAGE_ROW_START_X,
+} from '@/engine/entities/housing_entity';
+import {
+  computeVillageTotalPlotCount,
+  type PublicIslandHouse,
+} from '@/lib/housing_catalog';
 import { formatCountdownTh, type QuestBoardItem } from '@/lib/quest_board';
 import {
   fetchHokkaidoHybridWeather,
   getBangkokDayPhase,
+  getHokkaidoTimeLabelJst,
   type HokkaidoWeatherSnapshot,
 } from '@/lib/hokkaido_weather';
 import {
@@ -320,9 +399,24 @@ const FIERCE_THOUGHTS = [
 const TRACK_START_X = -13;
 const TRACK_END_X = 13;
 
+function resolvePlayerPetType(
+  pl: { equipPetGear?: string; petType?: string } | null | undefined
+): string {
+  if (!pl) return 'none';
+  if (pl.equipPetGear && pl.equipPetGear !== 'pet_none' && pl.equipPetGear !== 'none') {
+    return pl.equipPetGear;
+  }
+  if (pl.petType && pl.petType !== 'none' && pl.petType !== 'pet_none') {
+    return pl.petType;
+  }
+  return 'none';
+}
+
 export default function Arena3DPage() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [playersLoadedOnce, setPlayersLoadedOnce] = useState<boolean>(false);
+  const [playersLoadState, setPlayersLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const playersLoadedSuccessfullyRef = useRef<boolean>(false);
   const [initialArenaReady, setInitialArenaReady] = useState<boolean>(false);
   const [roastFeed, setRoastFeed] = useState<FeedItem[]>([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
@@ -415,11 +509,39 @@ export default function Arena3DPage() {
   const [boardMessage, setBoardMessage] = useState('');
   const [sendingBoard, setSendingBoard] = useState(false);
   const [actionTargetPlayer, setActionTargetPlayer] = useState<Player | null>(null);
+  const actionTargetPlayerIdRef = useRef<number | null>(null);
+  actionTargetPlayerIdRef.current = actionTargetPlayer?.id ?? null;
+  const clickedPlayerIdRef = useRef<number | null>(null);
   const [giftTargetPlayer, setGiftTargetPlayer] = useState<Player | null>(null);
+  const [giftRecipientUnlocked, setGiftRecipientUnlocked] = useState<string[]>([]);
   const [giftCategory, setGiftCategory] = useState<ShopCategory>('mount');
   const [giftMessage, setGiftMessage] = useState('');
   const [sendingGiftId, setSendingGiftId] = useState<string | null>(null);
   const [giftError, setGiftError] = useState('');
+
+  // ดึง unlockedItems ของเพื่อนแบบ on-demand เฉพาะตอนเปิด Modal ส่งของขวัญ
+  useEffect(() => {
+    const recipientId = giftTargetPlayer?.id;
+    if (!recipientId || recipientId <= 0) {
+      setGiftRecipientUnlocked([]);
+      return;
+    }
+    let cancelled = false;
+    setGiftRecipientUnlocked([]);
+    fetch(`/api/shop?userId=${recipientId}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.unlockedItems)) {
+          setGiftRecipientUnlocked(data.unlockedItems);
+        }
+      })
+      .catch(() => {
+        // fallback: server POST /api/shop still validates duplicate ownership
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [giftTargetPlayer?.id]);
 
   const [walkingSpectatorId, setWalkingSpectatorId] = useState<number | null>(null);
   const [nearbySpectator, setNearbySpectator] = useState<Player | null>(null);
@@ -459,10 +581,12 @@ export default function Arena3DPage() {
   activeQuestTagByUserIdRef.current = activeQuestTagByUserId;
   const [betBannerDismissed, setBetBannerDismissed] = useState(false);
   const [isNearOcean, setIsNearOcean] = useState(false);
-  const islandBoundsRef = useRef<{ centerX: number; w: number; d: number }>({
-    centerX: 5.5,
-    w: 84,
-    d: 44,
+  const [isNearRealEstate, setIsNearRealEstate] = useState(false);
+  const islandBoundsRef = useRef<{ centerX: number; centerZ: number; w: number; d: number }>({
+    centerX: 9.0,
+    centerZ: 0,
+    w: 112,
+    d: 76,
   });
   const [fishingPhase, setFishingPhase] = useState<'idle' | 'waiting' | 'bite' | 'reeling'>('idle');
   const [fishingResult, setFishingResult] = useState<{
@@ -494,12 +618,11 @@ export default function Arena3DPage() {
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
+  const isNearRealEstateRef = useRef<boolean>(false);
   const [islandHouses, setIslandHouses] = useState<PublicIslandHouse[]>([]);
   const [isHouseModalOpen, setIsHouseModalOpen] = useState<boolean>(false);
-  const [nearbyHouse, setNearbyHouse] = useState<{
-    house: PublicIslandHouse;
-    isOwner: boolean;
-  } | null>(null);
+  const [selectedHousePlotIndex, setSelectedHousePlotIndex] = useState<number | null>(null);
+  const [nearbyHouse, setNearbyHouse] = useState<NearbyVillageTarget | null>(null);
   const nearbyHouseKeyRef = useRef<string>('');
   const islandTycoonCtrlRef = useRef<IslandTycoonBoardController | null>(null);
   const roamMarkersRef = useRef<IslandRoamMarkerRefItem[]>([]);
@@ -544,16 +667,15 @@ export default function Arena3DPage() {
   const [bkkWeather, setBkkWeather] = useState<HokkaidoWeatherSnapshot | null>(null);
   const bkkWeatherRef = useRef<HokkaidoWeatherSnapshot | null>(null);
 
-  const [toast, setToast] = useState<{ show: boolean; emoji: string; title: string; text: string }>({
-    show: false,
-    emoji: '🎉',
-    title: '',
-    text: '',
-  });
+  const [toastQueue, setToastQueue] = useState<ToastEntry[]>([]);
+  const toastSeqRef = useRef<number>(1);
+  const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>[]>>(new Map());
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const labelsRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const headerRowRef = useRef<HTMLDivElement | null>(null);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const statusSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
@@ -566,40 +688,36 @@ export default function Arena3DPage() {
   const cameraTargetPosRef = useRef<THREE.Vector3 | null>(null);
   const cameraLookAtRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.2, 0));
   const charMeshesRef = useRef<any[]>([]);
+  const charMeshMapRef = useRef<Map<number, any>>(new Map());
   const leaderIdRef = useRef<number | null>(null);
   const loserIdRef = useRef<number | null>(null);
   const savedSpectatorPosRef = useRef<Record<number, { x: number; y: number; z: number; rotY: number }>>({});
+  const spectatorPosDirtyRef = useRef<boolean>(false);
+  const spectatorPosSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedCameraPosRef = useRef<THREE.Vector3 | null>(null);
-  const realtimeChannelRef = useRef<RealtimeChannel | null>(null);
-  const localBroadcastRef = useRef<BroadcastChannel | null>(null);
+  const arenaSyncRef = useRef<ArenaRealtimeSync | null>(null);
+  const isAnyGameOpenRef = useRef<boolean>(false);
+  const islandHousesRef = useRef<PublicIslandHouse[]>(islandHouses);
+  islandHousesRef.current = islandHouses;
+  const pairedActivitiesRef = useRef<Record<number, { animType: string; label: string }>>(pairedActivities);
+  pairedActivitiesRef.current = pairedActivities;
   const playersRef = useRef<Player[]>([]);
   const fetchArenaDataRef = useRef<(opts?: { force?: boolean; viewerId?: number | null }) => Promise<void>>(
     async () => { }
   );
   const lastDataSignatureRef = useRef<string>('');
+  const weightsEtagRef = useRef<{ viewerId: number; etag: string } | null>(null);
+  const lastArenaFetchAtRef = useRef<number>(0);
   const clientInstanceIdRef = useRef<string>(getTabInstanceId());
   const lastSessionKickAtRef = useRef<number>(0);
   const pendingSessionKickRef = useRef<{ userId: number; sessionToken: string } | null>(null);
   const handleForceSessionKickRef = useRef<
     (reason: string, opts?: { preserveLocalStorage?: boolean }) => void
   >(() => { });
-  const remoteSpectatorStateRef = useRef<
-    Record<
-      number,
-      {
-        x: number;
-        y: number;
-        z: number;
-        prevX?: number;
-        prevZ?: number;
-        vx?: number;
-        vz?: number;
-        rotY: number;
-        isWalking: boolean;
-        updatedAt: number;
-      }
-    >
-  >({});
+  const islandInterpolatorRef = useRef<IslandEntityInterpolator>(
+    new IslandEntityInterpolator(ISLAND_MOVE_BROADCAST_INTERVAL_MS)
+  );
+  const lastMoveDirRef = useRef<{ dx: number; dz: number }>({ dx: 0, dz: 0 });
   const remoteFishingStateRef = useRef<
     Record<number, { phase: 'idle' | 'waiting' | 'bite' | 'reeling'; dx: number; dz: number; updatedAt: number }>
   >({});
@@ -609,6 +727,24 @@ export default function Arena3DPage() {
   const lastMoveBroadcastAtRef = useRef<number>(0);
   const lastLocalEjectAtRef = useRef<number>(0);
   const wasWalkingRef = useRef<boolean>(false);
+  const flushSavedSpectatorPositions = useCallback((force = false) => {
+    if (spectatorPosSaveTimerRef.current) {
+      clearTimeout(spectatorPosSaveTimerRef.current);
+      spectatorPosSaveTimerRef.current = null;
+    }
+    if (!force && !spectatorPosDirtyRef.current) return;
+    spectatorPosDirtyRef.current = false;
+    const activeId = walkingSpectatorIdRef.current;
+    if (activeId === null || !savedSpectatorPosRef.current[activeId]) return;
+    try {
+      localStorage.setItem(
+        'waist_spectator_positions_v3',
+        JSON.stringify({ [activeId]: savedSpectatorPosRef.current[activeId] })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
   const currentUserIdRef = useRef<number | null>(null);
   const pauseArenaRenderRef = useRef<boolean>(false);
   const claimingCoinRef = useRef<boolean>(false);
@@ -618,16 +754,90 @@ export default function Arena3DPage() {
   const [isLunchRush, setIsLunchRush] = useState<boolean>(false);
   const autoCheckinTriedRef = useRef<Set<number>>(new Set());
   const [qualityMode, setQualityMode] = useState<QualityMode>('auto');
+  const [lightingOverride, setLightingOverride] = useState<LightingOverrideMode>('auto');
+  const lightingOverrideRef = useRef<LightingOverrideMode>('auto');
+  const [hokkaidoTimeJst, setHokkaidoTimeJst] = useState<string>('');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
+  const { isTouchDevice } = useTouchDevice();
+  const [virtualGamepadOverride, setVirtualGamepadOverride] = useState<boolean | null>(null);
+  const showTouchGamepad = virtualGamepadOverride !== null ? virtualGamepadOverride : isTouchDevice;
   const realtimeSubscribedRef = useRef<boolean>(false);
 
   useEffect(() => {
     setQualityMode(loadQualityMode());
+    const savedLighting = loadLightingOverride();
+    lightingOverrideRef.current = savedLighting;
+    setLightingOverride(savedLighting);
+    try {
+      const savedPad = localStorage.getItem('waist_virtual_gamepad_override');
+      if (savedPad === 'on') setVirtualGamepadOverride(true);
+      else if (savedPad === 'off') setVirtualGamepadOverride(false);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
+
+  const handleToggleVirtualGamepad = useCallback(() => {
+    setVirtualGamepadOverride((prev) => {
+      const currentEffective = prev !== null ? prev : isTouchDevice;
+      const next = !currentEffective;
+      try {
+        localStorage.setItem('waist_virtual_gamepad_override', next ? 'on' : 'off');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [isTouchDevice]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncHeaderVar = () => {
+      const rowH = headerRowRef.current?.getBoundingClientRect().height;
+      const fallbackH = window.innerWidth >= 768 ? 56 : 48;
+      const resolvedH = rowH && rowH > 20 ? Math.round(rowH) : fallbackH;
+      document.documentElement.style.setProperty('--header-h', `${resolvedH}px`);
+    };
+    syncHeaderVar();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && headerRowRef.current) {
+      ro = new ResizeObserver(syncHeaderVar);
+      ro.observe(headerRowRef.current);
+    }
+    window.addEventListener('resize', syncHeaderVar);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncHeaderVar);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMobileMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMobileMenuOpen]);
 
   const handleChangeQualityMode = useCallback((next: QualityMode) => {
     setQualityMode(next);
     saveQualityMode(next);
+  }, []);
+
+  const handleChangeLightingOverride = useCallback((next: LightingOverrideMode) => {
+    lightingOverrideRef.current = next;
+    setLightingOverride(next);
+    saveLightingOverride(next);
   }, []);
 
   const [isFeedbackOpen, setIsFeedbackOpen] = useState<boolean>(false);
@@ -652,29 +862,55 @@ export default function Arena3DPage() {
   >([]);
 
   useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const IDLE_CHECK_MS = 60_000;
+    const ACTIVE_POLL_MS = 3_800;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      timer = setTimeout(syncLunchCoins, delayMs);
+    };
+
     const syncLunchCoins = async () => {
-      const bkk = new Date(Date.now() + 7 * 3600 * 1000);
-      const day = bkk.getUTCDay();
-      const hour = bkk.getUTCHours();
-      const inWindow = day >= 1 && day <= 5 && hour === 12;
+      if (cancelled) return;
+      const inWindow = isWithinBangkokLunchPollWindow();
       if (!inWindow) {
         lunchCoinsRef.current = [];
-        setIsLunchRush(false);
+        setIsLunchRush((prev) => (prev ? false : prev));
+        scheduleNext(IDLE_CHECK_MS);
         return;
       }
-      try {
-        const res = await fetch('/api/rewards', { cache: 'no-store' });
-        if (res.ok) {
-          const d = await res.json();
-          setIsLunchRush(Boolean(d.isLunchRush));
-          lunchCoinsRef.current = Array.isArray(d.coins) ? d.coins : [];
+
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        try {
+          const res = await fetch('/api/rewards', { cache: 'no-store' });
+          if (res.ok && !cancelled) {
+            const d = await res.json();
+            setIsLunchRush(Boolean(d.isLunchRush));
+            lunchCoinsRef.current = Array.isArray(d.coins) ? d.coins : [];
+          }
+        } catch {
+          // ignore transient poll error
         }
-      } catch {
-        // ignore transient poll error
       }
+
+      scheduleNext(ACTIVE_POLL_MS);
     };
-    const iv = setInterval(syncLunchCoins, 3800);
-    return () => clearInterval(iv);
+
+    // เช็คเวลาไทย (Asia/Bangkok) ก่อน: นอกช่วง จ.–ศ. 11:58–13:02 น. ห้ามยิง /api/rewards และรอเช็คเวลาทุก 60 วิ
+    if (isWithinBangkokLunchPollWindow()) {
+      scheduleNext(ACTIVE_POLL_MS);
+    } else {
+      lunchCoinsRef.current = [];
+      setIsLunchRush(false);
+      scheduleNext(IDLE_CHECK_MS);
+    }
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -729,9 +965,43 @@ export default function Arena3DPage() {
     playersRef.current = players;
   }, [players]);
 
+  useEffect(() => {
+    const timersMap = toastTimersRef.current;
+    return () => {
+      timersMap.forEach((list) => list.forEach((id) => clearTimeout(id)));
+      timersMap.clear();
+    };
+  }, []);
+
   const showToast = useCallback((emoji: string, title: string, text: string) => {
-    setToast({ show: true, emoji, title, text });
-    setTimeout(() => setToast((t) => ({ ...t, show: false })), 4000);
+    const id = toastSeqRef.current++;
+    const nextEntry: ToastEntry = {
+      id,
+      emoji,
+      title,
+      text,
+      kind: inferToastKind(emoji, title),
+      exiting: false,
+    };
+
+    setToastQueue((prev) => {
+      const trimmed = prev.filter((t) => !t.exiting);
+      const nextList = [...trimmed.slice(-1), nextEntry];
+      return nextList;
+    });
+
+    const fadeTimer = setTimeout(() => {
+      setToastQueue((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, exiting: true } : item))
+      );
+    }, 3650);
+
+    const removeTimer = setTimeout(() => {
+      setToastQueue((prev) => prev.filter((item) => item.id !== id));
+      toastTimersRef.current.delete(id);
+    }, 4000);
+
+    toastTimersRef.current.set(id, [fadeTimer, removeTimer]);
   }, []);
 
   const {
@@ -763,31 +1033,74 @@ export default function Arena3DPage() {
 
   const fetchArenaData = useCallback(
     async (opts?: { force?: boolean; viewerId?: number | null }) => {
+      if (!playersLoadedSuccessfullyRef.current) {
+        setPlayersLoadState('loading');
+      }
+      lastArenaFetchAtRef.current = Date.now();
       try {
         const activeViewerId =
           opts?.viewerId !== undefined
             ? Number(opts.viewerId || 0)
             : Number(currentUserIdRef.current || 0);
         const query = activeViewerId > 0 ? `?viewerId=${activeViewerId}` : '';
-        const res = await sessionFetch(`/api/weights${query}`, { cache: 'no-store' });
+        const requestHeaders: Record<string, string> = {};
+        if (
+          playersLoadedSuccessfullyRef.current &&
+          !opts?.force &&
+          weightsEtagRef.current &&
+          weightsEtagRef.current.viewerId === activeViewerId
+        ) {
+          requestHeaders['If-None-Match'] = weightsEtagRef.current.etag;
+        }
+        const res = await sessionFetch(`/api/weights${query}`, {
+          cache: 'no-store',
+          headers: requestHeaders,
+        });
+        if (res.status === 304) {
+          const nextEtag = res.headers.get('etag');
+          if (nextEtag) {
+            weightsEtagRef.current = { viewerId: activeViewerId, etag: nextEtag };
+          }
+          return;
+        }
         const text = await res.text();
         const data = text ? JSON.parse(text) : {};
         if (!res.ok) {
           console.error('Failed to fetch /api/weights:', data?.error || res.statusText);
+          if (!playersLoadedSuccessfullyRef.current) {
+            setPlayersLoadState('error');
+          }
           return;
         }
 
         if (typeof data.migratedSessionToken === 'string' && data.migratedSessionToken) {
           updateTabSessionToken(data.migratedSessionToken);
         }
+        let wasSessionKicked = false;
         if (activeViewerId > 0 && data.viewerSessionValid === false) {
+          wasSessionKicked = true;
+          weightsEtagRef.current = null;
           handleForceSessionKickRef.current(
             'มีการเข้าสู่ระบบตัวละครนี้จากเครื่องหรือแท็บอื่น เครื่องเดิมจึงถูกออกจากระบบอัตโนมัติ'
           );
+        } else {
+          const nextEtag = res.headers.get('etag');
+          if (nextEtag) {
+            weightsEtagRef.current = { viewerId: activeViewerId, etag: nextEtag };
+          }
+        }
+
+        if (!Array.isArray(data.participants)) {
+          if (!playersLoadedSuccessfullyRef.current) {
+            setPlayersLoadState('error');
+          }
           return;
         }
 
-        const nextParticipants: Player[] = Array.isArray(data.participants) ? data.participants : [];
+        playersLoadedSuccessfullyRef.current = true;
+        setPlayersLoadState('loaded');
+
+        const nextParticipants: Player[] = data.participants;
         if (data.lunchRush) {
           setIsLunchRush(Boolean(data.lunchRush.isLunchRush));
           lunchCoinsRef.current = Array.isArray(data.lunchRush.coins) ? data.lunchRush.coins : [];
@@ -795,10 +1108,13 @@ export default function Arena3DPage() {
 
         // ซิงก์ข้อความ Speech Bubble บนหัวแบบสดๆ ใน DOM ทันที แม้ยังไม่ต้องสร้างฉาก 3D ใหม่
         nextParticipants.forEach((p) => {
-          const meshEntry = charMeshesRef.current.find((m) => m.id === p.id);
-          const bubbleEl = meshEntry?.tagEl?.querySelector('[data-speech-bubble]') as HTMLElement | null;
+          const meshEntry = charMeshMapRef.current.get(p.id);
+          const bubbleEl = (meshEntry?.speechBubbleEl ??
+            meshEntry?.tagEl?.querySelector('[data-speech-bubble]')) as HTMLElement | null;
           if (bubbleEl && p.id !== walkingSpectatorIdRef.current) {
             const trimmed = (p.statusText || '').trim();
+            if (meshEntry && meshEntry.lastStatusText === trimmed) return;
+            if (meshEntry) meshEntry.lastStatusText = trimmed;
             if (trimmed) {
               bubbleEl.textContent = `💬 ${trimmed}`;
               bubbleEl.classList.remove('hidden');
@@ -807,16 +1123,11 @@ export default function Arena3DPage() {
               bubbleEl.classList.add('hidden');
             }
           }
-          // หากผู้เล่นไม่ได้อยู่ในโหมดปักป้ายเดินเล่น ให้ล้างพิกัดเดินเล่นริมหาดเก่าออก
-          if (!p.isRoaming && p.role !== 'spectator') {
-            delete remoteSpectatorStateRef.current[p.id];
-            delete savedSpectatorPosRef.current[p.id];
-          }
         });
 
         // สร้างลายเซ็นข้อมูล (Data Signature) เพื่อตรวจว่ามีอะไรเปลี่ยนจริงหรือไม่ ป้องกันการกระพริบตอน Polling
         const fullSig = JSON.stringify({
-          viewerId: activeViewerId,
+          viewerId: wasSessionKicked ? 0 : activeViewerId,
           participants: nextParticipants.map((p) => [
             p.id,
             p.name,
@@ -865,14 +1176,14 @@ export default function Arena3DPage() {
           ]),
         });
 
-        if (!opts?.force && fullSig === lastDataSignatureRef.current) {
+        if (!opts?.force && !wasSessionKicked && fullSig === lastDataSignatureRef.current) {
           return;
         }
         lastDataSignatureRef.current = fullSig;
 
         if (data.participants) {
           try {
-            const savedPosStr = localStorage.getItem('waist_spectator_positions');
+            const savedPosStr = localStorage.getItem('waist_spectator_positions_v3');
             if (savedPosStr) {
               const parsedPos = JSON.parse(savedPosStr);
               // Merge โดยไม่ทับพิกัดสดของผู้เล่นอื่นที่เพิ่งเดินผ่าน Realtime
@@ -894,16 +1205,13 @@ export default function Arena3DPage() {
           const myActiveUid = currentUserIdRef.current;
           if (myActiveUid && myActiveUid > 0) {
             const me = nextParticipants.find((p) => p.id === myActiveUid);
-            const shouldWalk = Boolean(me && (me.isRoaming || me.role === 'spectator'));
             if (!me) {
               clearTabSession();
               currentUserIdRef.current = null;
               setCurrentUserId(null);
               setWalkingSpectatorId(null);
-            } else if (shouldWalk && walkingSpectatorIdRef.current !== me.id) {
+            } else if (walkingSpectatorIdRef.current !== me.id) {
               setWalkingSpectatorId(me.id);
-            } else if (!shouldWalk && walkingSpectatorIdRef.current !== null) {
-              setWalkingSpectatorId(null);
             }
           }
           const comps = nextParticipants.filter((p) => p.role !== 'spectator');
@@ -925,6 +1233,9 @@ export default function Arena3DPage() {
         }
       } catch (e) {
         console.error(e);
+        if (!playersLoadedSuccessfullyRef.current) {
+          setPlayersLoadState('error');
+        }
       } finally {
         setPlayersLoadedOnce(true);
       }
@@ -946,17 +1257,7 @@ export default function Arena3DPage() {
   }, [fetchArenaData]);
 
   const broadcastRealtimeEvent = useCallback((event: string, payload: Record<string, any>) => {
-    const enriched = { ...payload, _senderInstance: clientInstanceIdRef.current };
-    realtimeChannelRef.current?.send({
-      type: 'broadcast',
-      event,
-      payload: enriched,
-    });
-    try {
-      localBroadcastRef.current?.postMessage({ event, payload: enriched });
-    } catch {
-      // ignore closed channel
-    }
+    arenaSyncRef.current?.broadcast(event, payload);
   }, []);
 
   const festival = useActiveFestival({
@@ -979,7 +1280,7 @@ export default function Arena3DPage() {
     prepareShoreLaunchOrigin: () => {
       const activeId = walkingSpectatorIdRef.current ?? currentUserId;
       const walkerMesh =
-        activeId !== null ? charMeshesRef.current.find((m) => m.id === activeId) : null;
+        activeId !== null ? charMeshMapRef.current.get(activeId) ?? null : null;
       const od = oceanDirRef.current;
       const ib = islandBoundsRef.current;
       let startX: number | null = null;
@@ -1012,6 +1313,12 @@ export default function Arena3DPage() {
     currentUserId,
     broadcastRealtimeEvent,
   });
+  isAnyGameOpenRef.current = games.isAnyGameOpen;
+  useEffect(() => {
+    if (games.isAnyGameOpen) {
+      arenaSyncRef.current?.wakeRemote();
+    }
+  }, [games.isAnyGameOpen]);
   const handleGameRealtimeRef = useRef(games.handleRealtimeEvent);
   handleGameRealtimeRef.current = games.handleRealtimeEvent;
   const getLiveGameLobbyRef = useRef(games.getLiveLobby);
@@ -1082,6 +1389,18 @@ export default function Arena3DPage() {
     [islandHouses]
   );
 
+  const villageRowCount = useMemo(() => {
+    const occupiedIndices: number[] = [];
+    for (const h of islandHouses) {
+      const idx = Number(h.plotIndex);
+      if (Number.isInteger(idx) && idx >= 0) {
+        occupiedIndices.push(idx);
+      }
+    }
+    const totalSlots = computeVillageTotalPlotCount(occupiedIndices);
+    return Math.max(1, Math.ceil(totalSlots / 5));
+  }, [islandHouses]);
+
   // ซิงก์สถานะว่าผู้เล่นกำลังทำกิจกรรมหน้าต่างไหนอยู่ ให้เพื่อนเห็นป้ายบนหัวแบบเรียลไทม์!
   useEffect(() => {
     const label = games.activeBusyLabel
@@ -1148,7 +1467,7 @@ export default function Arena3DPage() {
       setIsDrawerOpen(false);
     }
     try {
-      const savedPosStr = localStorage.getItem('waist_spectator_positions');
+      const savedPosStr = localStorage.getItem('waist_spectator_positions_v3');
       if (savedPosStr) {
         savedSpectatorPosRef.current = JSON.parse(savedPosStr);
       }
@@ -1584,6 +1903,8 @@ export default function Arena3DPage() {
       setIsNearQuestBoard(false);
       isNearFortuneRef.current = false;
       setIsNearFortune(false);
+      isNearRealEstateRef.current = false;
+      setIsNearRealEstate(false);
       setFishingResult(null);
       cancelFishing();
     }
@@ -1629,27 +1950,84 @@ export default function Arena3DPage() {
       }
 
       if (event === 'move') {
-        if (typeof payload.userId !== 'number') return;
-        if (payload.userId === walkingSpectatorIdRef.current) return;
-        const prevEntry = remoteSpectatorStateRef.current[payload.userId];
-        remoteSpectatorStateRef.current[payload.userId] = {
-          x: payload.x,
-          y: payload.y ?? 0.2,
-          z: payload.z,
-          prevX: prevEntry ? prevEntry.x : payload.x,
-          prevZ: prevEntry ? prevEntry.z : payload.z,
-          vx: typeof payload.vx === 'number' ? payload.vx : 0,
-          vz: typeof payload.vz === 'number' ? payload.vz : 0,
-          rotY: payload.rotY ?? 0,
-          isWalking: Boolean(payload.isWalking),
-          updatedAt: performance.now(),
+        const movePkt = decodeCompactIslandMove(payload);
+        if (!movePkt) return;
+        if (movePkt.userId === walkingSpectatorIdRef.current) return;
+        const prevSavedY = savedSpectatorPosRef.current[movePkt.userId]?.y ?? 0.2;
+        const resolvedY = typeof movePkt.y === 'number' ? movePkt.y : prevSavedY;
+        islandInterpolatorRef.current.recordMove(
+          { ...movePkt, y: resolvedY },
+          performance.now()
+        );
+        savedSpectatorPosRef.current[movePkt.userId] = {
+          x: movePkt.x,
+          y: resolvedY,
+          z: movePkt.z,
+          rotY: movePkt.rotY ?? 0,
         };
-        savedSpectatorPosRef.current[payload.userId] = {
-          x: payload.x,
-          y: payload.y ?? 0.2,
-          z: payload.z,
-          rotY: payload.rotY ?? 0,
-        };
+      } else if (event === 'hello_reply') {
+        const reply = payload as IslandHelloReplyPacket;
+        let replyUid: number | null = null;
+        if (reply.m) {
+          const movePkt = decodeCompactIslandMove(reply.m);
+          if (movePkt) {
+            replyUid = movePkt.userId;
+            if (movePkt.userId !== walkingSpectatorIdRef.current) {
+              const prevSavedY = savedSpectatorPosRef.current[movePkt.userId]?.y ?? 0.2;
+              const resolvedY = typeof movePkt.y === 'number' ? movePkt.y : prevSavedY;
+              islandInterpolatorRef.current.recordMove(
+                { ...movePkt, y: resolvedY },
+                performance.now()
+              );
+              savedSpectatorPosRef.current[movePkt.userId] = {
+                x: movePkt.x,
+                y: resolvedY,
+                z: movePkt.z,
+                rotY: movePkt.rotY ?? 0,
+              };
+            }
+          }
+        }
+        if (replyUid && replyUid !== walkingSpectatorIdRef.current) {
+          if (Array.isArray(reply.a) && typeof reply.a[0] === 'string' && typeof reply.a[1] === 'string') {
+            const animType = reply.a[0];
+            const label = reply.a[1];
+            const targetUid = replyUid;
+            setPairedActivities((prev) => {
+              const existing = prev[targetUid];
+              if (existing && existing.animType === animType && existing.label === label) {
+                return prev;
+              }
+              const next = { ...prev, [targetUid]: { animType, label } };
+              try {
+                localStorage.setItem(
+                  `waist_paired_activities_${getBangkok7AmDayKey()}`,
+                  JSON.stringify(next)
+                );
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+          }
+          if (
+            Array.isArray(reply.f) &&
+            (reply.f[0] === 'waiting' || reply.f[0] === 'bite' || reply.f[0] === 'reeling')
+          ) {
+            remoteFishingStateRef.current[replyUid] = {
+              phase: reply.f[0],
+              dx: Number(reply.f[1] ?? 0),
+              dz: Number(reply.f[2] ?? 1),
+              updatedAt: performance.now(),
+            };
+          }
+          if (typeof reply.b === 'string' && reply.b.trim()) {
+            remoteBusyStatusRef.current[replyUid] = {
+              label: reply.b.trim(),
+              updatedAt: performance.now(),
+            };
+          }
+        }
       } else if (event === 'guard_eject') {
         if (typeof payload.userId !== 'number') return;
         const ejX = Number(payload.x);
@@ -1657,15 +2035,20 @@ export default function Arena3DPage() {
         const ejZ = Number(payload.z);
         const ejRot = Number(payload.rotY ?? 0);
         savedSpectatorPosRef.current[payload.userId] = { x: ejX, y: ejY, z: ejZ, rotY: ejRot };
-        remoteSpectatorStateRef.current[payload.userId] = {
-          x: ejX,
-          y: ejY,
-          z: ejZ,
-          rotY: ejRot,
-          isWalking: false,
-          updatedAt: performance.now(),
-        };
-        const targetMesh = charMeshesRef.current.find((m) => m.id === payload.userId);
+        islandInterpolatorRef.current.recordMove(
+          {
+            userId: payload.userId,
+            x: ejX,
+            y: ejY,
+            z: ejZ,
+            vx: 0,
+            vz: 0,
+            rotY: ejRot,
+            isWalking: false,
+          },
+          performance.now()
+        );
+        const targetMesh = charMeshMapRef.current.get(payload.userId);
         if (targetMesh) {
           targetMesh.rootGroup.position.set(ejX, ejY, ejZ);
           targetMesh.targetPos.set(ejX, ejY, ejZ);
@@ -1710,9 +2093,11 @@ export default function Arena3DPage() {
       } else if (event === 'status') {
         if (typeof payload.userId !== 'number') return;
         const text = String(payload.statusText || '').trim();
-        const targetMesh = charMeshesRef.current.find((m) => m.id === payload.userId);
-        const bubbleEl = targetMesh?.tagEl?.querySelector('[data-speech-bubble]') as HTMLElement | null;
+        const targetMesh = charMeshMapRef.current.get(payload.userId);
+        const bubbleEl = (targetMesh?.speechBubbleEl ??
+          targetMesh?.tagEl?.querySelector('[data-speech-bubble]')) as HTMLElement | null;
         if (bubbleEl) {
+          if (targetMesh) targetMesh.lastStatusText = text;
           if (text) {
             bubbleEl.textContent = `💬 ${text}`;
             bubbleEl.classList.remove('hidden');
@@ -1875,7 +2260,7 @@ export default function Arena3DPage() {
       } else if (event === 'belly_rub') {
         const targetId = Number(payload.targetUserId);
         if (!targetId) return;
-        const targetMesh = charMeshesRef.current.find((m) => m.id === targetId);
+        const targetMesh = charMeshMapRef.current.get(targetId);
         if (targetMesh) {
           targetMesh.rubbedUntil = performance.now() + 950;
         }
@@ -1958,30 +2343,89 @@ export default function Arena3DPage() {
       }
     };
 
-    // 1. BroadcastChannel สำหรับซิงก์ข้ามแท็บในเบราว์เซอร์เดียวกันทันที (ทำงานได้แม้ไม่ตั้งค่า Supabase)
-    let bc: BroadcastChannel | null = null;
-    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      bc = new BroadcastChannel('waist-arena-local-sync');
-      bc.onmessage = (ev) => {
-        if (ev.data && typeof ev.data.event === 'string') {
-          handleIncomingRealtimeEvent(ev.data.event, ev.data.payload);
-        }
-      };
-      localBroadcastRef.current = bc;
-      if (currentUserIdRef.current && currentUserIdRef.current > 0) {
-        try {
-          bc.postMessage({
-            event: 'tab_takeover',
-            payload: {
-              userId: currentUserIdRef.current,
-              instanceId: clientInstanceIdRef.current,
-              _senderInstance: clientInstanceIdRef.current,
-            },
+    // 1. Dual-layer ArenaRealtimeSync: BroadcastChannel('waist-arena-local-sync') + Singleton Supabase WebSocket ('waist-arena-live')
+    //    พร้อมระบบ Jittered Single-Packet hello_reply (50–350ms) และ Idle Auto-Sleep (3 นาที — ไม่ตัดสายระหว่างแข่งมินิเกม)
+    const IDLE_REALTIME_SLEEP_MS = 3 * 60 * 1000;
+    let idleSleepTimer: ReturnType<typeof setTimeout> | null = null;
+    let effectDestroyed = false;
+
+    const arenaSync = new ArenaRealtimeSync({
+      channelName: 'waist-arena-live',
+      localChannelName: 'waist-arena-local-sync',
+      clientInstanceId: clientInstanceIdRef.current,
+      events: [
+        'move',
+        'hello_reply',
+        'guard_eject',
+        'guard_prank',
+        'status',
+        'activity',
+        'arena_sync',
+        'coin_claimed',
+        'interaction',
+        'fishing',
+        'fishing_fx',
+        'belly_rub',
+        'busy_status',
+        'session_kick',
+        ...ALL_FESTIVAL_REALTIME_EVENTS,
+        ...ALL_GAME_REALTIME_EVENTS,
+      ],
+      onEvent: handleIncomingRealtimeEvent,
+      shouldAllowSleep: () => !isAnyGameOpenRef.current,
+      helloReplyJitter: true,
+      onSubscriptionChange: (subscribed) => {
+        realtimeSubscribedRef.current = subscribed;
+      },
+      onSubscribed: (sendRemoteOnly) => {
+        if (pendingSessionKickRef.current) {
+          const pending = pendingSessionKickRef.current;
+          pendingSessionKickRef.current = null;
+          sendRemoteOnly('session_kick', {
+            userId: pending.userId,
+            sessionToken: pending.sessionToken,
           });
-        } catch {
-          // ignore
         }
-      }
+      },
+      onHelloRequest: (sendRemoteOnly) => {
+        const myId = walkingSpectatorIdRef.current;
+        if (myId === null) return;
+        const myMesh = charMeshMapRef.current.get(myId);
+        if (!myMesh) return;
+        const reply: IslandHelloReplyPacket = {
+          m: encodeCompactIslandMove({
+            userId: myId,
+            x: myMesh.rootGroup.position.x,
+            z: myMesh.rootGroup.position.z,
+            vx: 0,
+            vz: 0,
+            rotY: myMesh.rootGroup.rotation.y,
+            isWalking: false,
+          }),
+          a: [String(myMesh.workoutType || 'cheer'), String(myMesh.activityLabel || '')],
+        };
+        const fPhase = fishingPhaseRef.current;
+        if (fPhase === 'waiting' || fPhase === 'bite' || fPhase === 'reeling') {
+          reply.f = [
+            fPhase,
+            Number(oceanDirRef.current.dx.toFixed(2)),
+            Number(oceanDirRef.current.dz.toFixed(2)),
+          ];
+        }
+        if (myBusyLabelRef.current && currentUserIdRef.current && currentUserIdRef.current > 0) {
+          reply.b = myBusyLabelRef.current;
+        }
+        sendRemoteOnly('hello_reply', reply as Record<string, unknown>);
+      },
+    });
+    arenaSyncRef.current = arenaSync;
+    arenaSync.connect();
+
+    if (currentUserIdRef.current && currentUserIdRef.current > 0) {
+      arenaSync.sendLocalOnly('tab_takeover', {
+        userId: currentUserIdRef.current,
+        instanceId: clientInstanceIdRef.current,
+      });
     }
 
     // ดักจับการเปิดแท็บใหม่ซ้อนในเบราว์เซอร์เดียวกันผ่าน localStorage event
@@ -2024,180 +2468,27 @@ export default function Arena3DPage() {
       }
     }, 5000);
 
+    const FOCUS_FETCH_COOLDOWN_MS = 4000;
     const onVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastArenaFetchAtRef.current < FOCUS_FETCH_COOLDOWN_MS) {
+          return;
+        }
+        lastArenaFetchAtRef.current = now;
         fetchArenaDataRef.current();
+      } else if (document.visibilityState === 'hidden') {
+        flushSavedSpectatorPositions();
       }
+    };
+    const onPageHide = () => {
+      flushSavedSpectatorPositions();
     };
     window.addEventListener('focus', onVisibilityOrFocus);
+    window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
-    // 3. Supabase Realtime สำหรับซิงก์ข้ามเครื่องแบบเสี้ยววินาที
-    //    พร้อมระบบ Idle Hidden-Tab Auto-Sleep (พักสายอัตโนมัติหลังพับจอทิ้งไว้ 3 นาที เพื่อคืนโควตา 200 Connections ของ Supabase Free Tier)
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    const IDLE_REALTIME_SLEEP_MS = 3 * 60 * 1000; // 3 minutes hidden -> sleep WebSocket
-    let supabase: ReturnType<typeof createClient> | null = null;
-    let channel: RealtimeChannel | null = null;
-    let idleSleepTimer: ReturnType<typeof setTimeout> | null = null;
-    let isRealtimeSleeping = false;
-    let effectDestroyed = false;
-
-    const sleepArenaRealtime = () => {
-      if (!supabase && !channel) return;
-      realtimeSubscribedRef.current = false;
-      realtimeChannelRef.current = null;
-      isRealtimeSleeping = true;
-      const oldSb = supabase;
-      const oldCh = channel;
-      supabase = null;
-      channel = null;
-      if (oldSb && oldCh) {
-        void oldSb.removeChannel(oldCh).finally(() => {
-          oldSb.realtime.disconnect();
-        });
-      } else if (oldSb) {
-        oldSb.realtime.disconnect();
-      }
-    };
-
-    const connectArenaRealtime = () => {
-      if (effectDestroyed || !url || !key || supabase || channel) return;
-      isRealtimeSleeping = false;
-
-      supabase = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        realtime: { params: { eventsPerSecond: 40 } },
-      });
-
-      channel = supabase.channel('waist-arena-live', {
-        config: { broadcast: { self: false, ack: false } },
-      });
-
-      channel
-        .on('broadcast', { event: 'move' }, ({ payload }) => handleIncomingRealtimeEvent('move', payload))
-        .on('broadcast', { event: 'guard_eject' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('guard_eject', payload)
-        )
-        .on('broadcast', { event: 'guard_prank' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('guard_prank', payload)
-        )
-        .on('broadcast', { event: 'status' }, ({ payload }) => handleIncomingRealtimeEvent('status', payload))
-        .on('broadcast', { event: 'activity' }, ({ payload }) => handleIncomingRealtimeEvent('activity', payload))
-        .on('broadcast', { event: 'arena_sync' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('arena_sync', payload)
-        )
-        .on('broadcast', { event: 'coin_claimed' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('coin_claimed', payload)
-        )
-        .on('broadcast', { event: 'interaction' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('interaction', payload)
-        )
-        .on('broadcast', { event: 'fishing' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('fishing', payload)
-        )
-        .on('broadcast', { event: 'fishing_fx' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('fishing_fx', payload)
-        )
-        .on('broadcast', { event: 'belly_rub' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('belly_rub', payload)
-        )
-        .on('broadcast', { event: 'busy_status' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('busy_status', payload)
-        )
-        .on('broadcast', { event: 'session_kick' }, ({ payload }) =>
-          handleIncomingRealtimeEvent('session_kick', payload)
-        )
-        .on('broadcast', { event: 'hello' }, () => {
-          const myId = walkingSpectatorIdRef.current;
-          if (myId === null || !channel) return;
-          const myMesh = charMeshesRef.current.find((m) => m.id === myId);
-          if (myMesh) {
-            channel.send({
-              type: 'broadcast',
-              event: 'move',
-              payload: {
-                userId: myId,
-                x: Number(myMesh.rootGroup.position.x.toFixed(2)),
-                y: Number(myMesh.rootGroup.position.y.toFixed(2)),
-                z: Number(myMesh.rootGroup.position.z.toFixed(2)),
-                rotY: Number(myMesh.rootGroup.rotation.y.toFixed(2)),
-                isWalking: false,
-              },
-            });
-            channel.send({
-              type: 'broadcast',
-              event: 'activity',
-              payload: {
-                userId: myId,
-                animType: myMesh.workoutType,
-                label: myMesh.activityLabel,
-              },
-            });
-            if (fishingPhaseRef.current !== 'idle') {
-              channel.send({
-                type: 'broadcast',
-                event: 'fishing',
-                payload: {
-                  userId: myId,
-                  phase: fishingPhaseRef.current,
-                  dx: oceanDirRef.current.dx,
-                  dz: oceanDirRef.current.dz,
-                },
-              });
-            }
-            if (myBusyLabelRef.current && currentUserIdRef.current && currentUserIdRef.current > 0) {
-              channel.send({
-                type: 'broadcast',
-                event: 'busy_status',
-                payload: {
-                  userId: currentUserIdRef.current,
-                  label: myBusyLabelRef.current,
-                },
-              });
-            }
-          }
-        });
-
-      for (const festEvent of ALL_FESTIVAL_REALTIME_EVENTS) {
-        channel.on('broadcast', { event: festEvent }, ({ payload }) =>
-          handleIncomingRealtimeEvent(festEvent, payload)
-        );
-      }
-
-      for (const gameEvent of ALL_GAME_REALTIME_EVENTS) {
-        channel.on('broadcast', { event: gameEvent }, ({ payload }) =>
-          handleIncomingRealtimeEvent(gameEvent, payload)
-        );
-      }
-
-      const activeChannel = channel;
-      activeChannel.subscribe((status) => {
-        if (effectDestroyed || channel !== activeChannel) return;
-        realtimeSubscribedRef.current = status === 'SUBSCRIBED';
-        if (status === 'SUBSCRIBED') {
-          activeChannel.send({ type: 'broadcast', event: 'hello', payload: {} });
-          if (pendingSessionKickRef.current) {
-            const pending = pendingSessionKickRef.current;
-            pendingSessionKickRef.current = null;
-            activeChannel.send({
-              type: 'broadcast',
-              event: 'session_kick',
-              payload: {
-                userId: pending.userId,
-                sessionToken: pending.sessionToken,
-                _senderInstance: clientInstanceIdRef.current,
-              },
-            });
-          }
-        }
-      });
-
-      realtimeChannelRef.current = activeChannel;
-    };
-
-    connectArenaRealtime();
-
+    // 3. Idle Hidden-Tab Auto-Sleep (พักสายอัตโนมัติหลังพับจอทิ้งไว้ 3 นาที เฉพาะตอนไม่ได้เปิดมินิเกม)
     const syncRealtimeIdleSleep = () => {
       if (typeof document === 'undefined') return;
       if (document.visibilityState === 'hidden') {
@@ -2205,7 +2496,7 @@ export default function Arena3DPage() {
           idleSleepTimer = setTimeout(() => {
             idleSleepTimer = null;
             if (!effectDestroyed && document.visibilityState === 'hidden') {
-              sleepArenaRealtime();
+              arenaSync.sleepRemote();
             }
           }, IDLE_REALTIME_SLEEP_MS);
         }
@@ -2214,8 +2505,8 @@ export default function Arena3DPage() {
           clearTimeout(idleSleepTimer);
           idleSleepTimer = null;
         }
-        if (isRealtimeSleeping) {
-          connectArenaRealtime();
+        if (arenaSync.isRemoteSleeping()) {
+          arenaSync.wakeRemote();
         }
       }
     };
@@ -2231,24 +2522,18 @@ export default function Arena3DPage() {
       }
       clearInterval(pollInterval);
       window.removeEventListener('focus', onVisibilityOrFocus);
+      window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('focus', syncRealtimeIdleSleep);
       window.removeEventListener('storage', onStorageChange);
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       document.removeEventListener('visibilitychange', syncRealtimeIdleSleep);
-      if (bc) {
-        bc.close();
-        localBroadcastRef.current = null;
-      }
-      if (supabase && channel) {
-        const oldSb = supabase;
-        const oldCh = channel;
-        realtimeChannelRef.current = null;
-        void oldSb.removeChannel(oldCh).finally(() => {
-          oldSb.realtime.disconnect();
-        });
+      flushSavedSpectatorPositions();
+      arenaSync.dispose();
+      if (arenaSyncRef.current === arenaSync) {
+        arenaSyncRef.current = null;
       }
     };
-  }, [showToast]);
+  }, [showToast, flushSavedSpectatorPositions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2259,8 +2544,9 @@ export default function Arena3DPage() {
       setBkkWeather(nextWeather);
     };
 
-    // Re-evaluate Thai clock dayPhase every minute so dawn/day/dusk/night transitions stay punctual
+    // Re-evaluate Hokkaido JST clock & Thai dayPhase every minute so dawn/day/dusk/night transitions stay punctual
     const syncThaiClockPhase = () => {
+      setHokkaidoTimeJst(getHokkaidoTimeLabelJst());
       const cur = bkkWeatherRef.current;
       if (!cur) return;
       const nextPhase = getBangkokDayPhase();
@@ -2275,6 +2561,7 @@ export default function Arena3DPage() {
       }
     };
 
+    syncThaiClockPhase();
     void syncHokkaidoWeather();
     const weatherTimer = setInterval(syncHokkaidoWeather, 10 * 60 * 1000);
     const clockTimer = setInterval(syncThaiClockPhase, 60 * 1000);
@@ -2320,13 +2607,13 @@ export default function Arena3DPage() {
         const tVal = p.targetVal ?? p.goalWeight;
         const hasOwnVals =
           typeof sVal === 'number' && typeof cVal === 'number' && typeof tVal === 'number';
-        const { pct: sidePct, diffLabel, isInFoodStall } = hasOwnVals
+        const { pct: sidePct, diffLabel } = hasOwnVals
           ? computeGoalProgress(gType, sVal, cVal, tVal)
           : {
             pct: p.sideGoalProgressPct ?? 0,
             diffLabel: p.diffLabel ?? '',
-            isInFoodStall: Boolean(p.isInFoodStall),
           };
+        const isInFoodStall = false;
 
         const stepCount = Math.max(0, Number(p.stepCount ?? 0));
         const stepTarget = Math.max(1000, Number(p.stepTarget ?? seasonStepTarget));
@@ -2392,6 +2679,29 @@ export default function Arena3DPage() {
       );
   }, [competitors, activeSeason]);
 
+  const top7ChaserIdSet = React.useMemo(
+    () => new Set(selectTopActiveStepChasers(rankedPlayers, 7).activeChasers.map((c) => c.id)),
+    [rankedPlayers]
+  );
+
+  const petWalkingUserIds = React.useMemo(() => {
+    const ids = new Set<number>();
+    players.forEach((pl) => {
+      if (pl.isRoaming && top7ChaserIdSet.has(pl.id) && resolvePlayerPetType(pl) !== 'none') {
+        ids.add(pl.id);
+      }
+    });
+    return ids;
+  }, [players, top7ChaserIdSet]);
+
+  const currentUserProfile = players.find((pl) => pl.id === currentUserId) ?? null;
+  const canTogglePetWalk = Boolean(
+    currentUserProfile &&
+    top7ChaserIdSet.has(currentUserProfile.id) &&
+    resolvePlayerPetType(currentUserProfile) !== 'none'
+  );
+  const isCurrentUserWalkingPet = Boolean(canTogglePetWalk && currentUserProfile?.isRoaming);
+
   // ลายเซ็นเฉพาะฟิลด์ที่ส่งผลต่อโมเดลและตำแหน่ง 3D ในสนาม เพื่อไม่ให้ฉาก 3D ถูกรีเซ็ตหากเปลี่ยนแค่แต้มหรือข้อความพูดคุย
   const sceneSignature = React.useMemo(() => {
     return JSON.stringify(
@@ -2436,6 +2746,19 @@ export default function Arena3DPage() {
     );
   }, [players]);
 
+  const rankedPlayersRef = useRef(rankedPlayers);
+  rankedPlayersRef.current = rankedPlayers;
+
+  const sceneIncrementalSyncRef = useRef<{
+    syncPlayers: (
+      nextPlayers: Player[],
+      nextRanked: typeof rankedPlayers,
+      nextPaired: Record<number, { animType: string; label: string }>,
+      nextCurrentUserId: number | null
+    ) => void;
+    syncHouses: (nextHouses: PublicIslandHouse[]) => void;
+  } | null>(null);
+
   const autoFocusedUserIdRef = useRef<number | null>(null);
 
   const resolveCameraTargetMesh = useCallback((preferredPlayerId?: number | null): THREE.Object3D | null => {
@@ -2449,7 +2772,7 @@ export default function Arena3DPage() {
     ];
     for (const cid of candidateIds) {
       if (cid && cid > 0) {
-        const found = meshes.find((m) => m.id === cid);
+        const found = charMeshMapRef.current.get(cid);
         if (found?.rootGroup) {
           return found.rootGroup as THREE.Object3D;
         }
@@ -2460,7 +2783,7 @@ export default function Arena3DPage() {
 
   const focusOnCharacter = useCallback(
     (playerId: number) => {
-      const charObj = charMeshesRef.current.find((c) => c.id === playerId);
+      const charObj = charMeshMapRef.current.get(playerId);
       if (!charObj) return;
       if (cameraModeRef.current === 'follow' || cameraModeRef.current === 'closeup') {
         cameraCtrlRef.current?.setMode(cameraModeRef.current, charObj.rootGroup);
@@ -2468,7 +2791,7 @@ export default function Arena3DPage() {
       }
       const pos = charObj.rootGroup.position;
       cameraLookAtRef.current.set(pos.x, 1.6, pos.z);
-      cameraTargetPosRef.current = new THREE.Vector3(pos.x + 2.5, 5.2, pos.z + 7.5);
+      cameraTargetPosRef.current = new THREE.Vector3(pos.x, 5.4, pos.z + 7.8);
     },
     []
   );
@@ -2481,7 +2804,7 @@ export default function Arena3DPage() {
     }
     if (!initialArenaReady) return;
     if (autoFocusedUserIdRef.current === currentUserId) return;
-    if (charMeshesRef.current.some((c) => c.id === currentUserId)) {
+    if (charMeshMapRef.current.has(currentUserId)) {
       autoFocusedUserIdRef.current = currentUserId;
       focusOnCharacter(currentUserId);
     }
@@ -2499,18 +2822,32 @@ export default function Arena3DPage() {
         return true;
       })
       .slice(0, 6);
-    const padX = Math.min(145, Math.max(115, window.innerWidth / 2 - 12));
-    const padY = Math.min(155, Math.max(125, window.innerHeight / 2 - 12));
-    const x = Math.max(padX, Math.min(window.innerWidth - padX, cx));
-    const y = Math.max(padY, Math.min(window.innerHeight - padY, cy));
+    const headerHeight = headerRef.current
+      ? Math.max(48, Math.round(headerRef.current.getBoundingClientRect().bottom))
+      : 64;
+    const halfSize = 130; // RadialMenu 260px / 2
+    const minX = halfSize + 16;
+    const maxX = window.innerWidth - halfSize - 16;
+    const minY = headerHeight + halfSize + 16;
+    const maxY = window.innerHeight - halfSize - 16;
+    const x = minX <= maxX ? Math.max(minX, Math.min(maxX, cx)) : window.innerWidth / 2;
+    const y =
+      minY <= maxY ? Math.max(minY, Math.min(maxY, cy)) : (headerHeight + window.innerHeight) / 2;
     setRadialMenu({ x, y, options: shuffled });
   }, []);
 
   const openGuardPrankMenu = useCallback((cx: number, cy: number) => {
-    const padX = Math.min(152, Math.max(120, window.innerWidth / 2 - 12));
-    const padY = Math.min(160, Math.max(130, window.innerHeight / 2 - 12));
-    const x = Math.max(padX, Math.min(window.innerWidth - padX, cx));
-    const y = Math.max(padY, Math.min(window.innerHeight - padY, cy));
+    const headerHeight = headerRef.current
+      ? Math.max(48, Math.round(headerRef.current.getBoundingClientRect().bottom))
+      : 64;
+    const halfSize = 143; // GuardPrankMenu 285px / 2
+    const minX = halfSize + 16;
+    const maxX = window.innerWidth - halfSize - 16;
+    const minY = headerHeight + halfSize + 16;
+    const maxY = window.innerHeight - halfSize - 16;
+    const x = minX <= maxX ? Math.max(minX, Math.min(maxX, cx)) : window.innerWidth / 2;
+    const y =
+      minY <= maxY ? Math.max(minY, Math.min(maxY, cy)) : (headerHeight + window.innerHeight) / 2;
     setGuardPrankMenu({ x, y, options: pickRandomGuardPranks(6) });
   }, []);
 
@@ -2689,6 +3026,7 @@ export default function Arena3DPage() {
 
   const openEditModal = useCallback(
     (p: Player) => {
+      clickedPlayerIdRef.current = p.id;
       focusOnCharacter(p.id);
       if (p.role !== 'spectator') {
         setBoardTargetId(p.id);
@@ -2704,19 +3042,33 @@ export default function Arena3DPage() {
     [focusOnCharacter, currentUserId, openWardrobeModal]
   );
 
-  const getOverviewCameraPos = () => {
-    const isPortrait = typeof window !== 'undefined' && window.innerWidth < window.innerHeight;
+  const getOverviewFocusCenterX = () => {
+    if (TYCOON_FEATURE_ENABLED) return 0;
+    return islandBoundsRef.current.centerX;
+  };
+
+  const getOverviewCameraPos = (centerXOverride?: number) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? Math.max(1, window.innerHeight) : 720;
+    const isPortrait = vw < vh;
     if (TYCOON_FEATURE_ENABLED) {
       const extra = Math.min(8, Math.max(0, players.length - 6) * 0.25);
       return isPortrait
         ? new THREE.Vector3(0, 82 + extra, 86 + extra * 0.9)
         : new THREE.Vector3(0, 62 + extra, 66 + extra * 0.85);
     }
-    const extra = Math.min(8, Math.max(0, players.length - 6) * 0.35);
-    const villagePull = islandHouses.length > 4 ? 8 : islandHouses.length > 0 ? 4 : 0;
-    return isPortrait
-      ? new THREE.Vector3(4, 34 + extra + villagePull, 50 + extra * 0.9 + villagePull)
-      : new THREE.Vector3(4, 26 + extra + villagePull, 38 + extra * 0.8 + villagePull);
+    const cx = centerXOverride !== undefined ? centerXOverride : getOverviewFocusCenterX();
+    // Centered Hokkaido Winter Ring-Road Island (164×112):
+    // Locked azimuth = 0 (due South -> due North) at (0, 46, 68) looking at (0, 1.5, 0) so the track sits horizontally parallel to screen edge
+    const aspect = vw / vh;
+    const aspectScale = aspect < 1.55 ? Math.min(1.65, 1.55 / Math.max(0.55, aspect)) : 1.0;
+    const totalPlots = computeVillageTotalPlotCount(islandHouses.map((h) => h.plotIndex));
+    const rowPull = totalPlots > 5 ? 9 : 0;
+    return new THREE.Vector3(
+      cx,
+      (46 + rowPull) * aspectScale,
+      (68 + rowPull * 1.15) * aspectScale
+    );
   };
 
   const handleSwitchCameraMode = useCallback(
@@ -2728,8 +3080,10 @@ export default function Arena3DPage() {
       const ctrl = cameraCtrlRef.current;
       const orbit = controlsRef.current;
       if (nextMode === 'overview') {
-        const overviewPos = getOverviewCameraPos();
-        const overviewTarget = new THREE.Vector3(0, 1.2, 0);
+        clickedPlayerIdRef.current = null;
+        const focusX = getOverviewFocusCenterX();
+        const overviewPos = getOverviewCameraPos(focusX);
+        const overviewTarget = new THREE.Vector3(focusX, TYCOON_FEATURE_ENABLED ? 1.2 : 1.5, 0);
         cameraLookAtRef.current.copy(overviewTarget);
         if (orbit) {
           orbit.enabled = true;
@@ -2791,58 +3145,110 @@ export default function Arena3DPage() {
     container.innerHTML = '';
     labelsContainer.innerHTML = '';
 
-    leaderIdRef.current = rankedPlayers[0]?.id ?? null;
-    loserIdRef.current = rankedPlayers.length > 1 ? rankedPlayers[rankedPlayers.length - 1].id : null;
+    const initialPlayers = playersRef.current;
+    const initialRanked = rankedPlayersRef.current;
+    const initialHouses = islandHousesRef.current;
+
+    leaderIdRef.current = initialRanked[0]?.id ?? null;
+    loserIdRef.current = initialRanked.length > 1 ? initialRanked[initialRanked.length - 1].id : null;
 
     const initWeather = resolveIslandWeatherTargets(
       bkkWeatherRef.current,
       festival.activeWeatherOverrideRef.current
     );
+    const initLightingTarget = resolveIslandLightingTarget({
+      weather: bkkWeatherRef.current,
+      overrideMode: lightingOverrideRef.current,
+      festivalOverride: festival.activeWeatherOverrideRef.current,
+    });
     const scene = new THREE.Scene();
-    const skyColor = new THREE.Color(initWeather.targetHex);
+    const skyColor = new THREE.Color(initLightingTarget.fogColor);
     scene.background = skyColor;
-    scene.fog = new THREE.FogExp2(initWeather.targetHex, initWeather.fogDensity);
+    scene.fog = new THREE.FogExp2(initLightingTarget.fogColor, initLightingTarget.fogDensity);
 
-    const roamingList = players.filter((pl) => pl.isRoaming || pl.role === 'spectator');
+    const roamingList = initialPlayers;
     const laneCount = 7;
-    const classicHalfLen = Math.min(
-      28,
-      Math.max(22, 20 + Math.floor(Math.max(competitors.length, roamingList.length) * 0.25))
-    );
-    const trackStartX = TYCOON_FEATURE_ENABLED ? -40.0 : -classicHalfLen;
-    const trackEndX = TYCOON_FEATURE_ENABLED ? 12.0 : classicHalfLen;
+    const trackStartX = TYCOON_FEATURE_ENABLED ? -40.0 : -24.0;
+    const trackEndX = TYCOON_FEATURE_ENABLED ? 12.0 : 24.0;
     const trackCenterX = (trackStartX + trackEndX) / 2;
     const halfLen = (trackEndX - trackStartX) / 2;
     const sideTrackZ = 0;
-    const trackWidth = TYCOON_FEATURE_ENABLED ? 10.8 : laneCount * 2.2 + 1.2;
+    const trackWidth = TYCOON_FEATURE_ENABLED ? 10.8 : 17.0;
     const arenaClearWidth = trackWidth;
     const foodZoneCenter = TYCOON_FEATURE_ENABLED
       ? { x: -31.5, z: -20.5 }
-      : { x: -halfLen - 11.5, z: 0 };
+      : { x: -58.5, z: -1.0 };
     const onsenCenter = TYCOON_FEATURE_ENABLED
       ? { x: -15.5, z: -20.8 }
-      : { x: -18.5, z: -23.5 };
-    // คำนวณโซนลานกีฬา 2×2 (วอลเลย์บอล / ฟุตบอล / ซูโม่ / เทควันโด / ประติมากรรมน้ำแข็ง)
-    // อ้างอิงจากปลายลู่วิ่ง (trackEndX) พร้อมเว้นทางเดินกว้างรอบทิศ ไม่ซ้อนลู่วิ่ง แท่นผู้พิชิต หรือหมู่บ้าน!
-    const sportsPlazaX = TYCOON_FEATURE_ENABLED ? 27.5 : trackEndX + 18.5;
-    const sportsCourtyardX = TYCOON_FEATURE_ENABLED ? 34.8 : sportsPlazaX + 9.0;
-    const sportsPlazaBackX = TYCOON_FEATURE_ENABLED ? 41.5 : sportsPlazaX + 16.0;
+      : { x: -33.0, z: -37.5 };
+    const lighthousePos = TYCOON_FEATURE_ENABLED
+      ? null
+      : new THREE.Vector3(-65.5, 0, -39.5);
+    // โซนลานกีฬา 2×2 ฝั่งตะวันออก (วอลเลย์บอล / ฟุตบอล / ซูโม่ / เทควันโด / ประติมากรรมน้ำแข็งศูนย์กลาง)
+    const sportsPlazaX = TYCOON_FEATURE_ENABLED ? 27.5 : 50.0;
+    const sportsCourtyardX = TYCOON_FEATURE_ENABLED ? 34.8 : 58.5;
+    const sportsPlazaBackX = TYCOON_FEATURE_ENABLED ? 41.5 : 67.5;
     const specPerSide = Math.max(1, Math.ceil(roamingList.length / 2));
     const specRows = Math.max(1, Math.ceil(specPerSide / 14));
-    const classicIslandMinX = trackStartX - 26.0;
-    const classicIslandMaxX = sportsPlazaBackX + 12.0;
-    const islandCenterX = TYCOON_FEATURE_ENABLED
-      ? 0
-      : (classicIslandMinX + classicIslandMaxX) / 2;
-    const islandW = TYCOON_FEATURE_ENABLED
-      ? 142
-      : classicIslandMaxX - classicIslandMinX;
-    // ขยายความกว้างเกาะเหนือ-ใต้ให้โปร่งสบาย (ขั้นต่ำ 76 หน่วย) เพื่อไม่ให้ซุ้มพักริมหาด บ้านฝั่งเหนือ ออนเซ็น และร้านฝั่งใต้เบียดกัน!
-    const villageExtraRows = islandHouses.length > 4 ? Math.ceil((islandHouses.length - 4) / 4) : 0;
+    const islandCenterX = 0;
+    const islandW = TYCOON_FEATURE_ENABLED ? 142 : 164;
+    // Hokkaido Winter Ring-Road Island (164×112 ศูนย์กลาง (0,0), ขยายขอบเหนือ -Z อัตโนมัติทีละ +16 เมื่อหมู่บ้านมีมากกว่า 1 แถว)
+    const villagePreviewSlots = computeNorthVillageSlotLayouts({
+      houses: initialHouses,
+      onsenCenter,
+      sportsPlazaX,
+      trackStartX,
+    });
+    const baseSouthHalfD = 56;
+    const northMetrics = computeDynamicNorthEdgeMetrics(villagePreviewSlots, baseSouthHalfD);
     const islandD = TYCOON_FEATURE_ENABLED
       ? 108
-      : Math.max(76, trackWidth + 56 + (specRows - 1) * 5.0, 76 + villageExtraRows * 18);
-    islandBoundsRef.current = { centerX: islandCenterX, w: islandW, d: islandD };
+      : northMetrics.northHalfD + baseSouthHalfD;
+    const islandCenterZ = TYCOON_FEATURE_ENABLED
+      ? 0
+      : (baseSouthHalfD - northMetrics.northHalfD) / 2;
+    const islandCornerRadius = TYCOON_FEATURE_ENABLED ? 0 : 24;
+    const walkInset = TYCOON_FEATURE_ENABLED ? 1.8 : 2.6;
+    const outerIslandBounds: WalkBounds = {
+      minX: islandCenterX - islandW / 2,
+      maxX: islandCenterX + islandW / 2,
+      minZ: islandCenterZ - islandD / 2,
+      maxZ: islandCenterZ + islandD / 2,
+      cornerRadius: islandCornerRadius,
+    };
+    const islandWalkBounds: WalkBounds = {
+      minX: outerIslandBounds.minX + walkInset,
+      maxX: outerIslandBounds.maxX - walkInset,
+      minZ: outerIslandBounds.minZ + walkInset,
+      maxZ: outerIslandBounds.maxZ - walkInset,
+      cornerRadius: Math.max(0, islandCornerRadius - walkInset),
+    };
+    // Smooth ground height sampler so players can walk up the broad 11-step wooden snow stairs onto the NW Lighthouse Cape Hill (Y=+3.2)
+    const sampleIslandGroundY = (wx: number, wz: number): number => {
+      if (!lighthousePos) return 0.2;
+      const dx = wx - lighthousePos.x;
+      const dz = wz - lighthousePos.z;
+      // SE wooden stairs vector matching stairDirAngle = atan2(12.2, 10.0) -> (0.7732, 0.6341)
+      const alongStair = dx * 0.7732 + dz * 0.6341;
+      const perpStair = Math.abs(-dx * 0.6341 + dz * 0.7732);
+      if (perpStair <= 2.2 && alongStair >= 5.4 && alongStair <= 13.8) {
+        const t = Math.max(0, Math.min(1, (alongStair - 5.6) / 7.8));
+        return 0.2 + (1 - t) * 3.15;
+      }
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= 10.2 * 10.2) {
+        const dist = Math.sqrt(distSq);
+        if (dist <= 6.0) return 3.35;
+        return 0.2 + ((10.2 - dist) / 4.2) * 3.15;
+      }
+      return 0.2;
+    };
+    islandBoundsRef.current = {
+      centerX: islandCenterX,
+      centerZ: islandCenterZ,
+      w: islandW,
+      d: islandD,
+    };
 
     // Adaptive quality profile (Desktop = High unchanged, iPad = Medium, Mobile = Lite)
     const qCfg = getQualityConfig(qualityMode);
@@ -2968,6 +3374,17 @@ export default function Arena3DPage() {
     rainPoints.visible = initWeather.isRaining;
     scene.add(rainPoints);
 
+    // Dynamic Shader Gradient Sky Dome (smooth 1.5s lerp across day / golden / cozy_night)
+    const pastelSkyDome = buildPastelSkyDome(
+      TYCOON_FEATURE_ENABLED ? 420 : 460,
+      initLightingTarget.skyTopColor,
+      initLightingTarget.skyHorizonColor,
+      initLightingTarget.fogColor
+    );
+    pastelSkyDome.position.set(islandCenterX, 0, islandCenterZ);
+    pastelSkyDome.visible = !initLightingTarget.isFestivalOverride;
+    scene.add(pastelSkyDome);
+
     // Night & Seasonal Festival Sky Controller (pluggable via @/festivals)
     const nightSkyController = createIslandNightSkyController(festival.moduleRef.current, {
       scene,
@@ -2976,45 +3393,67 @@ export default function Arena3DPage() {
       islandD,
       qualityTier: qCfg.tier,
       starCount: qCfg.starCount,
-      initialVisible: initWeather.showNight,
+      initialVisible: initLightingTarget.showNightSky,
     });
 
     const camera = new THREE.PerspectiveCamera(
       TYCOON_FEATURE_ENABLED ? 38 : 45,
       window.innerWidth / window.innerHeight,
       0.1,
-      TYCOON_FEATURE_ENABLED ? 560 : 340
+      TYCOON_FEATURE_ENABLED ? 560 : 720
     );
+    const overviewCenterX = TYCOON_FEATURE_ENABLED ? 0 : islandCenterX;
+    const overviewTargetY = TYCOON_FEATURE_ENABLED ? 1.2 : 1.5;
     if (savedCameraPosRef.current) {
       camera.position.copy(savedCameraPosRef.current);
+      if (!TYCOON_FEATURE_ENABLED && cameraModeRef.current === 'overview') {
+        camera.position.x = cameraLookAtRef.current.x;
+      }
     } else {
-      camera.position.copy(getOverviewCameraPos());
+      camera.position.copy(getOverviewCameraPos(overviewCenterX));
+      cameraLookAtRef.current.set(overviewCenterX, overviewTargetY, 0);
+      camera.lookAt(overviewCenterX, overviewTargetY, 0);
     }
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: qCfg.antialias, alpha: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, qCfg.maxPixelRatio));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = qCfg.shadowType;
+    applyGhibliRendererSettings(renderer, qCfg.maxPixelRatio);
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
+    if (!TYCOON_FEATURE_ENABLED) {
+      // Lock Overview azimuth = 0 (due South -> due North) so the 7-lane track stays strictly horizontal & balanced left-to-right!
+      controls.minAzimuthAngle = 0;
+      controls.maxAzimuthAngle = 0;
+    }
     controls.minDistance = 4.5;
-    controls.maxDistance = TYCOON_FEATURE_ENABLED ? 310 : 210;
+    controls.maxDistance = TYCOON_FEATURE_ENABLED ? 310 : 280;
     controls.target.copy(cameraLookAtRef.current);
     controls.enabled = cameraModeRef.current === 'overview';
+    controls.update();
     controlsRef.current = controls;
 
     const cameraController = new CameraController(camera, renderer.domElement, {
       initialMode: cameraModeRef.current,
       initialPreset: cameraPresetRef.current,
       overviewFov: TYCOON_FEATURE_ENABLED ? 38 : 45,
-      overviewPosition: getOverviewCameraPos(),
-      overviewLookAt: new THREE.Vector3(0, 1.2, 0),
+      overviewPosition: getOverviewCameraPos(overviewCenterX),
+      overviewLookAt: new THREE.Vector3(overviewCenterX, overviewTargetY, 0),
+      ...(!TYCOON_FEATURE_ENABLED
+        ? {
+          minDistance: 4.0,
+          maxDistance: 22.0,
+          initialDistance: 14.5,
+          initialPitchDeg: 34,
+          followFov: 39,
+          targetOffsetY: 1.65,
+          shoulderOffsetX: 0,
+        }
+        : {}),
       onModeChange: (nextMode) => {
         cameraModeRef.current = nextMode;
         setCameraModeUi(nextMode);
@@ -3033,54 +3472,66 @@ export default function Arena3DPage() {
       cameraController.clearCustomOverviewGoal();
     });
 
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xbae6fd, initWeather.targetHemi);
-    hemiLight.position.set(0, 34, 0);
+    // 3-Point Stylized Ni no Kuni Winter Lighting & 164×112 PCFSoft Shadow Rig (controlled via IslandLightingController)
+    const hemiLight = new THREE.HemisphereLight(
+      initLightingTarget.hemiSkyColor,
+      initLightingTarget.hemiGroundColor,
+      initLightingTarget.hemiIntensity
+    );
+    hemiLight.position.set(islandCenterX, 34, islandCenterZ);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(initWeather.targetLightHex, initWeather.targetDir);
-    dirLight.position.set(16, 32, 18);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = qCfg.shadowMapSize;
-    dirLight.shadow.mapSize.height = qCfg.shadowMapSize;
-
-    dirLight.shadow.camera.near = 5;
-    dirLight.shadow.camera.far = 160;
-    const d = Math.max(32, Math.max(islandW, islandD) / 2 + 6);
-    dirLight.shadow.camera.left = -d;
-    dirLight.shadow.camera.right = d;
-    dirLight.shadow.camera.top = d;
-    dirLight.shadow.camera.bottom = -d;
-    dirLight.shadow.bias = -0.0005;
-    scene.add(dirLight);
-
-    // Hokkaido Powder Snow Island Ground Texture (ทุ่งหิมะขาวฟูประกายคริสตัล)
-    const sandCanvas = document.createElement('canvas');
-    sandCanvas.width = 512;
-    sandCanvas.height = 512;
-    const sCtx = sandCanvas.getContext('2d');
-    if (sCtx) {
-      const grad = sCtx.createRadialGradient(256, 256, 70, 256, 256, 350);
-      grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(0.68, '#f0f9ff');
-      grad.addColorStop(1, '#dbeafe');
-      sCtx.fillStyle = grad;
-      sCtx.fillRect(0, 0, 512, 512);
-      for (let i = 0; i < 1800; i++) {
-        const sx = (i * 73) % 512;
-        const sy = (i * 137) % 512;
-        sCtx.fillStyle =
-          i % 3 === 0 ? 'rgba(56, 189, 248, 0.14)' : 'rgba(255, 255, 255, 0.78)';
-        sCtx.fillRect(sx, sy, 2, 2);
-      }
-    }
-    const sandTex = new THREE.CanvasTexture(sandCanvas);
-    sandTex.colorSpace = THREE.SRGBColorSpace;
-
-    const island = new THREE.Mesh(
-      new THREE.BoxGeometry(islandW, 1.1, islandD),
-      new THREE.MeshStandardMaterial({ map: sandTex, roughness: 0.78 })
+    const dirLight = new THREE.DirectionalLight(
+      initLightingTarget.keyColor,
+      initLightingTarget.keyIntensity
     );
-    island.position.set(islandCenterX, -0.55, 0);
+    dirLight.position.set(
+      islandCenterX + initLightingTarget.keyPosition[0],
+      initLightingTarget.keyPosition[1],
+      islandCenterZ + initLightingTarget.keyPosition[2]
+    );
+    dirLight.target.position.set(islandCenterX, 0, islandCenterZ);
+    configureIslandShadowCamera(dirLight, qCfg);
+    scene.add(dirLight, dirLight.target);
+
+    // Cool Rim DirectionalLight (#9ec5f0, intensity 0.40) at (65, 28, -50), castShadow = false
+    const rimLight = new THREE.DirectionalLight(COOL_RIM_LIGHT_COLOR, COOL_RIM_LIGHT_INTENSITY);
+    rimLight.position.set(
+      islandCenterX + COOL_RIM_LIGHT_POSITION[0],
+      COOL_RIM_LIGHT_POSITION[1],
+      islandCenterZ + COOL_RIM_LIGHT_POSITION[2]
+    );
+    rimLight.target.position.set(islandCenterX, 0, islandCenterZ);
+    rimLight.castShadow = false;
+    scene.add(rimLight, rimLight.target);
+
+    const lightingController = new IslandLightingController({
+      scene,
+      hemiLight,
+      dirLight,
+      rimLight,
+      skyDome: pastelSkyDome,
+      skyColor,
+      islandCenterX,
+      islandCenterZ,
+      initialTarget: initLightingTarget,
+    });
+
+    // Hand-Painted Pale-Blue Winter Snow Ground (#e8f2fa) so pure-white (#ffffff) roof snow pops softly on its own
+    const snowGroundTex = createHandPaintedSnowGroundTexture();
+
+    const islandGeo = TYCOON_FEATURE_ENABLED
+      ? new THREE.BoxGeometry(islandW, 1.1, islandD)
+      : createOrganicRoundedIslandGeometry(islandW, islandD, islandCornerRadius, 0.65);
+    const island = new THREE.Mesh(
+      islandGeo,
+      createStylizedToonMaterial({
+        color: snowGroundTex ? 0xffffff : ISLAND_SNOW_GROUND_HEX,
+        map: snowGroundTex,
+        outline: false,
+      })
+    );
+    island.position.set(islandCenterX, TYCOON_FEATURE_ENABLED ? -0.55 : 0, islandCenterZ);
     island.receiveShadow = true;
     scene.add(island);
 
@@ -3115,30 +3566,30 @@ export default function Arena3DPage() {
     trackGeo.setIndex(indices);
     trackGeo.computeVertexNormals();
 
-    // Cleared Hokkaido Alpine Slate-Blue Racing Track + Ice-Crystal Magic Rune Circle
+    // Bright Azure Snow Racing Track (#4d82bd alternating #6296cf, soft white #f4f9ff lanes, no outline)
     const trackCanvas = document.createElement('canvas');
     trackCanvas.width = 1024;
     trackCanvas.height = 1024;
     const tCtx = trackCanvas.getContext('2d');
     if (tCtx) {
-      tCtx.fillStyle = '#1e3a5f';
+      tCtx.fillStyle = '#4d82bd';
       tCtx.fillRect(0, 0, 1024, 1024);
       const lanePx = 1024 / laneCount;
-      // Alternating subtle frost-slate lane stripes so characters & white snow contrast sharply
-      tCtx.fillStyle = '#254773';
+      // Alternating bright winter azure lane stripes
+      tCtx.fillStyle = '#6296cf';
       for (let l = 0; l < laneCount; l += 2) {
         tCtx.fillRect(0, l * lanePx, 1024, lanePx);
       }
-      // Crisp snowy-white lane dividers
-      tCtx.fillStyle = 'rgba(240, 249, 255, 0.82)';
+      // Crisp soft-white snow lane dividers (#f4f9ff)
+      tCtx.fillStyle = '#f4f9ff';
       for (let l = 1; l < laneCount; l++) {
         tCtx.fillRect(0, l * lanePx - 3, 1024, 6);
       }
-      // Glowing Hokkaido Snowflake Magic Rune Circle in the center of the arena
+      // Delicate Hokkaido Snowflake Magic Rune Circle in the center of the arena
       tCtx.save();
       tCtx.translate(512, 512);
       tCtx.scale(Math.min(1, trackWidth / (halfLen * 2)), 1);
-      tCtx.strokeStyle = 'rgba(125, 211, 252, 0.78)';
+      tCtx.strokeStyle = 'rgba(244, 249, 255, 0.78)';
       tCtx.lineWidth = 10;
       tCtx.beginPath();
       tCtx.arc(0, 0, 220, 0, Math.PI * 2);
@@ -3161,18 +3612,24 @@ export default function Arena3DPage() {
 
     const trackMesh = new THREE.Mesh(
       trackGeo,
-      new THREE.MeshStandardMaterial({ map: trackTex, roughness: 0.65, side: THREE.DoubleSide })
+      createStylizedToonMaterial({
+        color: 0xffffff,
+        map: trackTex,
+        outline: false,
+        side: THREE.DoubleSide,
+      })
     );
     trackMesh.receiveShadow = true;
     scene.add(trackMesh);
 
-    // Fluffy White Snowbank Curbs (กองหิมะนูนขนาบขอบลู่วิ่ง)
-    const lineMat = new THREE.MeshBasicMaterial({ color: 0xFFFFFF });
-    const curbMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0xe0f2fe,
-      emissiveIntensity: 0.1,
-      roughness: 0.72,
+    // Fluffy White Snowbank Curbs (กองหิมะนูนขนาบขอบลู่วิ่ง — ปิดเส้นขอบเพื่อให้ลู่ดูละมุน)
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xf4f9ff });
+    setMaterialOutline(lineMat, false);
+    const curbMat = createStylizedToonMaterial({
+      color: 0xf3f8fd,
+      emissive: 0xdff1ff,
+      emissiveIntensity: 0.08,
+      outline: false,
     });
     [
       { offset: -trackWidth / 2, radius: 0.24, mat: curbMat },
@@ -3208,8 +3665,10 @@ export default function Arena3DPage() {
 
     const sqSize = 0.6;
     const rows = Math.floor((trackWidth - 0.4) / sqSize);
-    const blackMat = new THREE.MeshBasicMaterial({ color: 0x18181B });
-    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xFFFFFF });
+    const blackMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf4f9ff });
+    setMaterialOutline(blackMat, false);
+    setMaterialOutline(whiteMat, false);
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < 3; c++) {
         const sq = new THREE.Mesh(
@@ -3231,6 +3690,7 @@ export default function Arena3DPage() {
       palmCrowns,
       otaruLamps,
       onsenSteamPuffs,
+      decorObstacles,
     } = buildFantasyArenaDecor(
       halfLen,
       trackWidth,
@@ -3238,8 +3698,14 @@ export default function Arena3DPage() {
       new THREE.Vector3(1, 0, 0),
       {
         islandCenterX,
+        islandCenterZ,
         islandW,
         islandD,
+        islandCornerRadius,
+        ringRoadLayout: !TYCOON_FEATURE_ENABLED,
+        lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
+        northPineZ: TYCOON_FEATURE_ENABLED ? undefined : northMetrics.northPineZ,
+        northGazeboZ: TYCOON_FEATURE_ENABLED ? undefined : northMetrics.northGazeboZ,
         specRows,
         oceanSegments: qCfg.oceanSegments,
         trackStartX,
@@ -3251,12 +3717,68 @@ export default function Arena3DPage() {
     );
     scene.add(decorGroup);
 
+    // Clean Landmark Tags for West Food Market, North Onsen, and NW Lighthouse Cape (Ring-Road mode)
+    let foodMarketTagEl: HTMLElement | null = null;
+    let onsenTagEl: HTMLElement | null = null;
+    let lighthouseTagEl: HTMLElement | null = null;
+    if (!TYCOON_FEATURE_ENABLED) {
+      foodMarketTagEl = document.createElement('div');
+      foodMarketTagEl.className = 'player-tag cursor-pointer';
+      foodMarketTagEl.onclick = () => {
+        if (walkingSpectatorIdRef.current !== null) {
+          walkTargetRef.current = new THREE.Vector3(foodZoneCenter.x + 9.8, 0.2, foodZoneCenter.z + 1.0);
+        }
+        cameraLookAtRef.current.set(foodZoneCenter.x, 2.8, foodZoneCenter.z);
+        cameraTargetPosRef.current = new THREE.Vector3(foodZoneCenter.x, 12.0, foodZoneCenter.z + 18.0);
+      };
+      foodMarketTagEl.innerHTML = `
+        <div class="player-tag-pill">
+          🍜 ตลาดซัปโปโร<span class="tag-detail"> • ซุ้มอาหารอุ่นใจ</span>
+        </div>
+      `;
+      labelsContainer.appendChild(foodMarketTagEl);
+
+      onsenTagEl = document.createElement('div');
+      onsenTagEl.className = 'player-tag cursor-pointer';
+      onsenTagEl.onclick = () => {
+        if (walkingSpectatorIdRef.current !== null) {
+          walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 10.6);
+        }
+        cameraLookAtRef.current.set(onsenCenter.x, 2.2, onsenCenter.z);
+        cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 12.5, onsenCenter.z + 18.5);
+      };
+      onsenTagEl.innerHTML = `
+        <div class="player-tag-pill">
+          ♨️ ออนเซ็น<span class="tag-detail"> • บ่อน้ำพุร้อน 2 ชั้น</span>
+        </div>
+      `;
+      labelsContainer.appendChild(onsenTagEl);
+
+      if (lighthousePos) {
+        lighthouseTagEl = document.createElement('div');
+        lighthouseTagEl.className = 'player-tag cursor-pointer';
+        lighthouseTagEl.onclick = () => {
+          if (walkingSpectatorIdRef.current !== null) {
+            walkTargetRef.current = new THREE.Vector3(lighthousePos.x + 11.2, 0.2, lighthousePos.z + 9.2);
+          }
+          cameraLookAtRef.current.set(lighthousePos.x, 6.5, lighthousePos.z);
+          cameraTargetPosRef.current = new THREE.Vector3(lighthousePos.x, 18.0, lighthousePos.z + 24.0);
+        };
+        lighthouseTagEl.innerHTML = `
+          <div class="player-tag-pill">
+            🚨 ประภาคาร<span class="tag-detail"> • จุดชมวิวแหลมเหนือ</span>
+          </div>
+        `;
+        labelsContainer.appendChild(lighthouseTagEl);
+      }
+    }
+
     // Outer Island Ring: Grand 40-Tile 3D Tycoon Boardwalk (สร้างเฉพาะเมื่อเปิด TYCOON_FEATURE_ENABLED)
     const islandTycoonBoard = TYCOON_FEATURE_ENABLED
       ? createIslandTycoonBoardController({
-          scene,
-          onSelectTile: (idx) => setTycoonInspectedTile(idx),
-        })
+        scene,
+        onSelectTile: (idx) => setTycoonInspectedTile(idx),
+      })
       : null;
     islandTycoonBoard?.syncTiles(tycoonTilesRef.current, tycoonPlayersRef.current);
     islandTycoonCtrlRef.current = islandTycoonBoard;
@@ -3264,16 +3786,29 @@ export default function Arena3DPage() {
     const stepTrackBannerTagEl = document.createElement('div');
     stepTrackBannerTagEl.className = 'player-tag pointer-events-none';
     stepTrackBannerTagEl.innerHTML = `
-      <div class="bg-[#1e3a5f]/95 text-[#fde047] border-2 border-sky-300 rounded-full px-3 py-0.5 shadow-md text-[10px] font-black whitespace-nowrap">
-        🐾 ลู่วิ่งสัตว์เลี้ยง &amp; ป้าย Top 7 ไล่ล่าเส้นชัย (&lt;100%)
+      <div class="player-tag-pill player-tag-pill--mini">
+        🐾 ลู่วิ่ง Top 7<span class="tag-detail"> • สัตว์เลี้ยงไล่ล่าเส้นชัย</span>
       </div>
     `;
     labelsContainer.appendChild(stepTrackBannerTagEl);
 
     // 3D Golden Finishers 100% Hall-of-Fame Podium right past the Finish Arch!
-    const finishersPodiumPos = new THREE.Vector3(trackEndX + 5.2, 0.12, sideTrackZ);
+    const finishersPodiumPos = new THREE.Vector3(
+      TYCOON_FEATURE_ENABLED ? trackEndX + 5.2 : 30.0,
+      0.12,
+      sideTrackZ
+    );
     const finishersPodiumGroup = new THREE.Group();
     finishersPodiumGroup.position.copy(finishersPodiumPos);
+    if (!TYCOON_FEATURE_ENABLED) {
+      finishersPodiumGroup.scale.set(1.4, 1.38, 1.26);
+    }
+    finishersPodiumGroup.add(
+      createSoftContactShadowMesh(2.25, 2.55, {
+        y: (CONTACT_SHADOW_DEFAULT_Y - finishersPodiumPos.y) / (TYCOON_FEATURE_ENABLED ? 1 : 1.38),
+        opacity: 0.32,
+      })
+    );
     const podiumMarbleMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
     const podiumGoldMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
@@ -3293,18 +3828,11 @@ export default function Arena3DPage() {
     const podCupBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.24, 0.72, 16), podiumGoldMat);
     podCupBowl.position.y = 1.38;
     finishersPodiumGroup.add(podStep1, podStep2, podCupStem, podCupBowl);
+    convertGroupToStylizedToon(finishersPodiumGroup, { outline: true });
     scene.add(finishersPodiumGroup);
 
-    const { activeChasers, finishers } = selectTopActiveStepChasers(rankedPlayers, laneCount);
     const escHtmlTop = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    const finishersSummary =
-      finishers.length > 0
-        ? `🏆 พิชิตเส้นชัย 100% (${finishers.length}): ${finishers
-          .slice(0, 3)
-          .map((f) => `${f.emoji}${escHtmlTop(f.name)}`)
-          .join(' • ')}${finishers.length > 3 ? ` +${finishers.length - 3}` : ''}`
-        : '🏆 แท่นผู้พิชิต 100% (รอแชมป์คนแรก!)';
     const finishersPodiumTagEl = document.createElement('div');
     finishersPodiumTagEl.className = 'player-tag cursor-pointer';
     finishersPodiumTagEl.onclick = () => {
@@ -3316,8 +3844,8 @@ export default function Arena3DPage() {
       );
     };
     finishersPodiumTagEl.innerHTML = `
-      <div class="bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 text-slate-950 border-2 border-white rounded-full px-2.5 py-0.5 shadow-[0_3px_8px_rgba(0,0,0,0.45)] text-[10px] font-black whitespace-nowrap hover:scale-105 transition">
-        ${finishersSummary}
+      <div class="player-tag-pill">
+        🏆 แท่นแชมป์<span class="tag-detail"> • ผู้พิชิต 100%</span>
       </div>
     `;
     labelsContainer.appendChild(finishersPodiumTagEl);
@@ -3330,10 +3858,11 @@ export default function Arena3DPage() {
     const crosswalkGroup = new THREE.Group();
     crosswalkGroup.position.set(crosswalkPt.x, 0.2, crosswalkPt.z);
     crosswalkGroup.rotation.y = crosswalkAngle;
+    const crosswalkStripeW = TYCOON_FEATURE_ENABLED ? 2.6 : 3.4;
     const stripeCount = Math.floor((trackWidth - 0.6) / 0.85);
     for (let s = 0; s < stripeCount; s++) {
       const zOff = (s - (stripeCount - 1) / 2) * 0.85;
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.04, 0.45), whiteMat);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(crosswalkStripeW, 0.04, 0.45), whiteMat);
       stripe.position.set(0, 0, zOff);
       crosswalkGroup.add(stripe);
     }
@@ -3350,6 +3879,7 @@ export default function Arena3DPage() {
       signBoard.position.set(0, 1.8, zSign);
       crosswalkGroup.add(post, signBoard);
     });
+    convertGroupToStylizedToon(crosswalkGroup, { outline: true });
     scene.add(crosswalkGroup);
 
     // Track samples for spectator trespassing detection (เฉพาะช่วงลู่วิ่งระหว่างจุดเริ่มต้นถึงเส้นชัยเท่านั้น)
@@ -3375,12 +3905,14 @@ export default function Arena3DPage() {
       const dxC = pos.x - crosswalkPt.x;
       const dzC = pos.z - crosswalkPt.z;
       const alongCrosswalk = Math.abs(dxC * crosswalkTan.x + dzC * crosswalkTan.z);
-      const onCrosswalk = alongCrosswalk < 1.85;
+      const onCrosswalk = alongCrosswalk < (TYCOON_FEATURE_ENABLED ? 1.85 : 2.1);
       return { onTrack, onCrosswalk, t, pt: trackSamples[nearestIdx] };
     };
 
     // 3D Real-Person Full-Body Arena Guard (พี่ยามคุมลู่สายกิน) หันเฉียง 3/4 มองทางม้าลายและกล้องหลักพร้อมกัน!
-    const guardPostPos = crosswalkPt.clone().addScaledVector(crosswalkNorm, trackWidth / 2 + 1.9);
+    const guardPostPos = crosswalkPt
+      .clone()
+      .addScaledVector(crosswalkNorm, trackWidth / 2 + (TYCOON_FEATURE_ENABLED ? 1.9 : 2.5));
     guardPostPos.y = 0.2;
     const guardIdleRotY = -Math.PI * 0.34;
     const guardParts = buildCustomGuardCharacter('/images/guard_face_tex.jpg');
@@ -3397,8 +3929,8 @@ export default function Arena3DPage() {
       cameraTargetPosRef.current = new THREE.Vector3(gp.x + 1.2, 3.4, gp.z + 5.2);
     };
     guardTagEl.innerHTML = `
-      <div data-guard-badge class="bg-[#18181B] text-[#FFE600] border-2 border-[#FFE600] rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-        🍴 พี่ยามคุมลู่สายกิน (ข้ามเฉพาะทางม้าลาย!)
+      <div data-guard-badge class="player-tag-pill">
+        🍴 พี่ยาม<span class="tag-detail"> • คุมลู่วิ่ง</span>
       </div>
     `;
     labelsContainer.appendChild(guardTagEl);
@@ -3406,129 +3938,260 @@ export default function Arena3DPage() {
     let currentGuardBadgeKey = 'idle';
     let lastGuardWarnAt = 0;
 
-    // 3D Pet Café Building (โซนลานกลางฝั่งซ้ายล่าง — เว้นระยะโปร่งจากแนวคนเดินเล่นและริมหาด!)
-    const cafePos = new THREE.Vector3(-31.5, 0.2, TYCOON_FEATURE_ENABLED ? 20.5 : 23.5);
+    // 3D Pet Café Building (Hero Scale 9.8×8.2, rotY: +1.88 หันเฉียง 3/4 ENE เข้าสนามและถนนจัตุรัส (-50.5, +30.5))
+    const cafeRotY = TYCOON_FEATURE_ENABLED ? 0.28 : 1.88;
+    const cafePos = new THREE.Vector3(
+      TYCOON_FEATURE_ENABLED ? -31.5 : -50.5,
+      TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
+      TYCOON_FEATURE_ENABLED ? 20.5 : 30.5
+    );
     const petCafeGroup = new THREE.Group();
     petCafeGroup.position.copy(cafePos);
-    petCafeGroup.rotation.y = 0.28;
-
-    // Wooden Deck
-    const cafeDeck = new THREE.Mesh(
-      new THREE.BoxGeometry(5.2, 0.22, 4.6),
-      new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.85 })
+    petCafeGroup.rotation.y = cafeRotY;
+    if (!TYCOON_FEATURE_ENABLED) {
+      petCafeGroup.scale.set(1.44, 1.42, 1.42);
+    }
+    petCafeGroup.add(
+      createSoftContactShadowMesh(
+        TYCOON_FEATURE_ENABLED ? 3.2 : 4.25,
+        TYCOON_FEATURE_ENABLED ? 2.85 : 3.65,
+        {
+          y: (CONTACT_SHADOW_DEFAULT_Y - cafePos.y) / (TYCOON_FEATURE_ENABLED ? 1 : 1.42),
+          opacity: 0.34,
+        }
+      )
     );
-    cafeDeck.position.y = 0.11;
-    cafeDeck.receiveShadow = true;
-    petCafeGroup.add(cafeDeck);
 
-    // Warm Cream Café Walls
-    const cafeBody = new THREE.Mesh(
-      new THREE.BoxGeometry(4.2, 2.7, 3.3),
-      new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.7 })
-    );
-    cafeBody.position.set(0, 1.55, -0.35);
-    cafeBody.castShadow = true;
-    cafeBody.receiveShadow = true;
-    petCafeGroup.add(cafeBody);
-
-    // Pitched Cozy Brown Roof + Hokkaido Snow Cap
     const roofSnowMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0xe0f2fe,
-      emissiveIntensity: 0.08,
+      color: ROOF_SNOW_WHITE_HEX,
+      emissive: 0xf4faff,
+      emissiveIntensity: 0.11,
       roughness: 0.72,
     });
-    const cafeRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(3.45, 1.65, 4),
-      new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.65 })
-    );
-    cafeRoof.rotation.y = Math.PI / 4;
-    cafeRoof.position.set(0, 3.65, -0.35);
-    cafeRoof.castShadow = true;
-    const cafeRoofSnow = new THREE.Mesh(new THREE.ConeGeometry(3.32, 0.85, 4), roofSnowMat);
-    cafeRoofSnow.rotation.y = Math.PI / 4;
-    cafeRoofSnow.position.set(0, 4.08, -0.35);
-    petCafeGroup.add(cafeRoof, cafeRoofSnow);
 
-    // Cute Pink-and-White Striped Awning over front entrance
-    for (let i = 0; i < 6; i++) {
-      const stripe = new THREE.Mesh(
-        new THREE.BoxGeometry(0.68, 0.12, 1.05),
+    if (TYCOON_FEATURE_ENABLED) {
+      // Legacy Tycoon-mode Pet Café proportions
+      const cafeDeck = new THREE.Mesh(
+        new THREE.BoxGeometry(5.2, 0.22, 4.6),
+        new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.85 })
+      );
+      cafeDeck.position.y = 0.11;
+      cafeDeck.receiveShadow = true;
+      petCafeGroup.add(cafeDeck);
+
+      const cafeBody = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 2.7, 3.3),
+        new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.7 })
+      );
+      cafeBody.position.set(0, 1.55, -0.35);
+      cafeBody.castShadow = true;
+      cafeBody.receiveShadow = true;
+      petCafeGroup.add(cafeBody);
+
+      const cafeRoof = new THREE.Mesh(
+        new THREE.ConeGeometry(3.45, 1.65, 4),
+        new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.65 })
+      );
+      cafeRoof.rotation.y = Math.PI / 4;
+      cafeRoof.position.set(0, 3.65, -0.35);
+      cafeRoof.castShadow = true;
+      const cafeRoofSnow = new THREE.Mesh(new THREE.ConeGeometry(3.32, 0.85, 4), roofSnowMat);
+      cafeRoofSnow.rotation.y = Math.PI / 4;
+      cafeRoofSnow.position.set(0, 4.08, -0.35);
+      petCafeGroup.add(cafeRoof, cafeRoofSnow);
+
+      for (let i = 0; i < 6; i++) {
+        const stripe = new THREE.Mesh(
+          new THREE.BoxGeometry(0.68, 0.12, 1.05),
+          new THREE.MeshStandardMaterial({
+            color: i % 2 === 0 ? 0xf472b6 : 0xffffff,
+            roughness: 0.5,
+          })
+        );
+        stripe.position.set(-1.7 + i * 0.68, 2.32, 1.65);
+        stripe.rotation.x = 0.28;
+        petCafeGroup.add(stripe);
+      }
+
+      const cafeDoor = new THREE.Mesh(
+        new THREE.BoxGeometry(1.1, 1.85, 0.12),
+        new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.6 })
+      );
+      cafeDoor.position.set(-0.9, 1.12, 1.32);
+      const cafeWindow = new THREE.Mesh(
+        new THREE.BoxGeometry(1.55, 1.15, 0.12),
         new THREE.MeshStandardMaterial({
-          color: i % 2 === 0 ? 0xf472b6 : 0xffffff,
-          roughness: 0.5,
+          color: 0xfef08a,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.55,
+          roughness: 0.2,
         })
       );
-      stripe.position.set(-1.7 + i * 0.68, 2.32, 1.65);
-      stripe.rotation.x = 0.28;
-      petCafeGroup.add(stripe);
-    }
+      cafeWindow.position.set(0.85, 1.45, 1.32);
+      petCafeGroup.add(cafeDoor, cafeWindow);
 
-    // Warm Glowing Café Door & Window
-    const cafeDoor = new THREE.Mesh(
-      new THREE.BoxGeometry(1.1, 1.85, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.6 })
-    );
-    cafeDoor.position.set(-0.9, 1.12, 1.32);
-    const cafeWindow = new THREE.Mesh(
-      new THREE.BoxGeometry(1.55, 1.15, 0.12),
-      new THREE.MeshStandardMaterial({
-        color: 0xfef08a,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 0.55,
-        roughness: 0.2,
-      })
-    );
-    cafeWindow.position.set(0.85, 1.45, 1.32);
-    petCafeGroup.add(cafeDoor, cafeWindow);
-
-    // Giant Glowing Paw Emblem on Roof
-    const pawSign = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.55, 0.55, 0.16, 16),
-      new THREE.MeshStandardMaterial({
+      const pawSign = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.55, 0.55, 0.16, 16),
+        new THREE.MeshStandardMaterial({
+          color: 0xfbcfe8,
+          emissive: 0xf472b6,
+          emissiveIntensity: 0.35,
+        })
+      );
+      pawSign.rotation.x = Math.PI / 2;
+      pawSign.position.set(0, 3.25, 1.2);
+      petCafeGroup.add(pawSign);
+      convertGroupToStylizedToon(petCafeGroup, { outline: true });
+    } else {
+      // Character-Proportional Hand-Painted Toon Pet Café (6.8×5.8 deck, doorway 2.28w×3.25h)
+      const cafeWoodTex = createPaintedWoodTexture();
+      const cafeWinTex = createGlowingWindowTexture();
+      const deckMat = createStylizedToonMaterial({
+        color: cafeWoodTex ? 0xffffff : 0xb97c4c,
+        map: cafeWoodTex,
+        outline: false,
+      });
+      const wallMat = createStylizedToonMaterial({ color: 0xfff8eb, outline: true });
+      const oakMat = createStylizedToonMaterial({
+        color: cafeWoodTex ? 0xd9a773 : 0x8a512a,
+        map: cafeWoodTex,
+        outline: true,
+      });
+      const darkOakMat = createStylizedToonMaterial({ color: 0x5c361d, outline: true });
+      const stoneStepMat = createStylizedToonMaterial({ color: 0xd3dbe6, outline: true });
+      const pinkStripeMat = createStylizedToonMaterial({ color: 0xf472b6, outline: true });
+      const creamStripeMat = createStylizedToonMaterial({ color: 0xfffdf9, outline: true });
+      const glowWinMat = createStylizedToonMaterial({
+        color: cafeWinTex ? 0xfff6d8 : 0xffe49c,
+        map: cafeWinTex,
+        emissive: 0xffbe55,
+        emissiveIntensity: 0.9,
+        outline: false,
+        warmEmissiveRole: 'window',
+      });
+      const pawSignMat = createStylizedToonMaterial({
         color: 0xfbcfe8,
         emissive: 0xf472b6,
         emissiveIntensity: 0.35,
-      })
-    );
-    pawSign.rotation.x = Math.PI / 2;
-    pawSign.position.set(0, 3.25, 1.2);
-    petCafeGroup.add(pawSign);
+        outline: true,
+      });
 
+      const cafeDeck = new THREE.Mesh(createRoundedBoxGeometry(6.8, 0.28, 5.8, 3, 0.08), deckMat);
+      cafeDeck.position.y = 0.14;
+      cafeDeck.receiveShadow = true;
+      petCafeGroup.add(cafeDeck);
+
+      const cafeBody = new THREE.Mesh(createRoundedBoxGeometry(5.8, 3.85, 4.35, 3, 0.14), wallMat);
+      cafeBody.position.set(0, 2.2, -0.35);
+      cafeBody.castShadow = true;
+      cafeBody.receiveShadow = true;
+      petCafeGroup.add(cafeBody);
+
+      // Corner timber pilasters for cozy Hokkaido lodge charm
+      [-2.82, 2.82].forEach((px) => {
+        [-2.42, 1.72].forEach((pz) => {
+          const beam = new THREE.Mesh(createRoundedBoxGeometry(0.24, 3.85, 0.24, 2, 0.05), darkOakMat);
+          beam.position.set(px, 2.2, pz);
+          beam.castShadow = true;
+          petCafeGroup.add(beam);
+        });
+      });
+
+      // Organic Snow-Overhanging Gable Roof (Ni no Kuni winter lodge silhouette)
+      const cafeRoofGroup = createSnowRoofOverhang(6.55, 5.15, 0.92, {
+        roofColorHex: '#9d432c',
+        includeIcicles: true,
+        seed: 712,
+      });
+      cafeRoofGroup.position.set(0, 4.12, -0.35);
+      petCafeGroup.add(cafeRoofGroup);
+
+      // Character-Proportional Entry Doorway (2.28w × 3.25h frame) + Stone Welcome Step
+      const doorFrame = new THREE.Mesh(createRoundedBoxGeometry(2.28, 3.25, 0.22, 2, 0.06), darkOakMat);
+      doorFrame.position.set(-1.35, 1.9, 1.84);
+      const doorLeaf = new THREE.Mesh(createRoundedBoxGeometry(1.98, 3.04, 0.16, 2, 0.05), oakMat);
+      doorLeaf.position.set(-1.35, 1.84, 1.89);
+      const doorGlass = new THREE.Mesh(createRoundedBoxGeometry(1.18, 1.24, 0.08, 2, 0.03), glowWinMat);
+      doorGlass.position.set(-1.35, 2.42, 1.96);
+      const doorKnob = new THREE.Mesh(
+        new THREE.SphereGeometry(0.085, 8, 8),
+        createStylizedToonMaterial({ color: 0xfacc15, outline: false })
+      );
+      doorKnob.position.set(-0.56, 1.62, 2.02);
+      const doorStep = new THREE.Mesh(createRoundedBoxGeometry(2.6, 0.22, 0.85, 2, 0.07), stoneStepMat);
+      doorStep.position.set(-1.35, 0.14, 2.45);
+      petCafeGroup.add(doorFrame, doorLeaf, doorGlass, doorKnob, doorStep);
+
+      // Large Warm Picture Window with timber frame & snowy planter box
+      const winFrame = new THREE.Mesh(createRoundedBoxGeometry(2.15, 1.82, 0.18, 2, 0.05), darkOakMat);
+      winFrame.position.set(1.42, 2.28, 1.84);
+      const winPane = new THREE.Mesh(createRoundedBoxGeometry(1.88, 1.56, 0.12, 2, 0.03), glowWinMat);
+      winPane.position.set(1.42, 2.28, 1.9);
+      const winSill = new THREE.Mesh(createRoundedBoxGeometry(2.3, 0.22, 0.42, 2, 0.05), oakMat);
+      winSill.position.set(1.42, 1.32, 2.0);
+      petCafeGroup.add(winFrame, winPane, winSill);
+
+      // Cute Pink-and-Cream Striped Awning over front façade
+      for (let i = 0; i < 8; i++) {
+        const stripe = new THREE.Mesh(
+          createRoundedBoxGeometry(0.72, 0.15, 1.25, 2, 0.04),
+          i % 2 === 0 ? pinkStripeMat : creamStripeMat
+        );
+        stripe.position.set(-2.52 + i * 0.72, 3.68, 2.26);
+        stripe.rotation.x = 0.26;
+        stripe.castShadow = true;
+        petCafeGroup.add(stripe);
+      }
+
+      // Giant Glowing Paw Emblem on Front Gable
+      const pawSign = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.72, 0.22, 16), pawSignMat);
+      pawSign.rotation.x = Math.PI / 2;
+      pawSign.position.set(0, 4.92, 2.02);
+      petCafeGroup.add(pawSign);
+    }
     scene.add(petCafeGroup);
 
     const cafeTagEl = document.createElement('div');
     cafeTagEl.className = 'player-tag cursor-pointer';
     cafeTagEl.onclick = () => {
-      cameraLookAtRef.current.set(cafePos.x, 1.9, cafePos.z);
-      cameraTargetPosRef.current = new THREE.Vector3(cafePos.x + 2.2, 4.5, cafePos.z + 6.8);
+      cameraLookAtRef.current.set(cafePos.x, 3.0, cafePos.z);
+      cameraTargetPosRef.current = TYCOON_FEATURE_ENABLED
+        ? new THREE.Vector3(cafePos.x, 9.5, cafePos.z + 15.0)
+        : new THREE.Vector3(cafePos.x + 11.5, 9.2, cafePos.z + 9.5);
       if (isNearCafeRef.current) {
         setIsPetCafeOpen(true);
       }
     };
     cafeTagEl.innerHTML = `
-      <div class="bg-gradient-to-r from-pink-500 via-amber-400 to-rose-500 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-        ☕🐾 Pet Café (เดินเข้ามาเล่นกับน้อง!)
+      <div class="player-tag-pill">
+        ☕ Pet Café<span class="tag-detail"> • คาเฟ่สัตว์เลี้ยง</span>
       </div>
     `;
     labelsContainer.appendChild(cafeTagEl);
 
-    // 3D Fortune Teller Booth (ซุ้มโต๊ะแม่หมอพยากรณ์ ลานกลางฝั่งซ้ายล่าง ข้าง Pet Café!)
-    const fortunePos = new THREE.Vector3(-17.5, 0.2, TYCOON_FEATURE_ENABLED ? 20.5 : 23.5);
+    // 3D Fortune Teller Pavilion (Hero Scale r = 4.9 บนจัตุรัสฝั่งใต้ (-35.0, +33.0) rotY: +1.94 หันเฉียง 3/4 เข้าสนาม, scale 1.85)
+    const fortuneRotY = TYCOON_FEATURE_ENABLED ? 0.2 : 1.94;
+    const fortunePos = new THREE.Vector3(
+      TYCOON_FEATURE_ENABLED ? -17.5 : -35.0,
+      TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
+      TYCOON_FEATURE_ENABLED ? 20.5 : 33.0
+    );
     const fortuneBoothController = createFortuneBoothController({
       scene,
       labelsContainer,
       position: fortunePos,
-      rotationY: 0.2,
+      rotationY: fortuneRotY,
+      scale: TYCOON_FEATURE_ENABLED ? 1 : 1.85,
       onSelectBooth: () => {
-        cameraLookAtRef.current.set(fortunePos.x, 1.85, fortunePos.z);
-        cameraTargetPosRef.current = new THREE.Vector3(fortunePos.x + 1.8, 4.2, fortunePos.z + 6.4);
+        cameraLookAtRef.current.set(fortunePos.x, 2.8, fortunePos.z);
+        cameraTargetPosRef.current = TYCOON_FEATURE_ENABLED
+          ? new THREE.Vector3(fortunePos.x, 9.5, fortunePos.z + 14.5)
+          : new THREE.Vector3(fortunePos.x + 10.5, 9.2, fortunePos.z + 9.5);
         setIsFortuneOpen(true);
       },
     });
 
-    // Spacious Hokkaido 2×2 Grand Sports Park on the Right Plaza (`@/games`)
-    // ใช้ sportsPlazaX และ sportsPlazaBackX ที่คำนวณพ้นแนวลู่วิ่ง + แท่นผู้พิชิต 100% ด้านบนแล้ว
+    // Enlarged Hokkaido 2×2 Grand Sports Park Complex on the East Plaza (`@/games`)
     const gameZonesController = createIslandGameZonesController({
       scene,
       labelsContainer,
@@ -3538,13 +4201,53 @@ export default function Arena3DPage() {
       islandD,
       sportsPlazaX,
       sportsPlazaBackX,
+      zoneOverrides: TYCOON_FEATURE_ENABLED
+        ? undefined
+        : {
+          volleyball: {
+            x: 50.0,
+            z: -15.5,
+            proximityRadius: 8.5,
+            scaleX: 15.4 / 13.6,
+            scaleY: 1.24,
+            scaleZ: 10.0 / 8.6,
+          },
+          soccer: {
+            x: 67.5,
+            z: -15.5,
+            proximityRadius: 8.5,
+            scaleX: 16.0 / 14.1,
+            scaleY: 1.24,
+            scaleZ: 10.4 / 9.1,
+          },
+          sumo: {
+            x: 50.0,
+            z: 15.5,
+            rotY: -1.78,
+            proximityRadius: 7.5,
+            scaleX: 1.64,
+            scaleY: 1.48,
+            scaleZ: 1.64,
+          },
+          taekwondo: {
+            x: 67.5,
+            z: 15.5,
+            rotY: -1.92,
+            proximityRadius: 7.5,
+            scaleX: 1.84,
+            scaleY: 1.56,
+            scaleZ: 1.86,
+          },
+        },
       getPlayers: () => playersRef.current,
       getLiveLobby: (gameId) => getLiveGameLobbyRef.current(gameId),
       getWalkingSpectatorId: () => walkingSpectatorIdRef.current,
       isNearZone: (gameId) => isNearGameZoneRef.current(gameId),
       focusCamera: (lookAt, camPos) => {
         cameraLookAtRef.current.copy(lookAt);
-        cameraTargetPosRef.current = camPos;
+        cameraTargetPosRef.current = TYCOON_FEATURE_ENABLED
+          ? camPos
+          : new THREE.Vector3(lookAt.x, camPos.y, camPos.z);
       },
       walkSpectatorTo: (target) => {
         walkTargetRef.current = target;
@@ -3552,11 +4255,25 @@ export default function Arena3DPage() {
       openGame: (opts) => openGameRef.current(opts),
     });
 
-    // 3D Ragnarok Mobile Style Wooden Quest Board (วางไว้ฝั่งใต้โปร่งสบาย ไม่ชนพี่ยามหรือซุ้มแม่หมอ!)
-    const questBoardPos = new THREE.Vector3(-4.5, 0.2, TYCOON_FEATURE_ENABLED ? 18.2 : 21.8);
+    // 3D Ragnarok Mobile Style Hero Wooden Quest Board (Hero Scale 6.4×2.8 บนจัตุรัสฝั่งใต้ (-22.0, +30.5) rotY: 0)
+    const questBoardRotY = TYCOON_FEATURE_ENABLED ? 0.14 : 0;
+    const questBoardPos = new THREE.Vector3(
+      TYCOON_FEATURE_ENABLED ? -4.5 : -22.0,
+      TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
+      TYCOON_FEATURE_ENABLED ? 18.2 : 30.5
+    );
     const questBoardGroup = new THREE.Group();
     questBoardGroup.position.copy(questBoardPos);
-    questBoardGroup.rotation.y = 0.14;
+    questBoardGroup.rotation.y = questBoardRotY;
+    if (!TYCOON_FEATURE_ENABLED) {
+      questBoardGroup.scale.set(1.88, 1.82, 2.08);
+    }
+    questBoardGroup.add(
+      createSoftContactShadowMesh(2.15, 1.05, {
+        y: (CONTACT_SHADOW_DEFAULT_Y - questBoardPos.y) / (TYCOON_FEATURE_ENABLED ? 1 : 1.82),
+        opacity: 0.32,
+      })
+    );
 
     const roWoodDarkMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.82 });
     const roWoodMidMat = new THREE.MeshStandardMaterial({ color: 0x7c4821, roughness: 0.78 });
@@ -3641,6 +4358,7 @@ export default function Arena3DPage() {
     questBoardGroup.traverse((obj) => {
       obj.userData.isQuestBoard = true;
     });
+    convertGroupToStylizedToon(questBoardGroup, { outline: true });
     scene.add(questBoardGroup);
 
     // Pluggable 3D Seasonal Festival World Controller (e.g., floating Krathongs around the island)
@@ -3659,8 +4377,8 @@ export default function Arena3DPage() {
     const questBoardTagEl = document.createElement('div');
     questBoardTagEl.className = 'player-tag pointer-events-none';
     questBoardTagEl.innerHTML = `
-      <div class="bg-gradient-to-r from-[#ffdf6b] via-[#f5a623] to-[#d97706] text-[#3d1b06] border-2 border-[#fff7d6] rounded-xl px-2.5 py-0.5 shadow-[0_3px_0_#5c2d0c,0_4px_10px_rgba(0,0,0,0.5)] text-[10.5px] font-black whitespace-nowrap">
-        📜 กระดานเควส • Mission Board
+      <div class="player-tag-pill">
+        📜 เควส<span class="tag-detail"> • Mission Board</span>
       </div>
     `;
     labelsContainer.appendChild(questBoardTagEl);
@@ -3934,7 +4652,12 @@ export default function Arena3DPage() {
     }
 
     const clouds: THREE.Group[] = [];
-    const cloudMat = new THREE.MeshStandardMaterial({ color: 0xFFFFFF, roughness: 0.9 });
+    const cloudMat = createStylizedToonMaterial({
+      color: 0xffffff,
+      emissive: 0xeaf6ff,
+      emissiveIntensity: 0.18,
+      outline: false,
+    });
     const cloudBoundX = halfLen + 26;
     for (let i = 0; i < 8; i++) {
       const cloud = new THREE.Group();
@@ -3985,6 +4708,8 @@ export default function Arena3DPage() {
     }
 
     const meshes: any[] = [];
+    const meshMap = new Map<number, any>();
+    charMeshMapRef.current = meshMap;
     const trackMarkers: Array<{
       id: number;
       parts: TrackMarkerParts;
@@ -4002,316 +4727,295 @@ export default function Arena3DPage() {
     }> = [];
 
     // ลู่วิ่งก้าวเดิน 7 เลนกลางเกาะ (เฉพาะ Top 7 ที่ยังไม่ถึงเส้นชัย < 100% จัดเรียงเลนสไตล์โอลิมปิกให้ #1 อยู่เลนกลาง!):
-    // - หากผู้เล่นมีสัตว์เลี้ยง -> ส่งน้องสัตว์เลี้ยง 3D ออกมาวิ่งในลู่แทน!
-    // - หากยังไม่มีสัตว์เลี้ยง -> วางป้ายประจำตัว 3D ในลู่แทน!
+    // - หากผู้เล่นมีสัตว์เลี้ยงและไม่ได้กด "พาสัตว์เลี้ยงเดินเล่น" -> ส่งน้องสัตว์เลี้ยง 3D ออกมาวิ่งในลู่แทน!
+    // - หากกด "พาสัตว์เลี้ยงเดินเล่น" หรือยังไม่มีสัตว์เลี้ยง -> ปักป้ายประจำตัว 3D ไว้ในลู่แทน!
     const TOP7_LANE_ORDER = [3, 2, 4, 1, 5, 0, 6];
-    const petRacingUserIds = new Set<number>();
-    activeChasers.forEach((chaser, slotIdx) => {
-      const trueRankIdx = rankedPlayers.findIndex((r) => r.id === chaser.id);
-      const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
-      const pt = trackCurve.getPointAt(t);
-      const tan = trackCurve.getTangentAt(t);
-      const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-      const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
-      const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
-      const laneSpread = laneCenterRatio * (trackWidth - 1.35);
-      const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
-      tokenPos.y = 0.2;
-      const laneFacing = Math.atan2(-tan.z, tan.x);
+    let lastTrackTokensSig = '';
 
-      const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
-      const tokenGroup = new THREE.Group();
-      tokenGroup.position.copy(tokenPos);
-
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: tokenColor,
-        transparent: true,
-        opacity: 0.78,
-        side: THREE.DoubleSide,
-      });
-      const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
-      laneRing.rotation.x = -Math.PI / 2;
-      laneRing.position.y = 0.03;
-      tokenGroup.add(laneRing);
-
-      const resolvedPetType =
-        chaser.equipPetGear && chaser.equipPetGear !== 'pet_none' && chaser.equipPetGear !== 'none'
-          ? chaser.equipPetGear
-          : chaser.petType && chaser.petType !== 'none' && chaser.petType !== 'pet_none'
-            ? chaser.petType
-            : 'none';
-      const runnerPetParts =
-        resolvedPetType !== 'none' ? buildPetMesh(resolvedPetType, chaser.propColors?.pet) : null;
-      let runnerMarkerParts: TrackMarkerParts | null = null;
-
-      if (runnerPetParts) {
-        petRacingUserIds.add(chaser.id);
-        runnerPetParts.petGroup.scale.setScalar(1.42);
-        runnerPetParts.petGroup.rotation.y = laneFacing;
-        tokenGroup.add(runnerPetParts.petGroup);
-      } else {
-        runnerMarkerParts = buildTrackMarkerMesh(
+    const rebuildStepChaserTokens = (
+      nextRanked: typeof rankedPlayers,
+      applyOutlinePass: boolean
+    ) => {
+      const { activeChasers: nextChasers } = selectTopActiveStepChasers(nextRanked, laneCount);
+      const petRacingIds = new Set<number>();
+      const petWalkingTop7Ids = new Set<number>();
+      const sigRows = nextChasers.map((chaser, slotIdx) => {
+        const trueRankIdx = nextRanked.findIndex((r) => r.id === chaser.id);
+        const resolvedPetType = resolvePlayerPetType(chaser);
+        const isPetOutForWalk = Boolean(chaser.isRoaming) && resolvedPetType !== 'none';
+        if (resolvedPetType !== 'none' && !isPetOutForWalk) {
+          petRacingIds.add(chaser.id);
+        } else if (isPetOutForWalk) {
+          petWalkingTop7Ids.add(chaser.id);
+        }
+        return [
+          slotIdx,
+          chaser.id,
+          chaser.name,
+          trueRankIdx,
+          Math.round((chaser.progressRatio ?? 0) * 1000),
+          Math.round(chaser.progressPct ?? 0),
+          chaser.bandColor || chaser.colorHex || '',
+          resolvedPetType,
+          isPetOutForWalk ? 1 : 0,
           chaser.equipMarker || 'marker_wood',
-          chaser.bandColor || chaser.colorHex || '#FFE600'
-        );
-        runnerMarkerParts.group.scale.setScalar(1.02);
-        runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
-        tokenGroup.add(runnerMarkerParts.group);
-      }
-      scene.add(tokenGroup);
-
-      const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
-      const repIcon = runnerPetParts ? '🐾' : '🪧';
-      const pctVal = Math.round(chaser.progressPct ?? 0);
-      const tokenTagEl = document.createElement('div');
-      tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
-      tokenTagEl.onclick = () => {
-        openEditModal(chaser);
-      };
-      tokenTagEl.innerHTML = `
-        <div class="bg-slate-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border-2 border-sky-300 shadow-[0_2px_8px_rgba(0,0,0,0.6)] hover:scale-105 transition">
-          <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-200">
-            ${repIcon} ${rankBadge} ${chaser.emoji} ${escHtmlTop(chaser.name)} <span class="text-emerald-300">${pctVal}%</span>
-          </span>
-        </div>
-      `;
-      labelsContainer.appendChild(tokenTagEl);
-
-      stepChaserTokens.push({
-        id: chaser.id,
-        group: tokenGroup,
-        petParts: runnerPetParts,
-        markerParts: runnerMarkerParts,
-        ringMat,
-        tagEl: tokenTagEl,
-        pos: tokenPos,
+          chaser.propColors?.pet || '',
+        ];
       });
-    });
+      const nextSig = JSON.stringify(sigRows);
+      if (nextSig === lastTrackTokensSig) {
+        return { petRacingUserIds: petRacingIds, petWalkingTop7UserIds: petWalkingTop7Ids };
+      }
+      lastTrackTokensSig = nextSig;
 
-    const foodStallCompetitorList = rankedPlayers.filter((r) => r.isInFoodStall);
-    const sidelineCompetitorList = rankedPlayers.filter((r) => !r.isInFoodStall);
-    const sidelinePerSide = Math.max(1, Math.ceil(sidelineCompetitorList.length / 2));
-    let foodStallIdx = 0;
-    let specIdx = 0;
+      for (const oldTk of stepChaserTokens) {
+        if (oldTk.petParts) oldTk.petParts.petGroup.userData.disposed = true;
+        if (oldTk.markerParts) oldTk.markerParts.group.userData.disposed = true;
+        scene.remove(oldTk.group);
+        disposeObject3D(oldTk.group);
+        oldTk.tagEl.remove();
+      }
+      stepChaserTokens.length = 0;
 
-    players.forEach((p, idx) => {
+      nextChasers.forEach((chaser, slotIdx) => {
+        const trueRankIdx = nextRanked.findIndex((r) => r.id === chaser.id);
+        const t = Math.max(0.05, Math.min(0.94, 0.05 + (chaser.progressRatio ?? 0) * 0.89));
+        const pt = trackCurve.getPointAt(t);
+        const tan = trackCurve.getTangentAt(t);
+        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+        const laneSlot = TOP7_LANE_ORDER[slotIdx] ?? slotIdx % laneCount;
+        const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
+        const laneSpread = laneCenterRatio * (trackWidth - 1.35);
+        const tokenPos = pt.clone().addScaledVector(normal, laneSpread);
+        tokenPos.y = 0.2;
+        const laneFacing = Math.atan2(-tan.z, tan.x);
+
+        const tokenColor = new THREE.Color(chaser.bandColor || chaser.colorHex || '#facc15');
+        const tokenGroup = new THREE.Group();
+        tokenGroup.position.copy(tokenPos);
+
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: tokenColor,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+        });
+        const laneRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 28), ringMat);
+        laneRing.rotation.x = -Math.PI / 2;
+        laneRing.position.y = 0.03;
+        tokenGroup.add(laneRing);
+
+        const resolvedPetType = resolvePlayerPetType(chaser);
+        const isPetOutForWalk = Boolean(chaser.isRoaming) && resolvedPetType !== 'none';
+        const runnerPetParts =
+          resolvedPetType !== 'none' && !isPetOutForWalk
+            ? buildPetMesh(resolvedPetType, chaser.propColors?.pet)
+            : null;
+        let runnerMarkerParts: TrackMarkerParts | null = null;
+
+        if (runnerPetParts) {
+          runnerPetParts.petGroup.scale.setScalar(1.42);
+          runnerPetParts.petGroup.rotation.y = laneFacing;
+          tokenGroup.add(runnerPetParts.petGroup);
+        } else {
+          runnerMarkerParts = buildTrackMarkerMesh(
+            chaser.equipMarker || 'marker_wood',
+            chaser.bandColor || chaser.colorHex || '#FFE600'
+          );
+          runnerMarkerParts.group.scale.setScalar(1.02);
+          runnerMarkerParts.group.rotation.y = -Math.PI * 0.4;
+          tokenGroup.add(runnerMarkerParts.group);
+        }
+        if (applyOutlinePass) {
+          applySceneOutlineSafetyPass(tokenGroup);
+        }
+        scene.add(tokenGroup);
+
+        const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
+        const repIcon = runnerPetParts ? '🐾' : isPetOutForWalk ? '🚩' : '🪧';
+        const pctVal = Math.round(chaser.progressPct ?? 0);
+        const tokenTagEl = document.createElement('div');
+        tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
+        const chaserId = chaser.id;
+        tokenTagEl.onclick = () => {
+          const latestP = meshMap.get(chaserId)?.player ?? chaser;
+          openEditModal(latestP);
+        };
+        tokenTagEl.innerHTML = `
+          <div class="player-tag-pill player-tag-pill--mini">
+            <span class="player-tag-rank">${repIcon} ${rankBadge}</span>
+            <span class="font-[family-name:var(--font-kanit)]">${escHtmlTop(chaser.name)}</span>
+            <span class="tag-detail player-tag-pct">${pctVal}%</span>
+          </div>
+        `;
+        labelsContainer.appendChild(tokenTagEl);
+
+        stepChaserTokens.push({
+          id: chaser.id,
+          group: tokenGroup,
+          petParts: runnerPetParts,
+          markerParts: runnerMarkerParts,
+          ringMat,
+          tagEl: tokenTagEl,
+          pos: tokenPos,
+        });
+      });
+
+      return { petRacingUserIds: petRacingIds, petWalkingTop7UserIds: petWalkingTop7Ids };
+    };
+
+    const escapeTagHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    const computePlayerModelKey = (
+      p: Player,
+      activePropType: string,
+      netPower: number,
+      isPetRacingOnTrack: boolean
+    ) => {
+      const powerTier =
+        netPower >= 6 ? 2 : netPower >= 3 ? 1 : netPower <= -6 ? -2 : netPower <= -3 ? -1 : 0;
+      return JSON.stringify([
+        p.role || 'competitor',
+        p.species || 'bunny',
+        p.breed || '',
+        p.colorHex || '',
+        p.bandColor || '',
+        p.equipHat || 'none',
+        p.equipFace || 'face_none',
+        p.equipArmor || 'armor_none',
+        p.equipWeapon || 'weapon_none',
+        p.equipWings || 'wings_none',
+        p.equipAura || 'aura_none',
+        p.equipMount || 'mount_none',
+        p.equipPetGear || '',
+        p.petType || 'none',
+        Boolean(p.isRoaming),
+        p.propColors || null,
+        activePropType,
+        powerTier,
+        isPetRacingOnTrack,
+      ]);
+    };
+
+    const buildPlayerMeshEntry = (params: {
+      p: Player;
+      idx: number;
+      specSlot: number;
+      totalRoamers: number;
+      rankedInfo: (typeof rankedPlayers)[number] | undefined;
+      rankIndex: number;
+      rankedCount: number;
+      dailyAct: { animType: string; label: string } | undefined;
+      petRacingUserIds: Set<number>;
+      petWalkingTop7UserIds: Set<number>;
+      townSpawnMap: ReturnType<typeof computeIslandTownSpawnPositions> | null;
+      activeCurrentUserId: number | null;
+      preservePose?: { pos: THREE.Vector3; rotY: number };
+      applyOutlinePass?: boolean;
+    }) => {
+      const {
+        p,
+        idx,
+        specSlot,
+        totalRoamers,
+        rankedInfo,
+        rankIndex,
+        rankedCount,
+        dailyAct,
+        petRacingUserIds,
+        petWalkingTop7UserIds,
+        townSpawnMap,
+        activeCurrentUserId,
+        preservePose,
+        applyOutlinePass = false,
+      } = params;
       const isLegacySpectator = p.role === 'spectator';
-      const isRoamingCompetitor = Boolean(!isLegacySpectator && p.isRoaming);
-      const isBeachWalker = isLegacySpectator || isRoamingCompetitor;
-      const rankedInfo = !isLegacySpectator ? rankedPlayers.find((r) => r.id === p.id) : undefined;
-      const rankIndex = !isLegacySpectator ? rankedPlayers.findIndex((r) => r.id === p.id) : -1;
+      const isBeachWalker = true;
+      const isWalkingPetFromTrack = petWalkingTop7UserIds.has(p.id);
       const isTop7 = !isLegacySpectator && rankIndex >= 0 && rankIndex < 7;
       const isMiniRank = !isLegacySpectator && !isTop7;
       const rankScale = isMiniRank ? 0.88 : 1.0;
-      const isInFoodStall = Boolean(!isLegacySpectator && rankedInfo?.isInFoodStall);
       const style = STYLES[idx % STYLES.length];
 
-      const indexInRoamers = isBeachWalker ? Math.max(0, roamingList.findIndex((pl) => pl.id === p.id)) : 0;
-      const customPair = isBeachWalker ? pairedActivities[p.id] : undefined;
-      const dailyAct = isBeachWalker
-        ? customPair ||
-        getDailySpectatorActivity(
-          p.id,
-          p.workoutType,
-          Math.max(1, roamingList.length),
-          indexInRoamers
-        )
-        : null;
-
-      let slackerAct: ReturnType<typeof getFoodStallSlackerActivity> | null = null;
-      let laneTargetPos = new THREE.Vector3(0, 0.2, 0);
-      let laneFacingY = 0;
-      let laneTrackT = 0.5;
-
-      if (!isLegacySpectator) {
-        if (isInFoodStall) {
-          const slot = foodStallIdx++;
-          slackerAct = getFoodStallSlackerActivity(p.id, slot);
-          const perRow = 4;
-          const row = Math.floor(slot / perRow);
-          const col = slot % perRow;
-          const countInThisRow = Math.min(perRow, foodStallCompetitorList.length - row * perRow);
-          const zSpan = 6.2;
-          const zOff =
-            countInThisRow > 1
-              ? (col / (countInThisRow - 1) - 0.5) * zSpan
-              : (slot % 2 === 0 ? -1 : 1) * 1.6;
-          const xPos = foodZoneCenter.x + 3.6 - row * 2.4;
-          laneTargetPos.set(xPos, 0.2, foodZoneCenter.z + zOff);
-          laneFacingY = -Math.PI * 0.62;
-          laneTrackT = 0.12;
-        } else {
-          laneTrackT = Math.max(0.08, Math.min(0.92, 0.08 + (rankedInfo?.progressRatio ?? 0) * 0.84));
-          const pt = trackCurve.getPointAt(laneTrackT);
-          const tan = trackCurve.getTangentAt(laneTrackT);
-          const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-          const laneSlot =
-            rankIndex >= 0 && rankIndex < TOP7_LANE_ORDER.length
-              ? TOP7_LANE_ORDER[rankIndex]
-              : Math.max(0, rankIndex) % laneCount;
-          const laneCenterRatio = (laneSlot + 0.5) / laneCount - 0.5;
-          const laneSpread = laneCenterRatio * (trackWidth - 1.5);
-          laneTargetPos.copy(pt).addScaledVector(normal, laneSpread);
-          laneTargetPos.y = 0.2;
-          laneFacingY = Math.atan2(-tan.z, tan.x);
-        }
-      }
-
-      const escapeHtml = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-      // คำนวณช่องยืนของผู้เล่นนอกลู่วิ่งสัตว์เลี้ยง:
-      // - โหมด Tycoon: ยืนบนช่องจังหวัดของกระดานเกมเศรษฐีรอบเกาะ
-      // - โหมดปกติ: ยืนเชียร์น้องสัตว์เลี้ยงขนาบขอบลู่วิ่งทั้งสองฝั่ง (เว้นช่องทางม้าลายและป้อมพี่ยาม)
-      let myBoardSlot = { x: laneTargetPos.x, y: 0.46, z: laneTargetPos.z, facingY: laneFacingY };
-      let myTileIdx = 0;
-      let mySidelineSlot = { x: laneTargetPos.x, y: 0.2, z: laneTargetPos.z, facingY: laneFacingY };
-      if (!isLegacySpectator && !isInFoodStall) {
-        if (TYCOON_FEATURE_ENABLED) {
-          const myTycoon = tycoonPlayersRef.current.find((tp) => tp.userId === p.id);
-          myTileIdx = myTycoon ? myTycoon.currentTile : 0;
-          const boardOccupants = players
-            .filter((peer) => {
-              if (peer.role === 'spectator') return false;
-              const rPeer = rankedPlayers.find((r) => r.id === peer.id);
-              if (rPeer?.isInFoodStall) return false;
-              const tpPeer = tycoonPlayersRef.current.find((tp) => tp.userId === peer.id);
-              return (tpPeer ? tpPeer.currentTile : 0) === myTileIdx;
-            })
-            .sort((a, b) => a.id - b.id);
-          const slotIdx = Math.max(0, boardOccupants.findIndex((peer) => peer.id === p.id));
-          myBoardSlot = getIslandPawnBoardSlotPos(myTileIdx, slotIdx, Math.max(1, boardOccupants.length));
-        } else {
-          const sidelineRankSlot = Math.max(
-            0,
-            sidelineCompetitorList.findIndex((r) => r.id === p.id)
-          );
-          const side = sidelineRankSlot % 2 === 0 ? 1 : -1;
-          const sideIdx = Math.floor(sidelineRankSlot / 2);
-          const maxPerRow = 12;
-          const row = Math.floor(sideIdx / maxPerRow);
-          const idxInRow = sideIdx % maxPerRow;
-          const rowTotal = Math.min(maxPerRow, Math.max(1, sidelinePerSide - row * maxPerRow));
-          const leftCount = Math.ceil(rowTotal / 2);
-          const rightCount = rowTotal - leftCount;
-          const leftMinX = trackStartX + 2.2;
-          const leftMaxX = trackCenterX - 3.6;
-          const rightMinX = trackCenterX + 3.6;
-          const rightMaxX = trackEndX - 2.2;
-          let sx = trackCenterX;
-          if (idxInRow < leftCount) {
-            const u = leftCount > 1 ? idxInRow / (leftCount - 1) : 0.5;
-            sx = leftMinX + u * (leftMaxX - leftMinX);
-          } else {
-            const rIdx = idxInRow - leftCount;
-            const u = rightCount > 1 ? rIdx / (rightCount - 1) : 0.5;
-            sx = rightMinX + u * (rightMaxX - rightMinX);
-          }
-          const sz = side * (trackWidth / 2 + 2.15 + row * 2.5);
-          mySidelineSlot = {
-            x: sx,
-            y: 0.2,
-            z: sz,
-            facingY: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
-          };
-        }
-      }
-
-      // เมื่อผู้เล่นกด "🚩 เดินเล่น" ออกมานอกลู่ -> ปักป้าย 3D ประจำตัวจองไว้บนจุดเชียร์/ช่องกระดานของตัวเอง!
-      if (isRoamingCompetitor && !isInFoodStall) {
-        const markerParts = buildTrackMarkerMesh(
-          p.equipMarker || 'marker_wood',
-          p.bandColor || p.colorHex || '#FFE600'
-        );
-        const signPos = TYCOON_FEATURE_ENABLED
-          ? new THREE.Vector3(myBoardSlot.x, myBoardSlot.y - 0.14, myBoardSlot.z)
-          : new THREE.Vector3(mySidelineSlot.x, mySidelineSlot.y, mySidelineSlot.z);
-        markerParts.group.position.copy(signPos);
-        markerParts.group.scale.setScalar(0.88);
-        markerParts.group.rotation.y = -Math.PI * 0.42;
-        markerParts.group.userData.markerOwnerId = p.id;
-        markerParts.group.traverse((ch) => {
-          ch.userData.markerOwnerId = p.id;
-        });
-        scene.add(markerParts.group);
-
-        const tileDef = TYCOON_BOARD_TILES[myTileIdx] || TYCOON_BOARD_TILES[0];
-        const markerTagEl = document.createElement('div');
-        markerTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
-        markerTagEl.onclick = () => {
-          focusOnCharacter(p.id);
-        };
-        const slotBadgeHtml = TYCOON_FEATURE_ENABLED
-          ? ` • <span data-roam-tile class="text-cyan-300">#${myTileIdx} ${escapeHtml(tileDef.shortName)}</span>`
-          : '';
-        markerTagEl.innerHTML = `
-          <div class="bg-amber-950/92 rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border border-amber-300 shadow-md hover:scale-105 transition">
-            <span class="font-[family-name:var(--font-kanit)] font-extrabold text-[9.5px] text-amber-200">
-              🚩 ปักป้าย ${p.emoji} ${escapeHtml(p.name)}${slotBadgeHtml}
-            </span>
-          </div>
-        `;
-        labelsContainer.appendChild(markerTagEl);
-        trackMarkers.push({
-          id: p.id,
-          parts: markerParts,
-          tagEl: markerTagEl,
-          pos: signPos,
-        });
-      }
-
-      let targetPos = laneTargetPos.clone();
-      let facingY = laneFacingY;
-
-      if (isBeachWalker) {
-        const currentSpec = specIdx++;
-        const side = currentSpec % 2 === 0 ? 1 : -1;
-        const sideIdx = Math.floor(currentSpec / 2);
+      let targetPos: THREE.Vector3;
+      let facingY: number;
+      if (preservePose) {
+        targetPos = preservePose.pos.clone();
+        facingY = preservePose.rotY;
+      } else {
+        const localSpecPerSide = Math.max(1, Math.ceil(totalRoamers / 2));
+        const side = specSlot % 2 === 0 ? 1 : -1;
+        const sideIdx = Math.floor(specSlot / 2);
         const maxPerRow = 10;
         const row = Math.floor(sideIdx / maxPerRow);
         const idxInRow = sideIdx % maxPerRow;
-        const rowTotal = Math.min(maxPerRow, Math.max(1, specPerSide - row * maxPerRow));
+        const rowTotal = Math.min(maxPerRow, Math.max(1, localSpecPerSide - row * maxPerRow));
         const staggerT = (row % 2) * 0.03;
-        const defaultT = isRoamingCompetitor
-          ? Math.max(0.08, Math.min(0.92, laneTrackT))
-          : Math.min(
-            0.94,
-            0.06 + staggerT + (rowTotal > 1 ? idxInRow / (rowTotal - 1) : 0.5) * 0.86
-          );
-        const ptX = trackStartX + 2.0 + defaultT * (trackEndX - trackStartX - 2.0);
-        const baseDist = TYCOON_FEATURE_ENABLED ? 3.4 : 4.9;
-        const dist = trackWidth / 2 + baseDist + row * 2.6;
-        targetPos.set(ptX, 0.2, side * dist);
+        const defaultT = Math.min(
+          0.94,
+          0.06 + staggerT + (rowTotal > 1 ? idxInRow / (rowTotal - 1) : 0.5) * 0.86
+        );
+        let ptX = trackStartX + 2.0 + defaultT * (trackEndX - trackStartX - 2.0);
+        let targetZ: number;
         facingY = side > 0 ? -Math.PI * 0.36 : -Math.PI * 0.56;
-      } else if (!isInFoodStall) {
         if (TYCOON_FEATURE_ENABLED) {
-          // วางตัวละคร 3D จริงของผู้เล่นลงบนช่องกระดานเกมเศรษฐีรอบเกาะ!
-          targetPos.set(myBoardSlot.x, myBoardSlot.y, myBoardSlot.z);
-          facingY = myBoardSlot.facingY;
+          const dist = trackWidth / 2 + 3.4 + row * 2.6;
+          targetZ = side * dist;
         } else {
-          // วางตัวละครผู้เล่นยืนเชียร์น้องสัตว์เลี้ยงข้างขอบลู่วิ่งทั้งสองฝั่ง!
-          targetPos.set(mySidelineSlot.x, mySidelineSlot.y, mySidelineSlot.z);
-          facingY = mySidelineSlot.facingY;
+          const townSpot = townSpawnMap?.get(p.id);
+          if (townSpot) {
+            ptX = townSpot.x;
+            targetZ = townSpot.z;
+            facingY = townSpot.facingY;
+          } else {
+            ptX = -8.0;
+            targetZ = 19.5;
+            facingY = 1.57;
+          }
+        }
+        targetPos = new THREE.Vector3(ptX, sampleIslandGroundY(ptX, targetZ), targetZ);
+
+        // Restore saved walked position ONLY for the active player or friends who moved live in this session;
+        // all other characters always use the wide distributed Hokkaido Living Town positions (zero stale clumping!).
+        const liveRemoteMoved = Boolean(islandInterpolatorRef.current.getSample(p.id));
+        const allowSavedRestore =
+          TYCOON_FEATURE_ENABLED ||
+          (activeCurrentUserId !== null && p.id === activeCurrentUserId) ||
+          liveRemoteMoved;
+        const savedPos = allowSavedRestore ? savedSpectatorPosRef.current[p.id] : undefined;
+        if (savedPos) {
+          let safeZ = savedPos.z;
+          if (
+            savedPos.x > trackStartX - 1.0 &&
+            savedPos.x < trackEndX + 1.0 &&
+            Math.abs(safeZ - sideTrackZ) < trackWidth / 2 + 0.8
+          ) {
+            safeZ =
+              safeZ >= sideTrackZ
+                ? sideTrackZ + trackWidth / 2 + 2.4
+                : sideTrackZ - trackWidth / 2 - 2.4;
+          }
+          const clampedSaved = clampPointToRoundedBounds(savedPos.x, safeZ, islandWalkBounds);
+          targetPos.set(clampedSaved.x, sampleIslandGroundY(clampedSaved.x, clampedSaved.z), clampedSaved.z);
+          facingY = savedPos.rotY;
         }
       }
 
-      const activePropType = dailyAct
-        ? dailyAct.animType
-        : slackerAct
-          ? slackerAct.animType
-          : '';
+      const activePropType = dailyAct ? dailyAct.animType : '';
       const initialBellyScale = rankedInfo?.bellyScale ?? p.bmiBellyScale ?? 1;
       const initialMuscleScale = rankedInfo?.muscleScale ?? 1;
       const powerMeta = !isLegacySpectator
         ? resolvePowerBoostMeta(p.cheerCount ?? 0, p.temptCount ?? 0)
         : null;
+      const netPower = powerMeta ? powerMeta.netPower : 0;
       const charParts = buildCharacterMesh({
         colorHex: p.colorHex || style.bodyColor,
         accessory: 'none',
         bandColor: p.bandColor || style.bandColor,
         bellyScale: initialBellyScale,
         muscleScale: initialMuscleScale,
-        showDumbbells: !isBeachWalker && !isInFoodStall && p.goalType === 'muscle_gain',
+        showDumbbells: false,
         spectatorProp: activePropType,
         species: p.breed || p.species || 'bunny',
         equipHat: p.equipHat || 'none',
@@ -4322,30 +5026,11 @@ export default function Arena3DPage() {
         equipAura: p.equipAura || 'aura_none',
         equipMount: p.equipMount || 'mount_none',
         propColors: p.propColors,
-        animMode: isBeachWalker || isInFoodStall ? 'spectator' : 'run',
+        animMode: 'spectator',
         animSeed: idx,
-        netPower: powerMeta ? powerMeta.netPower : 0,
+        netPower,
       });
       const { rootGroup, bounceGroup, bodyMesh, legL, legR, armL, armR, normalEyes, happyFace, angryFace } = charParts;
-      const savedPos = isBeachWalker ? savedSpectatorPosRef.current[p.id] : undefined;
-      if (savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.z)) {
-        let safeZ = savedPos.z;
-        if (
-          savedPos.x > trackStartX - 1.0 &&
-          savedPos.x < trackEndX + 1.0 &&
-          Math.abs(safeZ - sideTrackZ) < trackWidth / 2 + 0.8
-        ) {
-          safeZ = safeZ >= sideTrackZ ? sideTrackZ + trackWidth / 2 + 2.4 : sideTrackZ - trackWidth / 2 - 2.4;
-        }
-        targetPos.set(
-          Math.max(islandCenterX - islandW / 2 + 2.0, Math.min(islandCenterX + islandW / 2 - 2.0, savedPos.x)),
-          0.2,
-          Math.max(-(islandD / 2 - 2.0), Math.min(islandD / 2 - 2.0, safeZ))
-        );
-        if (Number.isFinite(savedPos.rotY)) {
-          facingY = savedPos.rotY;
-        }
-      }
       rootGroup.position.copy(targetPos);
       rootGroup.rotation.y = facingY;
       if (rankScale !== 1.0) {
@@ -4354,169 +5039,68 @@ export default function Arena3DPage() {
       rootGroup.userData.playerId = p.id;
       rootGroup.userData.riderGroup = charParts.riderGroup;
 
-      const petType =
-        p.equipPetGear && p.equipPetGear !== 'pet_none'
-          ? p.equipPetGear
-          : !isLegacySpectator
-            ? p.petType || 'none'
-            : 'none';
+      const petType = !isLegacySpectator ? resolvePlayerPetType(p) : 'none';
       const isPetRacingOnTrack = petRacingUserIds.has(p.id);
-      const petParts = !isPetRacingOnTrack ? buildPetMesh(petType, p.propColors?.pet) : null;
+      const petParts =
+        !isPetRacingOnTrack && petType !== 'none' ? buildPetMesh(petType, p.propColors?.pet) : null;
       if (petParts) {
         rootGroup.add(petParts.petGroup);
         if (petParts.leashMesh) rootGroup.add(petParts.leashMesh);
       }
-
-      if (!isBeachWalker && powerMeta) {
-        if (powerMeta.netPower > 0) {
-          const fireCount = Math.min(12, powerMeta.netPower);
-          for (let fi = 0; fi < fireCount; fi++) {
-            const fl = buildFireEmberPileMesh(fi);
-            fl.scale.setScalar(1.3);
-            const ring = Math.floor(fi / 4);
-            const angle = (fi % 4) * 0.65 - 0.95;
-            fl.position.set(
-              -0.35 + Math.cos(angle) * (0.62 + ring * 0.36),
-              0,
-              -1.0 - Math.sin(angle) * 0.32 - ring * 0.28
-            );
-            rootGroup.add(fl);
-          }
-        } else if (powerMeta.netPower < 0) {
-          const foodCount = Math.min(20, Math.abs(powerMeta.netPower));
-          for (let di = 0; di < foodCount; di++) {
-            const fd = buildFoodPileMesh(di);
-            fd.scale.setScalar(1.45);
-            const layer = Math.floor(di / 4);
-            const slot = di % 4;
-            fd.position.set(
-              -0.35 + (slot - 1.5) * 0.36,
-              layer * 0.2,
-              1.1 + (slot % 2) * 0.34
-            );
-            rootGroup.add(fd);
-          }
-        }
+      if (applyOutlinePass) {
+        applySceneOutlineSafetyPass(rootGroup);
       }
 
       scene.add(rootGroup);
 
       const tagEl = document.createElement('div');
-      tagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
+      tagEl.className = 'player-tag player-tag-compact cursor-pointer flex flex-col items-center';
+      const playerId = p.id;
       tagEl.onclick = () => {
-        if (p.role !== 'spectator') {
-          openEditModal(p);
+        clickedPlayerIdRef.current = playerId;
+        const latestP = meshMap.get(playerId)?.player ?? p;
+        if (latestP.role !== 'spectator') {
+          openEditModal(latestP);
         } else {
-          focusOnCharacter(p.id);
+          focusOnCharacter(playerId);
         }
       };
 
       const trimmedStatus = (p.statusText || '').trim();
-      const speechHtml = `<div data-busy-badge class="hidden mb-1 bg-slate-950/90 border border-cyan-300 text-cyan-200 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold shadow whitespace-nowrap"></div><div data-speech-bubble class="mb-1 bg-[#FFFDF7] border-2 border-amber-500 rounded-2xl px-3 py-1 shadow-[0_3px_0_#422006] text-xs font-extrabold text-black max-w-[200px] truncate ${trimmedStatus ? '' : 'hidden'}">💬 ${escapeHtml(trimmedStatus)}</div>`;
+      const speechHtml = `<div data-busy-badge class="hidden player-tag-busy"></div><div data-speech-bubble class="player-tag-speech ${trimmedStatus ? '' : 'hidden'}">${trimmedStatus ? `💬 ${escapeTagHtml(trimmedStatus)}` : ''}</div>`;
 
-      if (isLegacySpectator) {
-        const workoutLabel = dailyAct?.label || '📣 เชียร์สุดใจ';
-        tagEl.innerHTML = `
-          ${speechHtml}
-          <div class="rpg-panel-wood rounded-xl px-2.5 py-1 text-center whitespace-nowrap">
-            <div class="flex items-center justify-center gap-1 font-[family-name:var(--font-kanit)] font-extrabold text-xs text-amber-200">
-              <span>👀</span>
-              <span>${p.emoji} ${escapeHtml(p.name)}</span>
-            </div>
-            <div class="text-[10px] font-bold text-amber-100/85 max-w-[155px] truncate">
-              ${workoutLabel}
-            </div>
-          </div>
-          <div class="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[6px] border-t-amber-500 mx-auto"></div>
-        `;
-      } else {
-        const rankLabel =
-          rankIndex === 0 ? '👑 #1' : rankIndex === rankedPlayers.length - 1 && rankedPlayers.length > 1 ? '💀 รั้งท้าย' : `#${rankIndex + 1}`;
-        const pctVal = rankedInfo?.progressPct ?? 0;
-        const gMeta = getGoalTypeMeta(p.goalType);
-
-        const powerPillHtml =
-          powerMeta && powerMeta.netPower !== 0
-            ? `<span class="px-1.5 py-0.2 rounded-full border text-[10px] font-extrabold ${powerMeta.badgeBgClass}">${escapeHtml(powerMeta.shortLabel)}</span>`
-            : '';
-        const pctColorClass = pctVal < 0 ? 'text-rose-300' : 'text-emerald-300';
-        const workoutLabel = dailyAct?.label || '🏖️ เดินเล่นริมหาด';
-        const slackerHtml = isRoamingCompetitor
-          ? `<div class="mt-1 px-2 py-0.5 rounded-full bg-cyan-900/95 border border-cyan-300 text-[10px] font-extrabold text-cyan-100 shadow-sm">🚩 เดินเล่น • ${escapeHtml(workoutLabel)}</div>`
-          : isInFoodStall && slackerAct
-            ? `<div class="mt-1 px-2 py-0.5 rounded-full bg-rose-600/95 border border-amber-300 text-[10px] font-extrabold text-amber-100 shadow-sm">${escapeHtml(slackerAct.statusBadge)} • ${escapeHtml(slackerAct.label)}</div>`
-            : '';
-
-        const isCompactMiniTag = isMiniRank && !isRoamingCompetitor && !isInFoodStall;
-        if (isRoamingCompetitor) {
-          // ป้ายชื่อแบบแคปซูลกะทัดรัด 1 แถวสำหรับคนเดินเล่นนอกลู่ (ไม่บังตัวละครและไม่ทับเพื่อน!)
-          const isMe = p.id === currentUserId;
-          const actBadge = dailyAct?.label
-            ? `<span class="text-[9.5px] text-cyan-200/95 font-bold truncate max-w-[90px]">• ${escapeHtml(dailyAct.label)}</span>`
-            : '';
-          tagEl.innerHTML = `
-            ${speechHtml}
-            <div class="rounded-full px-2.5 py-0.5 text-center whitespace-nowrap border shadow-md backdrop-blur-xs transition ${isMe
-              ? 'bg-amber-950/92 border-amber-300 ring-2 ring-amber-300/65'
-              : 'bg-slate-950/82 border-cyan-400/75 hover:border-amber-300'
-            }">
-              <div class="flex items-center justify-center gap-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] text-amber-100">
-                <span>${p.emoji} ${escapeHtml(p.name)}</span>
-                ${actBadge}
-              </div>
-            </div>
-          `;
-        } else if (isCompactMiniTag) {
-          const isMe = p.id === currentUserId;
-          tagEl.innerHTML = `
-            ${speechHtml}
-            <div class="rounded-full px-2 py-0.5 text-center whitespace-nowrap border shadow-md transition ${isMe
-              ? 'bg-amber-950/95 border-amber-300 ring-2 ring-amber-300/70'
-              : 'bg-slate-950/82 border-slate-500/80 hover:border-amber-300'
-            }">
-              <div class="flex items-center justify-center gap-1 font-[family-name:var(--font-kanit)] font-extrabold text-[10px] text-amber-100">
-                <span class="text-slate-300">${rankLabel}</span>
-                <span>${p.emoji} ${escapeHtml(p.name)}</span>
-                <span class="${pctColorClass}">(${pctVal}%)</span>
-              </div>
-            </div>
-          `;
-        } else {
-          const activeQTag = activeQuestTagByUserIdRef.current[p.id] || '';
-          const subRowHtml =
-            activeQTag || powerPillHtml
-              ? `<div class="flex items-center justify-center gap-1 text-[10px] font-bold text-amber-100/90 mt-0.5">
-                  ${activeQTag ? `<span class="px-1.5 py-0.2 rounded bg-black/50 border border-amber-500/50">📜 ${escapeHtml(activeQTag)}</span>` : ''}
-                  ${powerPillHtml}
-                </div>`
-              : '';
-          tagEl.innerHTML = `
-            ${speechHtml}
-            <div class="rpg-banner rounded-xl px-3 py-1 text-center whitespace-nowrap">
-              <div class="flex items-center justify-center gap-1 font-[family-name:var(--font-kanit)] font-extrabold text-xs text-amber-200">
-                <span>${rankLabel}</span>
-                <span>${p.emoji} ${escapeHtml(p.name)}</span>
-                <span class="${pctColorClass}">(${pctVal}%)</span>
-              </div>
-              ${subRowHtml}
-              ${slackerHtml}
-            </div>
-            <div class="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[6px] border-t-amber-400 mx-auto"></div>
-          `;
-        }
-      }
+      const rankLabel =
+        rankIndex === 0 ? '👑 #1' : rankIndex === rankedCount - 1 && rankedCount > 1 ? '💀' : `#${rankIndex + 1}`;
+      const pctVal = Math.round(rankedInfo?.progressPct ?? 0);
+      const isMe = p.id === activeCurrentUserId;
+      const activityText = isWalkingPetFromTrack
+        ? '• 🐾'
+        : dailyAct?.label
+          ? `• ${dailyAct.label}`
+          : '';
+      tagEl.innerHTML = `
+        ${speechHtml}
+        <div class="player-tag-pill ${isMe ? 'player-tag-pill--me' : ''}">
+          ${!isLegacySpectator ? `<span class="player-tag-detail player-tag-rank">${rankLabel}</span>` : ''}
+          <span data-tag-emoji class="player-tag-detail">${p.emoji}</span>
+          <span class="player-tag-name font-[family-name:var(--font-kanit)]">${escapeTagHtml(p.name)}</span>
+          ${!isLegacySpectator ? `<span class="player-tag-detail player-tag-pct">(${pctVal}%)</span>` : ''}
+          <span class="player-tag-detail player-tag-activity ${activityText ? '' : 'hidden'}">${escapeTagHtml(activityText)}</span>
+        </div>
+      `;
       labelsContainer.appendChild(tagEl);
 
-      meshes.push({
+      return {
         id: p.id,
         player: p,
+        modelKey: computePlayerModelKey(p, activePropType, netPower, isPetRacingOnTrack),
         rankScale,
         isSpectator: isBeachWalker,
-        isInFoodStall: !isBeachWalker && isInFoodStall,
+        isInFoodStall: false,
         cheerCount: p.cheerCount ?? 0,
         temptCount: p.temptCount ?? 0,
         isCloseToFinish: !isLegacySpectator && (rankedInfo?.progressRatio ?? 0) >= 0.6,
-        workoutType: dailyAct ? dailyAct.animType : slackerAct ? slackerAct.animType : 'cheer',
+        workoutType: dailyAct ? dailyAct.animType : 'cheer',
         petType,
         petParts,
         charParts,
@@ -4531,27 +5115,95 @@ export default function Arena3DPage() {
         happyFace,
         angryFace,
         tagEl,
-        activityLabel: dailyAct?.label || slackerAct?.label || '📣 เชียร์สุดใจ',
+        busyBadgeEl: tagEl.querySelector('[data-busy-badge]') as HTMLElement | null,
+        speechBubbleEl: tagEl.querySelector('[data-speech-bubble]') as HTMLElement | null,
+        pillEl: tagEl.querySelector('.player-tag-pill') as HTMLElement | null,
+        rankEl: tagEl.querySelector('.player-tag-rank') as HTMLElement | null,
+        emojiEl: tagEl.querySelector('[data-tag-emoji]') as HTMLElement | null,
+        nameEl: tagEl.querySelector('.player-tag-name') as HTMLElement | null,
+        pctEl: tagEl.querySelector('.player-tag-pct') as HTMLElement | null,
+        activityEl: tagEl.querySelector('.player-tag-activity') as HTMLElement | null,
+        lastBusyLabel: '',
+        lastStatusText: trimmedStatus,
+        activityLabel: dailyAct?.label || '🏖️ เดินเล่นริมหาด',
         targetPos,
         currentBellyScale: initialBellyScale,
         targetBellyScale: initialBellyScale,
         rubbedUntil: 0,
         lastBubbleAt: 0,
+      };
+    };
+
+    const initialPaired = pairedActivitiesRef.current;
+    const initialCurrentUserId = currentUserIdRef.current;
+    const initialTokens = rebuildStepChaserTokens(initialRanked, false);
+
+    // Distribute characters naturally across all 7 Hokkaido Living Town districts when not in Tycoon mode
+    const houseOwnerIdSet = new Set(initialHouses.map((h) => h.userId));
+    const initialTownSpawnMap = !TYCOON_FEATURE_ENABLED
+      ? computeIslandTownSpawnPositions({
+        players: initialPlayers.map((pl, idxR) => {
+          const act =
+            initialPaired[pl.id] ||
+            getDailySpectatorActivity(pl.id, pl.workoutType, Math.max(1, initialPlayers.length), idxR);
+          return {
+            id: pl.id,
+            activityType: act?.animType,
+            isFoodActivity: isEatPath(pl.workoutType),
+            ownsHouse: houseOwnerIdSet.has(pl.id),
+          };
+        }),
+        currentUserId: initialCurrentUserId,
+        bounds: islandWalkBounds,
+      })
+      : null;
+
+    let specIdx = 0;
+    initialPlayers.forEach((p, idx) => {
+      const isLegacySpectator = p.role === 'spectator';
+      const rankedInfo = !isLegacySpectator ? initialRanked.find((r) => r.id === p.id) : undefined;
+      const rankIndex = !isLegacySpectator ? initialRanked.findIndex((r) => r.id === p.id) : -1;
+      const dailyAct =
+        initialPaired[p.id] ||
+        getDailySpectatorActivity(
+          p.id,
+          p.workoutType,
+          Math.max(1, initialPlayers.length),
+          idx
+        );
+      const entry = buildPlayerMeshEntry({
+        p,
+        idx,
+        specSlot: specIdx++,
+        totalRoamers: initialPlayers.length,
+        rankedInfo,
+        rankIndex,
+        rankedCount: initialRanked.length,
+        dailyAct,
+        petRacingUserIds: initialTokens.petRacingUserIds,
+        petWalkingTop7UserIds: initialTokens.petWalkingTop7UserIds,
+        townSpawnMap: initialTownSpawnMap,
+        activeCurrentUserId: initialCurrentUserId,
+        applyOutlinePass: false,
       });
+      meshes.push(entry);
+      meshMap.set(p.id, entry);
     });
 
     charMeshesRef.current = meshes;
     roamMarkersRef.current = trackMarkers;
 
-    // Immediately focus camera on the signed-in player once their 3D character mesh spawns
+    // Immediately focus camera on the signed-in player once their 3D character mesh spawns (azimuth = 0 straight South in Ring-Road mode!)
     const curUid = currentUserIdRef.current;
     if (curUid && curUid > 0 && autoFocusedUserIdRef.current !== curUid) {
-      const meMesh = meshes.find((m) => m.id === curUid);
+      const meMesh = meshMap.get(curUid);
       if (meMesh) {
         autoFocusedUserIdRef.current = curUid;
-        const pos = meMesh.rootGroup.position;
-        cameraLookAtRef.current.set(pos.x, 1.6, pos.z);
-        cameraTargetPosRef.current = new THREE.Vector3(pos.x + 2.5, 5.2, pos.z + 7.5);
+        if (TYCOON_FEATURE_ENABLED) {
+          const pos = meMesh.rootGroup.position;
+          cameraLookAtRef.current.set(pos.x, 1.6, pos.z);
+          cameraTargetPosRef.current = new THREE.Vector3(pos.x + 2.5, 5.2, pos.z + 7.5);
+        }
       }
     }
 
@@ -4646,85 +5298,233 @@ export default function Arena3DPage() {
     };
 
     const tempProjVec = new THREE.Vector3();
-    const tempSkyCol = new THREE.Color();
-    const tempLightCol = new THREE.Color();
+    const tagLayout = createIslandTagLayoutManager();
     let cachedVw = window.innerWidth;
     let cachedVh = window.innerHeight;
-    let cachedHeaderBottom = 88;
-    let cachedMyTagHeight = 100;
+    let cachedHeaderBottom = 56;
 
     const refreshLayoutMetrics = () => {
       cachedVw = window.innerWidth;
       cachedVh = window.innerHeight;
-      cachedHeaderBottom = headerRef.current
-        ? headerRef.current.getBoundingClientRect().bottom
-        : 88;
-      const myEntry = meshes.find((m) => m.id === currentUserId);
-      if (myEntry?.tagEl) {
-        cachedMyTagHeight = myEntry.tagEl.offsetHeight || 100;
+      if (headerRef.current) {
+        const rect = headerRef.current.getBoundingClientRect();
+        cachedHeaderBottom = rect.bottom > 0 ? rect.bottom : rect.height || 56;
+      } else {
+        cachedHeaderBottom = 56;
       }
     };
     requestAnimationFrame(refreshLayoutMetrics);
+    const headerResizeObserver =
+      typeof ResizeObserver !== 'undefined' && headerRef.current
+        ? new ResizeObserver(refreshLayoutMetrics)
+        : null;
+    if (headerResizeObserver && headerRef.current) {
+      headerResizeObserver.observe(headerRef.current);
+    }
 
-    // 3D North Village Row (บ้าน 3D ของผู้เล่นฝั่งเหนือของเกาะ ข้างบ่อออนเซ็น!)
-    const villageController = createIslandVillageController({
-      scene,
-      labelsContainer,
-      houses: islandHouses,
-      onsenCenter,
-      sportsPlazaX,
-      trackStartX,
-      onSelectHouse: (house, doorPos) => {
+    // 3D Grand Winter Fountain Plaza (r = 6.2 กลางจัตุรัสฝั่งใต้ (-8.0, +33.5)) + Hero Real Estate Booth (-15.5, -33.5) + 4 South Luxury Houses (+6.5..+47.0, +35.5)
+    const fountainPos = TYCOON_FEATURE_ENABLED ? null : new THREE.Vector3(-8.0, 0.0, 33.5);
+    let winterFountainRig: WinterFountainPlazaRig | null = null;
+    let fountainTagEl: HTMLElement | null = null;
+    if (fountainPos) {
+      winterFountainRig = buildWinterFountainPlazaMesh();
+      winterFountainRig.group.position.copy(fountainPos);
+      winterFountainRig.group.rotation.y = -0.22;
+      scene.add(winterFountainRig.group);
+
+      fountainTagEl = document.createElement('div');
+      fountainTagEl.className = 'player-tag cursor-pointer';
+      fountainTagEl.onclick = () => {
         if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = doorPos.clone();
+          walkTargetRef.current = new THREE.Vector3(fountainPos.x, 0.2, fountainPos.z - 7.4);
         }
-        cameraLookAtRef.current.set(doorPos.x, 2.2, doorPos.z - 2.4);
-        cameraTargetPosRef.current = new THREE.Vector3(doorPos.x + 2.0, 5.4, doorPos.z + 7.2);
-        if (currentUserIdRef.current && house.userId === currentUserIdRef.current) {
-          setIsHouseModalOpen(true);
-        } else {
-          showToast(
-            '🔒',
-            house.houseName || `บ้านของ ${house.ownerName}`,
-            'เข้าชมภายในบ้านได้เฉพาะเจ้าของบ้านเท่านั้นครับ!'
-          );
+        cameraLookAtRef.current.set(fountainPos.x, 2.5, fountainPos.z);
+        cameraTargetPosRef.current = new THREE.Vector3(fountainPos.x, 10.5, fountainPos.z + 15.5);
+      };
+      fountainTagEl.innerHTML = `
+        <div class="player-tag-pill">
+          ⛲ ลานน้ำพุ<span class="tag-detail"> • หิมะฮอกไกโด</span>
+        </div>
+      `;
+      labelsContainer.appendChild(fountainTagEl);
+    }
+
+    const realEstatePos = TYCOON_FEATURE_ENABLED ? null : new THREE.Vector3(-15.5, 0.0, -33.5);
+    let realEstateBoothGroup: THREE.Group | null = null;
+    let realEstateTagEl: HTMLElement | null = null;
+    if (realEstatePos) {
+      const builtBooth = buildRealEstateBoothMesh();
+      realEstateBoothGroup = builtBooth.group;
+      realEstateBoothGroup.position.copy(realEstatePos);
+      realEstateBoothGroup.rotation.y = 0.06;
+      realEstateBoothGroup.traverse((obj) => {
+        obj.userData.isRealEstateBooth = true;
+      });
+      scene.add(realEstateBoothGroup);
+
+      realEstateTagEl = document.createElement('div');
+      realEstateTagEl.className = 'player-tag cursor-pointer';
+      realEstateTagEl.onclick = () => {
+        if (walkingSpectatorIdRef.current !== null) {
+          walkTargetRef.current = new THREE.Vector3(realEstatePos.x, 0.2, realEstatePos.z + 4.4);
         }
-      },
-    });
+        cameraLookAtRef.current.set(realEstatePos.x, 2.6, realEstatePos.z);
+        cameraTargetPosRef.current = new THREE.Vector3(realEstatePos.x, 10.0, realEstatePos.z + 15.0);
+        setSelectedHousePlotIndex(null);
+        setIsHouseModalOpen(true);
+      };
+      realEstateTagEl.innerHTML = `
+        <div class="player-tag-pill">
+          🏡 นายหน้า<span class="tag-detail"> • ซื้อ/แต่งบ้าน 3D</span>
+        </div>
+      `;
+      labelsContainer.appendChild(realEstateTagEl);
+    }
 
-    // 2D Solid Obstacle Colliders สำหรับเดินชนและไถลเลียบตึกบนเกาะ (Pet Café, ออนเซ็น, ซุ้มแม่หมอ, ซุ้มอาหาร, กระดานเควส, แท่นผู้พิชิต, ประติมากรรมน้ำแข็ง, และบ้านทุกหลัง!)
-    const islandObstacles = buildDefaultIslandObstacles({
-      cafePos,
-      fortunePos,
-      onsenCenter,
-      foodZoneCenter,
-      questBoardPos,
-      finishersPodiumPos,
-      sportsCourtyardX,
-      extraObstacles: villageController.getObstacles(),
-    });
+    // Visual Pathways + 4 Unified Paved Town Plazas + Living Street Dressing + 4 Scenic Town Houses (4 สไตล์ 4 โทนสี 4 มุมเกาะ)
+    const streetDressingObstacles: ReturnType<typeof buildDefaultIslandObstacles> = [];
+    let scenicTownHousesRig: ScenicTownHousesRig | null = null;
+    if (!TYCOON_FEATURE_ENABLED && fountainPos && realEstatePos) {
+      const villageEndX = VILLAGE_ROW_START_X + VILLAGE_COL_SPACING_X * 4;
+      const pathwaysGroup = buildIslandPathwaysMesh({
+        trackStartX,
+        trackEndX,
+        trackWidth,
+        foodZoneCenter,
+        onsenCenter,
+        realEstatePos,
+        villageStartX: VILLAGE_ROW_START_X,
+        villageEndX,
+        villageRowZ: VILLAGE_ROW_BASE_Z,
+        cafePos,
+        fortunePos,
+        questBoardPos,
+        fountainPos,
+        sportsPlazaX,
+        sportsCourtyardX,
+        lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
+      });
+      scene.add(pathwaysGroup);
 
-    // Ensure roaming walkers never spawn trapped inside newly added/shifted buildings or player houses
-    const spawnBounds = {
-      minX: islandCenterX - islandW / 2 + 1.8,
-      maxX: islandCenterX + islandW / 2 - 1.8,
-      minZ: -(islandD / 2 - 1.8),
-      maxZ: islandD / 2 - 1.8,
-    };
+      const streetDressing = buildTownStreetDressingMesh();
+      scene.add(streetDressing.group);
+      streetDressing.lamps.forEach((l) => {
+        otaruLamps.push(l);
+      });
+      streetDressingObstacles.push(...streetDressing.obstacles);
+
+      scenicTownHousesRig = buildScenicTownHousesMesh();
+      scene.add(scenicTownHousesRig.group);
+      streetDressingObstacles.push(...scenicTownHousesRig.obstacles);
+    }
+
+    // 3D North Village Row (บ้าน 3D Hero Scale ของผู้เล่นฝั่งเหนือของเกาะ) — รองรับ Incremental House Update
+    const buildVillageController = (housesList: PublicIslandHouse[]) =>
+      createIslandVillageController({
+        scene,
+        labelsContainer,
+        houses: housesList,
+        onsenCenter,
+        sportsPlazaX,
+        trackStartX,
+        onSelectHouse: (house, doorPos) => {
+          if (walkingSpectatorIdRef.current !== null) {
+            walkTargetRef.current = doorPos.clone();
+          }
+          cameraLookAtRef.current.set(doorPos.x, 3.2, doorPos.z - 3.6);
+          cameraTargetPosRef.current = new THREE.Vector3(doorPos.x, 11.5, doorPos.z + 15.0);
+          if (currentUserIdRef.current && house.userId === currentUserIdRef.current) {
+            setSelectedHousePlotIndex(null);
+            setIsHouseModalOpen(true);
+          } else {
+            showToast(
+              '🏡',
+              `บ้านของ ${house.ownerName}`,
+              'เดินไปที่หน้าประตูบ้านเพื่อเตรียมเข้าเยี่ยมชมใน Phase 2!'
+            );
+          }
+        },
+        onSelectVacantPlot: (plotIndex, vacantKind, doorPos) => {
+          if (walkingSpectatorIdRef.current !== null) {
+            walkTargetRef.current = doorPos.clone();
+          }
+          cameraLookAtRef.current.set(doorPos.x, 2.4, doorPos.z - 3.4);
+          cameraTargetPosRef.current = new THREE.Vector3(doorPos.x, 10.5, doorPos.z + 14.0);
+          const uid = currentUserIdRef.current;
+          const alreadyOwns = Boolean(uid && islandHousesRef.current.some((h) => h.userId === uid));
+          if (alreadyOwns) {
+            showToast(
+              '🏷️',
+              `แปลง #${plotIndex + 1} ว่างอยู่`,
+              'คุณมีบ้านของตัวเองอยู่แล้ว เดินไปที่บ้านของคุณเพื่อเข้าแต่งห้องหรืออัปเกรดได้เลย!'
+            );
+          } else {
+            setSelectedHousePlotIndex(plotIndex);
+            setIsHouseModalOpen(true);
+            showToast(
+              vacantKind === 'ready_built' ? '🏡' : '🪵',
+              vacantKind === 'ready_built'
+                ? `เลือกบ้านพร้อมอยู่ แปลง #${plotIndex + 1}`
+                : `เลือกที่ดินว่าง แปลง #${plotIndex + 1}`,
+              'ตรวจสอบรายละเอียดและกดซื้อบ้านหลังนี้ได้เลย!'
+            );
+          }
+        },
+      });
+
+    let villageController = buildVillageController(initialHouses);
+
+    // 2D Solid Obstacle Colliders สำหรับเดินชนและไถลเลียบตึกบนเกาะทุกหลัง (Hero Scale Ring-Road vs Tycoon)
+    const buildObstaclesWithVillage = (vc: ReturnType<typeof createIslandVillageController>) =>
+      buildDefaultIslandObstacles({
+        cafePos,
+        cafeRotY,
+        cafeHalfW: TYCOON_FEATURE_ENABLED ? 2.65 : 4.95,
+        cafeHalfD: TYCOON_FEATURE_ENABLED ? 2.35 : 4.15,
+        fortunePos,
+        fortuneRotY,
+        fortuneRadius: TYCOON_FEATURE_ENABLED ? undefined : 4.9,
+        onsenCenter,
+        onsenRadius: TYCOON_FEATURE_ENABLED ? 4.15 : 9.2,
+        foodZoneCenter,
+        foodZoneRotY: TYCOON_FEATURE_ENABLED ? 0 : 0.12,
+        foodHalfW: TYCOON_FEATURE_ENABLED ? 3.1 : 4.5,
+        foodHalfD: TYCOON_FEATURE_ENABLED ? 3.4 : 8.2,
+        foodBackOffset: TYCOON_FEATURE_ENABLED ? 1.2 : 5.2,
+        questBoardPos,
+        questBoardRotY,
+        questHalfW: TYCOON_FEATURE_ENABLED ? 1.75 : 3.2,
+        questHalfD: TYCOON_FEATURE_ENABLED ? 0.72 : 1.45,
+        finishersPodiumPos,
+        podiumHalfW: TYCOON_FEATURE_ENABLED ? 1.55 : 2.1,
+        podiumHalfD: TYCOON_FEATURE_ENABLED ? 1.95 : 2.4,
+        sportsCourtyardX,
+        iceMonumentRadius: TYCOON_FEATURE_ENABLED ? 3.65 : 5.0,
+        fountainPos: fountainPos ?? undefined,
+        fountainRadius: 6.0,
+        realEstatePos: realEstatePos ?? undefined,
+        realEstateRotY: 0.06,
+        realEstateHalfW: 3.2,
+        realEstateHalfD: 2.6,
+        lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
+        lighthouseRadius: 4.2,
+        extraObstacles: [...vc.getObstacles(), ...decorObstacles, ...streetDressingObstacles],
+      });
+
+    const islandObstacles = buildObstaclesWithVillage(villageController);
+
+    // Ensure no previously saved or spawned spectator starts embedded inside a relocated building or outside rounded shore
     meshes.forEach((m) => {
       if (!m.isSpectator) return;
-      const safeSpawn = projectWalkTargetOutsideObstacles(
+      const safe = projectWalkTargetOutsideObstacles(
         m.rootGroup.position.x,
         m.rootGroup.position.z,
         0.62,
-        spawnBounds,
+        islandWalkBounds,
         islandObstacles
       );
-      if (safeSpawn.adjusted) {
-        m.rootGroup.position.x = safeSpawn.x;
-        m.rootGroup.position.z = safeSpawn.z;
-        m.targetPos.set(safeSpawn.x, 0.2, safeSpawn.z);
-      }
+      m.rootGroup.position.set(safe.x, sampleIslandGroundY(safe.x, safe.z), safe.z);
+      m.targetPos.copy(m.rootGroup.position);
     });
 
     cameraController.setColliders([
@@ -4733,11 +5533,339 @@ export default function Arena3DPage() {
       decorGroup,
       questBoardGroup,
       villageController.group,
+      ...(scenicTownHousesRig ? [scenicTownHousesRig.group] : []),
     ]);
     const initialCamTarget = resolveCameraTargetMesh();
     if (initialCamTarget) {
       cameraController.setTarget(initialCamTarget, { immediate: true });
     }
+
+    // Guarantee sky domes, transparent clouds/smoke/shadows/ripples, and ground decals never draw OutlineEffect hulls
+    applySceneOutlineSafetyPass(scene);
+
+    // Collect non-cached warm window/lantern materials once on mount (Pet Café, Sapporo Market string lights)
+    // Cached materials (village houses, porch lanterns, streetlamps, lighthouse) are synced automatically via registry.
+    const extraWarmMaterials = collectWarmEmissiveMaterials(scene).filter(
+      (entry) => !entry.material.userData?.isCachedSharedResource
+    );
+    lightingController.update(0, 0, {
+      oceanMesh,
+      cloudMat,
+      otaruLamps,
+      extraWarmMaterials,
+    });
+
+    // Incremental Sync Handlers (Tier 1 in-place DOM/scalar updates, Tier 2 single-character rebuild, & in-place North Village refresh)
+    let lastSyncedHousesSig = JSON.stringify(
+      initialHouses.map((h) => [h.userId, h.tier, h.roofColor, h.wallColor, h.houseName, h.plotIndex])
+    );
+    let lastSyncedPlayersSig = JSON.stringify({
+      uid: initialCurrentUserId,
+      paired: initialPaired,
+      players: initialPlayers.map((p) => [
+        p.id,
+        p.name,
+        p.emoji,
+        p.role,
+        p.colorHex,
+        p.bandColor,
+        p.species,
+        p.breed,
+        p.equipHat,
+        p.equipFace,
+        p.equipArmor,
+        p.equipWeapon,
+        p.equipWings,
+        p.equipAura,
+        p.equipMount,
+        p.equipPetGear,
+        p.equipMarker,
+        p.petType,
+        p.isRoaming,
+        p.workoutType,
+        p.propColors || null,
+        p.stepCount,
+        p.stepProgressPct,
+        p.progressPct,
+        p.bmiBellyScale,
+        p.cheerCount,
+        p.temptCount,
+        p.statusText || '',
+      ]),
+    });
+
+    sceneIncrementalSyncRef.current = {
+      syncPlayers: (nextPlayers, nextRanked, nextPaired, nextCurrentUserId) => {
+        const nextPlayersSig = JSON.stringify({
+          uid: nextCurrentUserId,
+          paired: nextPaired,
+          players: nextPlayers.map((p) => [
+            p.id,
+            p.name,
+            p.emoji,
+            p.role,
+            p.colorHex,
+            p.bandColor,
+            p.species,
+            p.breed,
+            p.equipHat,
+            p.equipFace,
+            p.equipArmor,
+            p.equipWeapon,
+            p.equipWings,
+            p.equipAura,
+            p.equipMount,
+            p.equipPetGear,
+            p.equipMarker,
+            p.petType,
+            p.isRoaming,
+            p.workoutType,
+            p.propColors || null,
+            p.stepCount,
+            p.stepProgressPct,
+            p.progressPct,
+            p.bmiBellyScale,
+            p.cheerCount,
+            p.temptCount,
+            p.statusText || '',
+          ]),
+        });
+        if (nextPlayersSig === lastSyncedPlayersSig) return;
+        lastSyncedPlayersSig = nextPlayersSig;
+
+        leaderIdRef.current = nextRanked[0]?.id ?? null;
+        loserIdRef.current = nextRanked.length > 1 ? nextRanked[nextRanked.length - 1].id : null;
+        crownMesh.visible = leaderIdRef.current !== null;
+        const showFlames = loserIdRef.current !== null && nextPlayers.length > 1;
+        for (let fi = 0; fi < flameParticles.length; fi++) {
+          flameParticles[fi].mesh.visible = showFlames;
+        }
+
+        const { petRacingUserIds: nextPetRacingIds, petWalkingTop7UserIds: nextPetWalkingIds } =
+          rebuildStepChaserTokens(nextRanked, true);
+
+        const nextIdSet = new Set(nextPlayers.map((p) => p.id));
+        for (let i = meshes.length - 1; i >= 0; i--) {
+          const oldM = meshes[i];
+          if (!nextIdSet.has(oldM.id)) {
+            oldM.rootGroup.userData.disposed = true;
+            if (oldM.petParts) oldM.petParts.petGroup.userData.disposed = true;
+            scene.remove(oldM.rootGroup);
+            disposeObject3D(oldM.rootGroup);
+            oldM.tagEl.remove();
+            meshMap.delete(oldM.id);
+            meshes.splice(i, 1);
+          }
+        }
+
+        const hasNewPlayers = nextPlayers.some((p) => !meshMap.has(p.id));
+        const nextHouseOwnerIdSet = new Set(islandHousesRef.current.map((h) => h.userId));
+        const nextTownSpawnMap =
+          hasNewPlayers && !TYCOON_FEATURE_ENABLED
+            ? computeIslandTownSpawnPositions({
+                players: nextPlayers.map((pl, idxR) => {
+                  const act =
+                    nextPaired[pl.id] ||
+                    getDailySpectatorActivity(pl.id, pl.workoutType, Math.max(1, nextPlayers.length), idxR);
+                  return {
+                    id: pl.id,
+                    activityType: act?.animType,
+                    isFoodActivity: isEatPath(pl.workoutType),
+                    ownsHouse: nextHouseOwnerIdSet.has(pl.id),
+                  };
+                }),
+                currentUserId: nextCurrentUserId,
+                bounds: islandWalkBounds,
+              })
+            : null;
+
+        nextPlayers.forEach((p, idx) => {
+          const isLegacySpectator = p.role === 'spectator';
+          const rankedInfo = !isLegacySpectator ? nextRanked.find((r) => r.id === p.id) : undefined;
+          const rankIndex = !isLegacySpectator ? nextRanked.findIndex((r) => r.id === p.id) : -1;
+          const isTop7 = !isLegacySpectator && rankIndex >= 0 && rankIndex < 7;
+          const isMiniRank = !isLegacySpectator && !isTop7;
+          const rankScale = isMiniRank ? 0.88 : 1.0;
+          const dailyAct =
+            nextPaired[p.id] ||
+            getDailySpectatorActivity(p.id, p.workoutType, Math.max(1, nextPlayers.length), idx);
+          const activePropType = dailyAct ? dailyAct.animType : '';
+          const powerMeta = !isLegacySpectator
+            ? resolvePowerBoostMeta(p.cheerCount ?? 0, p.temptCount ?? 0)
+            : null;
+          const netPower = powerMeta ? powerMeta.netPower : 0;
+          const isPetRacingOnTrack = nextPetRacingIds.has(p.id);
+          const isWalkingPetFromTrack = nextPetWalkingIds.has(p.id);
+          const nextModelKey = computePlayerModelKey(p, activePropType, netPower, isPetRacingOnTrack);
+
+          const existing = meshMap.get(p.id);
+          if (!existing) {
+            const newEntry = buildPlayerMeshEntry({
+              p,
+              idx,
+              specSlot: specIdx++,
+              totalRoamers: nextPlayers.length,
+              rankedInfo,
+              rankIndex,
+              rankedCount: nextRanked.length,
+              dailyAct,
+              petRacingUserIds: nextPetRacingIds,
+              petWalkingTop7UserIds: nextPetWalkingIds,
+              townSpawnMap: nextTownSpawnMap,
+              activeCurrentUserId: nextCurrentUserId,
+              applyOutlinePass: true,
+            });
+            const safe = projectWalkTargetOutsideObstacles(
+              newEntry.rootGroup.position.x,
+              newEntry.rootGroup.position.z,
+              0.62,
+              islandWalkBounds,
+              islandObstacles
+            );
+            newEntry.rootGroup.position.set(safe.x, sampleIslandGroundY(safe.x, safe.z), safe.z);
+            newEntry.targetPos.copy(newEntry.rootGroup.position);
+            meshes.push(newEntry);
+            meshMap.set(p.id, newEntry);
+            return;
+          }
+
+          if (existing.modelKey !== nextModelKey) {
+            // Tier 2: Single-character mesh rebuild preserving world position, facing, and camera target
+            const prevPos = existing.rootGroup.position.clone();
+            const prevRotY = existing.rootGroup.rotation.y;
+            const wasCamTarget = cameraController.getTarget() === existing.rootGroup;
+            const prevRubbedUntil = existing.rubbedUntil;
+            const prevLastBubbleAt = existing.lastBubbleAt;
+
+            existing.rootGroup.userData.disposed = true;
+            if (existing.petParts) existing.petParts.petGroup.userData.disposed = true;
+            scene.remove(existing.rootGroup);
+            disposeObject3D(existing.rootGroup);
+            existing.tagEl.remove();
+
+            const rebuilt = buildPlayerMeshEntry({
+              p,
+              idx,
+              specSlot: idx,
+              totalRoamers: nextPlayers.length,
+              rankedInfo,
+              rankIndex,
+              rankedCount: nextRanked.length,
+              dailyAct,
+              petRacingUserIds: nextPetRacingIds,
+              petWalkingTop7UserIds: nextPetWalkingIds,
+              townSpawnMap: null,
+              activeCurrentUserId: nextCurrentUserId,
+              preservePose: { pos: prevPos, rotY: prevRotY },
+              applyOutlinePass: true,
+            });
+            rebuilt.rubbedUntil = prevRubbedUntil;
+            rebuilt.lastBubbleAt = prevLastBubbleAt;
+
+            const oldIdx = meshes.indexOf(existing);
+            if (oldIdx >= 0) meshes[oldIdx] = rebuilt;
+            else meshes.push(rebuilt);
+            meshMap.set(p.id, rebuilt);
+
+            if (wasCamTarget) {
+              cameraController.setTarget(rebuilt.rootGroup, { immediate: true });
+            }
+            return;
+          }
+
+          // Tier 1: In-place scalar + cached DOM updates (0 mesh teardown!)
+          existing.player = p;
+          existing.rankScale = rankScale;
+          if (Math.abs(existing.rootGroup.scale.x - rankScale) > 1e-4) {
+            existing.rootGroup.scale.setScalar(rankScale);
+          }
+          existing.cheerCount = p.cheerCount ?? 0;
+          existing.temptCount = p.temptCount ?? 0;
+          existing.isCloseToFinish = !isLegacySpectator && (rankedInfo?.progressRatio ?? 0) >= 0.6;
+          existing.workoutType = dailyAct ? dailyAct.animType : 'cheer';
+          existing.activityLabel = dailyAct?.label || '🏖️ เดินเล่นริมหาด';
+          existing.targetBellyScale = rankedInfo?.bellyScale ?? p.bmiBellyScale ?? 1;
+
+          if (existing.pillEl) {
+            existing.pillEl.classList.toggle('player-tag-pill--me', p.id === nextCurrentUserId);
+          }
+          const rankLabel =
+            rankIndex === 0
+              ? '👑 #1'
+              : rankIndex === nextRanked.length - 1 && nextRanked.length > 1
+                ? '💀'
+                : `#${rankIndex + 1}`;
+          if (existing.rankEl && existing.rankEl.textContent !== rankLabel) {
+            existing.rankEl.textContent = rankLabel;
+          }
+          if (existing.emojiEl && existing.emojiEl.textContent !== p.emoji) {
+            existing.emojiEl.textContent = p.emoji;
+          }
+          if (existing.nameEl && existing.nameEl.textContent !== p.name) {
+            existing.nameEl.textContent = p.name;
+          }
+          const pctText = `(${Math.round(rankedInfo?.progressPct ?? 0)}%)`;
+          if (existing.pctEl && existing.pctEl.textContent !== pctText) {
+            existing.pctEl.textContent = pctText;
+          }
+          if (existing.activityEl) {
+            const actTxt = isWalkingPetFromTrack
+              ? '• 🐾'
+              : dailyAct?.label
+                ? `• ${dailyAct.label}`
+                : '';
+            if (existing.activityEl.textContent !== actTxt) {
+              existing.activityEl.textContent = actTxt;
+            }
+            existing.activityEl.classList.toggle('hidden', !actTxt);
+          }
+          if (existing.speechBubbleEl && p.id !== walkingSpectatorIdRef.current) {
+            const trimmed = (p.statusText || '').trim();
+            if (existing.lastStatusText !== trimmed) {
+              existing.lastStatusText = trimmed;
+              if (trimmed) {
+                existing.speechBubbleEl.textContent = `💬 ${trimmed}`;
+                existing.speechBubbleEl.classList.remove('hidden');
+              } else {
+                existing.speechBubbleEl.textContent = '';
+                existing.speechBubbleEl.classList.add('hidden');
+              }
+            }
+          }
+        });
+
+        charMeshesRef.current = meshes;
+      },
+      syncHouses: (nextHouses) => {
+        const nextSig = JSON.stringify(
+          nextHouses.map((h) => [h.userId, h.tier, h.roofColor, h.wallColor, h.houseName, h.plotIndex])
+        );
+        if (nextSig === lastSyncedHousesSig) return;
+        lastSyncedHousesSig = nextSig;
+
+        villageController.dispose();
+        villageController = buildVillageController(nextHouses);
+        applySceneOutlineSafetyPass(villageController.group);
+
+        const nextObstacles = buildObstaclesWithVillage(villageController);
+        islandObstacles.length = 0;
+        islandObstacles.push(...nextObstacles);
+
+        cameraController.setColliders([
+          island,
+          petCafeGroup,
+          decorGroup,
+          questBoardGroup,
+          villageController.group,
+          ...(scenicTownHousesRig ? [scenicTownHousesRig.group] : []),
+        ]);
+      },
+    };
+
+    const scratchCamForward = new THREE.Vector3();
+    const scratchCamRight = new THREE.Vector3();
+    const scratchMoveVec = new THREE.Vector3();
+    const scratchFollowTarget = new THREE.Vector3();
 
     const islandLoop = new GameLoop({
       maxDeltaSec: 0.05,
@@ -4746,121 +5874,121 @@ export default function Arena3DPage() {
         (pauseArenaRenderRef.current && fc > 30),
       onFrame: (delta, elapsed, _loopNowPerfMs, frameCounter) => {
 
-      const walkerMesh =
-        walkingSpectatorIdRef.current !== null
-          ? meshes.find((m) => m.id === walkingSpectatorIdRef.current)
-          : null;
-      beachCoins.forEach((bc, bci) => {
-        const serverCoin = lunchCoinsRef.current.find(
-          (sc) => sc.slotId === bc.index && !claimedTokensRef.current.has(sc.spawnToken)
-        );
-        if (!serverCoin) {
-          bc.group.visible = false;
-          bc.activeToken = '';
-          return;
-        }
-        bc.activeToken = serverCoin.spawnToken;
-        bc.group.position.set(serverCoin.x, 0.78, serverCoin.z);
-        bc.group.visible = true;
-        bc.spinner.rotation.y = elapsed * 2.8 + bci * 1.8;
-        bc.spinner.position.y = Math.sin(elapsed * 3.4 + bci * 1.4) * 0.14;
-        if (walkerMesh) {
-          const dx = walkerMesh.rootGroup.position.x - bc.group.position.x;
-          const dz = walkerMesh.rootGroup.position.z - bc.group.position.z;
-          if (dx * dx + dz * dz < 3.2) {
-            collectBeachCoinObj(bc);
+        const walkerMesh =
+          walkingSpectatorIdRef.current !== null
+            ? meshMap.get(walkingSpectatorIdRef.current) ?? null
+            : null;
+        beachCoins.forEach((bc, bci) => {
+          const serverCoin = lunchCoinsRef.current.find(
+            (sc) => sc.slotId === bc.index && !claimedTokensRef.current.has(sc.spawnToken)
+          );
+          if (!serverCoin) {
+            bc.group.visible = false;
+            bc.activeToken = '';
+            return;
+          }
+          bc.activeToken = serverCoin.spawnToken;
+          bc.group.position.set(serverCoin.x, 0.78, serverCoin.z);
+          bc.group.visible = true;
+          bc.spinner.rotation.y = elapsed * 2.8 + bci * 1.8;
+          bc.spinner.position.y = Math.sin(elapsed * 3.4 + bci * 1.4) * 0.14;
+          if (walkerMesh) {
+            const dx = walkerMesh.rootGroup.position.x - bc.group.position.x;
+            const dz = walkerMesh.rootGroup.position.z - bc.group.position.z;
+            if (dx * dx + dz * dz < 3.2) {
+              collectBeachCoinObj(bc);
+            }
+          }
+        });
+
+        clouds.forEach((c) => {
+          c.position.x += 0.015;
+          if (c.position.x > cloudBoundX) c.position.x = -cloudBoundX;
+        });
+        balloons.forEach((b, bi) => {
+          b.position.y += Math.sin(elapsed * 1.4 + bi * 1.7) * 0.012;
+          b.rotation.y = Math.sin(elapsed * 0.5 + bi) * 0.15;
+        });
+        floatingIslands.forEach((isl, ii) => {
+          isl.position.y = -0.35 + Math.sin(elapsed * 1.6 + ii * 2.1) * 0.08;
+          isl.rotation.z = Math.sin(elapsed * 1.25 + ii * 1.5) * 0.045;
+        });
+        palmCrowns.forEach((crown, pi) => {
+          crown.rotation.z = Math.sin(elapsed * 1.5 + pi * 0.85) * 0.05;
+          crown.rotation.x = Math.cos(elapsed * 1.2 + pi * 1.1) * 0.038;
+        });
+        if (scenicTownHousesRig) {
+          for (let wi = 0; wi < scenicTownHousesRig.windmillSails.length; wi++) {
+            scenicTownHousesRig.windmillSails[wi].rotation.z = -elapsed * 0.72 + wi;
+          }
+          for (let li = 0; li < scenicTownHousesRig.swayingLanterns.length; li++) {
+            scenicTownHousesRig.swayingLanterns[li].rotation.z = Math.sin(elapsed * 2.1 + li * 1.4) * 0.09;
+          }
+          for (let si = 0; si < scenicTownHousesRig.smokePuffs.length; si++) {
+            const sp = scenicTownHousesRig.smokePuffs[si];
+            const cyc = (elapsed * 0.34 + sp.phase) % 1;
+            sp.mesh.position.set(
+              sp.baseX + Math.sin(elapsed * 1.1 + sp.phase * 5) * 0.14 * cyc,
+              sp.baseY + cyc * 1.35,
+              sp.baseZ + Math.cos(elapsed * 0.9 + sp.phase * 4) * 0.1 * cyc
+            );
+            const sc = 0.14 + cyc * 0.24;
+            sp.mesh.scale.setScalar(sc);
           }
         }
-      });
-
-      clouds.forEach((c) => {
-        c.position.x += 0.015;
-        if (c.position.x > cloudBoundX) c.position.x = -cloudBoundX;
-      });
-      balloons.forEach((b, bi) => {
-        b.position.y += Math.sin(elapsed * 1.4 + bi * 1.7) * 0.012;
-        b.rotation.y = Math.sin(elapsed * 0.5 + bi) * 0.15;
-      });
-      floatingIslands.forEach((isl, ii) => {
-        isl.position.y = -0.35 + Math.sin(elapsed * 1.6 + ii * 2.1) * 0.08;
-        isl.rotation.z = Math.sin(elapsed * 1.25 + ii * 1.5) * 0.045;
-      });
-      palmCrowns.forEach((crown, pi) => {
-        crown.rotation.z = Math.sin(elapsed * 1.5 + pi * 0.85) * 0.05;
-        crown.rotation.x = Math.cos(elapsed * 1.2 + pi * 1.1) * 0.038;
-      });
-      foamRings.forEach((foam, fi) => {
-        const wave = Math.sin(elapsed * 2.1 - fi * 1.4);
-        const sc = 1 + wave * 0.016;
-        foam.scale.set(sc, sc, 1);
-        const fMat = foam.material as THREE.MeshBasicMaterial;
-        fMat.opacity = (fi === 0 ? 0.66 : 0.38) + wave * 0.14;
-      });
-      if (oceanMesh && frameCounter % qCfg.oceanFrameSkip === 0) {
-        const oPos = oceanMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-        for (let oi = 0; oi < oPos.count; oi++) {
-          const ox = oPos.getX(oi);
-          const oy = oPos.getY(oi);
-          const inIsland =
-            Math.abs(ox - islandCenterX) < islandW / 2 + 2.5 &&
-            Math.abs(oy) < islandD / 2 + 2.5;
-          const amp = inIsland ? 0.04 : 0.16;
-          const wh =
-            (Math.sin(ox * 0.18 + elapsed * 1.9) + Math.cos(oy * 0.21 + elapsed * 1.5)) *
-            0.5 *
-            amp;
-          oPos.setZ(oi, wh);
+        foamRings.forEach((foam, fi) => {
+          const wave = Math.sin(elapsed * 2.1 - fi * 1.4);
+          const sc = 1 + wave * 0.016;
+          foam.scale.set(sc, sc, sc);
+          const fMat = foam.material as THREE.MeshBasicMaterial;
+          fMat.opacity = (fi === 0 ? 0.66 : 0.38) + wave * 0.14;
+        });
+        if (oceanMesh && frameCounter % qCfg.oceanFrameSkip === 0) {
+          const oPos = oceanMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+          for (let oi = 0; oi < oPos.count; oi++) {
+            const ox = oPos.getX(oi);
+            const oy = oPos.getY(oi);
+            const inIsland =
+              Math.abs(ox - islandCenterX) < islandW / 2 + 2.5 &&
+              Math.abs(-oy - islandCenterZ) < islandD / 2 + 2.5;
+            const amp = inIsland ? 0.04 : 0.16;
+            const wh =
+              (Math.sin(ox * 0.18 + elapsed * 1.9) + Math.cos(oy * 0.21 + elapsed * 1.5)) *
+              0.5 *
+              amp;
+            oPos.setZ(oi, wh);
+          }
+          oPos.needsUpdate = true;
         }
-        oPos.needsUpdate = true;
-      }
 
-      const bkkW = bkkWeatherRef.current;
-      const activeFestivalWeather = festival.activeWeatherOverrideRef.current;
-      const {
-        targetHex,
-        targetLightHex,
-        targetHemi,
-        targetDir,
-        isRaining,
-        isSnowing,
-        isBlizzard,
-        isDiamondDust,
-        fogDensity,
-        showNight,
-        oceanColorHex,
-        oceanEmissiveHex,
-        cloudColorHex,
-      } = resolveIslandWeatherTargets(bkkW, activeFestivalWeather);
+        const bkkW = bkkWeatherRef.current;
+        const activeFestivalWeather = festival.activeWeatherOverrideRef.current;
+        const {
+          isRaining,
+          isSnowing,
+          isBlizzard,
+          isDiamondDust,
+        } = resolveIslandWeatherTargets(bkkW, activeFestivalWeather);
 
-      if (activeFestivalWeather || bkkW) {
-        tempSkyCol.setHex(targetHex);
-        skyColor.lerp(tempSkyCol, 0.04);
-        scene.background = skyColor;
-        if (scene.fog instanceof THREE.FogExp2) {
-          scene.fog.color.lerp(tempSkyCol, 0.04);
-          scene.fog.density += (fogDensity - scene.fog.density) * 0.04;
+        // Stylized Ni no Kuni Winter Lighting Presets (day / golden / cozy_night + Hokkaido API Weather Modifier + 1.5s Smooth Lerp)
+        const nextLightingTarget = resolveIslandLightingTarget({
+          weather: bkkW,
+          overrideMode: lightingOverrideRef.current,
+          festivalOverride: activeFestivalWeather,
+        });
+        lightingController.setTarget(nextLightingTarget);
+        lightingController.update(delta, elapsed, {
+          oceanMesh,
+          cloudMat,
+          otaruLamps,
+          extraWarmMaterials,
+        });
+
+        // Night sky stars & moon (enabled in cozy_night and seasonal night festivals over the stylized gradient sky dome)
+        nightSkyController.setVisible(nextLightingTarget.showNightSky);
+        if (nextLightingTarget.showNightSky) {
+          nightSkyController.update(elapsed, nextLightingTarget.isFestivalOverride);
         }
-        tempLightCol.setHex(targetLightHex);
-        dirLight.color.lerp(tempLightCol, 0.05);
-        hemiLight.intensity += (targetHemi - hemiLight.intensity) * 0.05;
-        const lightningFlash =
-          !activeFestivalWeather &&
-            bkkW?.condition === 'storm' &&
-            Math.sin(elapsed * 7.3) > 0.97 &&
-            Math.sin(elapsed * 19.1) > 0.6
-            ? 1.5
-            : 0;
-        dirLight.intensity += (targetDir + lightningFlash - dirLight.intensity) * 0.12;
-
-        if (oceanMesh) {
-          const oMat = oceanMesh.material as THREE.MeshStandardMaterial;
-          tempLightCol.setHex(oceanColorHex);
-          oMat.color.lerp(tempLightCol, 0.04);
-          tempLightCol.setHex(oceanEmissiveHex);
-          oMat.emissive.lerp(tempLightCol, 0.04);
-        }
-        tempLightCol.setHex(cloudColorHex);
-        cloudMat.color.lerp(tempLightCol, 0.04);
 
         // Live Hokkaido Snowfall & Blizzard particle physics
         snowPoints.visible = isSnowing;
@@ -4912,1351 +6040,1419 @@ export default function Arena3DPage() {
           }
           posAttr.needsUpdate = true;
         }
-        nightSkyController.setVisible(showNight);
-        if (showNight) {
-          nightSkyController.update(elapsed, Boolean(activeFestivalWeather));
-        }
-      }
 
-      // Otaru Canal Gas Lamps & Snow-Candle Domes (auto-lit at Thai dusk/night 17:00-05:30 or during blizzard!)
-      const lampsWarmLit =
-        showNight ||
-        isBlizzard ||
-        bkkW?.dayPhase === 'dusk' ||
-        bkkW?.dayPhase === 'night';
-      for (let li = 0; li < otaruLamps.length; li++) {
-        const lamp = otaruLamps[li];
-        const flicker = lamp.isSnowCandle ? Math.sin(elapsed * 7.5 + li * 1.9) * 0.14 : Math.sin(elapsed * 2.4 + li) * 0.04;
-        const targetGlow = lampsWarmLit ? (lamp.isSnowCandle ? 0.88 : 0.78) + flicker : 0.08;
-        const targetEmissive = lampsWarmLit ? 1.25 + flicker : 0.22;
-        lamp.glowSprite.material.opacity += (targetGlow - lamp.glowSprite.material.opacity) * 0.08;
-        lamp.bulbMat.emissiveIntensity += (targetEmissive - lamp.bulbMat.emissiveIntensity) * 0.08;
-      }
-
-      // Outdoor Rotenburo Onsen Rising Steam (thicker & taller when Hokkaido temperature drops <= 0°C!)
-      const steamColdMult =
-        bkkW && bkkW.temp <= 0 ? 1.42 : bkkW && bkkW.temp <= 8 ? 1.15 : 0.85;
-      for (let si = 0; si < onsenSteamPuffs.length; si++) {
-        const sp = onsenSteamPuffs[si];
-        const cycle = (elapsed * sp.speed + sp.phase) % 1;
-        const fade = cycle < 0.25 ? cycle / 0.25 : 1 - (cycle - 0.25) / 0.75;
-        sp.sprite.position.set(
-          sp.baseX + Math.sin(elapsed * 1.2 + sp.phase * 4) * 0.35,
-          sp.baseY + cycle * (2.6 * steamColdMult),
-          sp.baseZ + Math.cos(elapsed * 1.1 + sp.phase * 3) * 0.28
-        );
-        const sScale = sp.radius * (0.75 + cycle * 0.95) * steamColdMult;
-        sp.sprite.scale.set(sScale, sScale, 1);
-        sp.sprite.material.opacity = Math.min(0.55, fade * 0.38 * steamColdMult);
-      }
-
-      // Update active Character Frost Breath Puffs
-      for (let bi = 0; bi < frostBreathPool.length; bi++) {
-        const bp = frostBreathPool[bi];
-        if (!bp.active) continue;
-        const age = elapsed - bp.bornAt;
-        if (age >= bp.duration) {
-          bp.active = false;
-          bp.sprite.visible = false;
-          continue;
-        }
-        const t = age / bp.duration;
-        bp.sprite.position.x += bp.vx;
-        bp.sprite.position.y += 0.012;
-        bp.sprite.position.z += bp.vz;
-        const sc = 0.26 + t * 0.52;
-        bp.sprite.scale.set(sc, sc, 1);
-        bp.mat.opacity = (1 - t) * 0.48;
-      }
-
-      const now = performance.now();
-      const activeWalkerId = walkingSpectatorIdRef.current;
-      let foundCurrentUserMesh = false;
-
-      const visibleTags: Array<{
-        mesh: (typeof meshes)[number];
-        x: number;
-        y: number;
-        z: number;
-        w: number;
-        h: number;
-        isMe: boolean;
-      }> = [];
-
-      meshes.forEach((c, idx) => {
-        const hScale = c.charParts?.formHeightScale ?? 1;
-        if (c.charParts) {
-          c.glbGroup = c.charParts.glbGroup;
-          c.mixer = c.charParts.mixer;
-          c.rpgBones = c.charParts.rpgBones;
-          c.isChibiAnimalGlb = c.charParts.isChibiAnimalGlb;
-          c.charParts.mixer?.update(delta * (c.charParts.animSpeedMult ?? 1));
-        }
-        c.petParts?.mixer?.update(delta);
-        if (c.id === currentUserId) {
-          foundCurrentUserMesh = true;
-          const rSc = c.rankScale ?? 1;
-          const plumbobMountLift = (c.charParts?.riderGroup?.position.y ?? 0) * hScale * rSc;
-          plumbobMesh.visible = true;
-          plumbobMesh.position.set(
-            c.rootGroup.position.x,
-            c.rootGroup.position.y + plumbobMountLift + 3.55 * hScale * rSc + Math.sin(elapsed * 3.5) * 0.14,
-            c.rootGroup.position.z
+        // Outdoor Rotenburo Onsen Rising Steam (thicker & taller when Hokkaido temperature drops <= 0°C!)
+        const steamColdMult =
+          bkkW && bkkW.temp <= 0 ? 1.42 : bkkW && bkkW.temp <= 8 ? 1.15 : 0.85;
+        for (let si = 0; si < onsenSteamPuffs.length; si++) {
+          const sp = onsenSteamPuffs[si];
+          const cycle = (elapsed * sp.speed + sp.phase) % 1;
+          const fade = cycle < 0.25 ? cycle / 0.25 : 1 - (cycle - 0.25) / 0.75;
+          sp.sprite.position.set(
+            sp.baseX + Math.sin(elapsed * 1.2 + sp.phase * 4) * 0.35,
+            sp.baseY + cycle * (2.6 * steamColdMult),
+            sp.baseZ + Math.cos(elapsed * 1.1 + sp.phase * 3) * 0.28
           );
-          plumbobMesh.rotation.y = elapsed * 2.4;
+          const sScale = sp.radius * (0.75 + cycle * 0.95) * steamColdMult;
+          sp.sprite.scale.set(sScale, sScale, 1);
+          sp.sprite.material.opacity = Math.min(0.55, fade * 0.38 * steamColdMult);
         }
-        if (activeWalkerId === c.id) {
-          const { right: inputRight, forward: inputForward } =
-            globalInputManager.getCombinedMoveAxes();
-          const isSprintHeld = globalInputManager.isActionHeld('sprint');
-          let dx = 0;
-          let dz = 0;
-          let isWalking = false;
 
-          if (Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04) {
-            walkTargetRef.current = null;
-            const camForward = new THREE.Vector3();
-            camera.getWorldDirection(camForward);
-            camForward.y = 0;
-            if (camForward.lengthSq() > 0.0001) camForward.normalize();
-            else camForward.set(0, 0, -1);
-            const camRight = new THREE.Vector3(-camForward.z, 0, camForward.x).normalize();
-            const moveVec = new THREE.Vector3()
-              .addScaledVector(camRight, inputRight)
-              .addScaledVector(camForward, inputForward);
-            const moveLen = moveVec.length();
-            if (moveLen > 1) moveVec.divideScalar(moveLen);
-            dx = moveVec.x;
-            dz = moveVec.z;
-            isWalking = true;
-          } else if (walkTargetRef.current) {
-            const toTargetX = walkTargetRef.current.x - c.rootGroup.position.x;
-            const toTargetZ = walkTargetRef.current.z - c.rootGroup.position.z;
-            const dist = Math.hypot(toTargetX, toTargetZ);
-            if (dist > 0.25) {
-              dx = toTargetX / dist;
-              dz = toTargetZ / dist;
-              isWalking = true;
-            } else {
-              walkTargetRef.current = null;
-            }
+        // Update active Character Frost Breath Puffs
+        for (let bi = 0; bi < frostBreathPool.length; bi++) {
+          const bp = frostBreathPool[bi];
+          if (!bp.active) continue;
+          const age = elapsed - bp.bornAt;
+          if (age >= bp.duration) {
+            bp.active = false;
+            bp.sprite.visible = false;
+            continue;
           }
+          const t = age / bp.duration;
+          bp.sprite.position.x += bp.vx;
+          bp.sprite.position.y += 0.012;
+          bp.sprite.position.z += bp.vz;
+          const sc = 0.26 + t * 0.52;
+          bp.sprite.scale.set(sc, sc, 1);
+          bp.mat.opacity = (1 - t) * 0.48;
+        }
 
-          if (isWalking) {
-            const speed = isSprintHeld ? 0.23 : 0.16;
-            const minBeachX = islandCenterX - islandW / 2 + 1.8;
-            const maxBeachX = islandCenterX + islandW / 2 - 1.8;
-            const maxBeachZ = islandD / 2 - 1.8;
-            const walkStep = resolveWalkStep({
-              fromX: c.rootGroup.position.x,
-              fromZ: c.rootGroup.position.z,
-              deltaX: dx * speed,
-              deltaZ: dz * speed,
-              actorRadius: 0.62,
-              bounds: {
-                minX: minBeachX,
-                maxX: maxBeachX,
-                minZ: -maxBeachZ,
-                maxZ: maxBeachZ,
-              },
-              obstacles: islandObstacles,
-            });
-            c.rootGroup.position.x = walkStep.x;
-            c.rootGroup.position.z = walkStep.z;
-            c.targetPos.copy(c.rootGroup.position);
-            c.rootGroup.rotation.y = Math.atan2(-dz, dx);
-            savedSpectatorPosRef.current[c.id] = {
-              x: c.rootGroup.position.x,
-              y: c.rootGroup.position.y,
-              z: c.rootGroup.position.z,
-              rotY: c.rootGroup.rotation.y,
-            };
-            if (Math.floor(elapsed * 2) !== Math.floor((elapsed - 0.016) * 2)) {
-              try {
-                localStorage.setItem('waist_spectator_positions', JSON.stringify(savedSpectatorPosRef.current));
-              } catch {
-                // ignore quota errors
-              }
-            }
-            if (c.charParts?.groundPropGroup) {
-              c.charParts.groundPropGroup.visible = false;
-            }
-            if (c.charParts?.playClip && c.charParts.mixer) {
-              c.charParts.playClip(resolveRpgAnimPatterns('run'));
-              c.bounceGroup.position.set(0, 0, 0);
-              c.bounceGroup.rotation.set(0, 0, 0);
-            } else {
-              c.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 10)) * 0.2;
-              c.bounceGroup.rotation.z = Math.sin(elapsed * 10) * 0.06;
-              c.legL.rotation.z = Math.sin(elapsed * 10) * 0.65;
-              c.legR.rotation.z = -Math.sin(elapsed * 10) * 0.65;
-              c.armL.position.x = Math.sin(elapsed * 10) * 0.25;
-              c.armR.position.x = -Math.sin(elapsed * 10) * 0.25;
-            }
-            syncCharacterMountPose(c, elapsed, idx, true, false);
-          } else {
-            if (c.charParts?.groundPropGroup) {
-              c.charParts.groundPropGroup.visible = true;
-            }
-            if (c.charParts?.playClip && c.charParts.mixer) {
-              c.charParts.playClip(resolveRpgAnimPatterns('spectator', c.workoutType));
-            }
-            animateCharacterMotion(c, elapsed, idx, c.currentBellyScale);
+        const now = performance.now();
+        const activeWalkerId = walkingSpectatorIdRef.current;
+        let foundCurrentUserMesh = false;
+        const activeCamMode = cameraController.getMode();
+        const isOverviewMode = activeCamMode === 'overview';
+        const minTagY = computeHeaderSafeTopY(cachedHeaderBottom);
+        const activeWalkerForTags =
+          activeWalkerId !== null
+            ? meshMap.get(activeWalkerId) ?? null
+            : null;
+        tagLayout.beginFrame({
+          camera,
+          viewportWidth: cachedVw,
+          viewportHeight: cachedVh,
+          headerBottom: cachedHeaderBottom,
+          cameraMode: activeCamMode,
+          walkerPos: activeWalkerForTags ? activeWalkerForTags.rootGroup.position : null,
+        });
+
+        const liveCurrentUserId = currentUserIdRef.current;
+
+        meshes.forEach((c, idx) => {
+          const hScale = c.charParts?.formHeightScale ?? 1;
+          if (c.charParts) {
+            c.glbGroup = c.charParts.glbGroup;
+            c.mixer = c.charParts.mixer;
+            c.rpgBones = c.charParts.rpgBones;
+            c.isChibiAnimalGlb = c.charParts.isChibiAnimalGlb;
+            c.charParts.mixer?.update(delta * (c.charParts.animSpeedMult ?? 1));
           }
-
-          if ((realtimeChannelRef.current || localBroadcastRef.current) && (isWalking || wasWalkingRef.current)) {
-            if (!isWalking || now - lastMoveBroadcastAtRef.current >= 50) {
-              lastMoveBroadcastAtRef.current = now;
-              const movePayload = {
-                userId: c.id,
-                x: Number(c.rootGroup.position.x.toFixed(2)),
-                y: Number(c.rootGroup.position.y.toFixed(2)),
-                z: Number(c.rootGroup.position.z.toFixed(2)),
-                vx: isWalking ? Number((dx * (0.16 * 60)).toFixed(2)) : 0,
-                vz: isWalking ? Number((dz * (0.16 * 60)).toFixed(2)) : 0,
-                rotY: Number(c.rootGroup.rotation.y.toFixed(2)),
-                isWalking,
-                _senderInstance: clientInstanceIdRef.current,
-              };
-              realtimeChannelRef.current?.send({
-                type: 'broadcast',
-                event: 'move',
-                payload: movePayload,
-              });
-              try {
-                localBroadcastRef.current?.postMessage({ event: 'move', payload: movePayload });
-              } catch {
-                // ignore
-              }
-            }
-          }
-          wasWalkingRef.current = isWalking;
-
-          if (isWalking && !cameraTargetPosRef.current) {
-            controls.target.lerp(
-              new THREE.Vector3(c.rootGroup.position.x, 1.4, c.rootGroup.position.z),
-              0.08
+          c.petParts?.mixer?.update(delta);
+          if (c.id === liveCurrentUserId) {
+            foundCurrentUserMesh = true;
+            const rSc = c.rankScale ?? 1;
+            const plumbobMountLift = (c.charParts?.riderGroup?.position.y ?? 0) * hScale * rSc;
+            plumbobMesh.visible = true;
+            plumbobMesh.position.set(
+              c.rootGroup.position.x,
+              c.rootGroup.position.y + plumbobMountLift + 3.55 * hScale * rSc + Math.sin(elapsed * 3.5) * 0.14,
+              c.rootGroup.position.z
             );
+            plumbobMesh.rotation.y = elapsed * 2.4;
           }
+          if (activeWalkerId === c.id) {
+            const { right: inputRight, forward: inputForward } =
+              globalInputManager.getCombinedMoveAxes();
+            const isSprintHeld = globalInputManager.isActionHeld('sprint');
+            let dx = 0;
+            let dz = 0;
+            let isWalking = false;
 
-          // Find nearest other spectator within 4.2 units
-          let closest: Player | null = null;
-          let minDist = 4.2;
-          meshes.forEach((other) => {
-            if (other.id !== c.id && other.isSpectator) {
-              const dist = c.rootGroup.position.distanceTo(other.rootGroup.position);
-              if (dist < minDist) {
-                minDist = dist;
-                closest = other.player;
+            if (Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04) {
+              walkTargetRef.current = null;
+              camera.getWorldDirection(scratchCamForward);
+              scratchCamForward.y = 0;
+              if (scratchCamForward.lengthSq() > 0.0001) scratchCamForward.normalize();
+              else scratchCamForward.set(0, 0, -1);
+              scratchCamRight.set(-scratchCamForward.z, 0, scratchCamForward.x).normalize();
+              scratchMoveVec
+                .set(0, 0, 0)
+                .addScaledVector(scratchCamRight, inputRight)
+                .addScaledVector(scratchCamForward, inputForward);
+              const moveLen = scratchMoveVec.length();
+              if (moveLen > 1) scratchMoveVec.divideScalar(moveLen);
+              dx = scratchMoveVec.x;
+              dz = scratchMoveVec.z;
+              isWalking = true;
+            } else if (walkTargetRef.current) {
+              const toTargetX = walkTargetRef.current.x - c.rootGroup.position.x;
+              const toTargetZ = walkTargetRef.current.z - c.rootGroup.position.z;
+              const dist = Math.hypot(toTargetX, toTargetZ);
+              if (dist > 0.25) {
+                dx = toTargetX / dist;
+                dz = toTargetZ / dist;
+                isWalking = true;
+              } else {
+                walkTargetRef.current = null;
               }
             }
-          });
-          const nextNearId = closest ? (closest as Player).id : null;
-          if (nextNearId !== nearbySpectatorIdRef.current) {
-            nearbySpectatorIdRef.current = nextNearId;
-            setNearbySpectator(closest);
-            if (!closest) setIsPairMenuOpen(false);
-          }
 
-          const distToGuard = c.rootGroup.position.distanceTo(guardParts.rootGroup.position);
-          const nearGuardNow = distToGuard < 5.2;
-          if (nearGuardNow !== isNearGuardRef.current) {
-            isNearGuardRef.current = nearGuardNow;
-            setIsNearGuard(nearGuardNow);
-            if (!nearGuardNow) setGuardPrankMenu(null);
-          }
+            if (isWalking) {
+              const speed = isSprintHeld ? 0.23 : 0.16;
+              const walkStep = resolveWalkStep({
+                fromX: c.rootGroup.position.x,
+                fromZ: c.rootGroup.position.z,
+                deltaX: dx * speed,
+                deltaZ: dz * speed,
+                actorRadius: 0.62,
+                bounds: islandWalkBounds,
+                obstacles: islandObstacles,
+              });
+              c.rootGroup.position.x = walkStep.x;
+              c.rootGroup.position.y = sampleIslandGroundY(walkStep.x, walkStep.z);
+              c.rootGroup.position.z = walkStep.z;
+              c.targetPos.copy(c.rootGroup.position);
+              c.rootGroup.rotation.y = Math.atan2(-dz, dx);
+              savedSpectatorPosRef.current[c.id] = {
+                x: c.rootGroup.position.x,
+                y: c.rootGroup.position.y,
+                z: c.rootGroup.position.z,
+                rotY: c.rootGroup.rotation.y,
+              };
+              spectatorPosDirtyRef.current = true;
+              if (spectatorPosSaveTimerRef.current) {
+                clearTimeout(spectatorPosSaveTimerRef.current);
+                spectatorPosSaveTimerRef.current = null;
+              }
+              if (c.charParts?.groundPropGroup) {
+                c.charParts.groundPropGroup.visible = false;
+              }
+              if (c.charParts?.playClip && c.charParts.mixer) {
+                c.charParts.playClip(resolveRpgAnimPatterns('run'));
+                c.bounceGroup.position.set(0, 0, 0);
+                c.bounceGroup.rotation.set(0, 0, 0);
+              } else {
+                c.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 10)) * 0.2;
+                c.bounceGroup.rotation.z = Math.sin(elapsed * 10) * 0.06;
+                c.legL.rotation.z = Math.sin(elapsed * 10) * 0.65;
+                c.legR.rotation.z = -Math.sin(elapsed * 10) * 0.65;
+                c.armL.position.x = Math.sin(elapsed * 10) * 0.25;
+                c.armR.position.x = -Math.sin(elapsed * 10) * 0.25;
+              }
+              syncCharacterMountPose(c, elapsed, idx, true, false);
+            } else {
+              if (wasWalkingRef.current && spectatorPosDirtyRef.current && !spectatorPosSaveTimerRef.current) {
+                spectatorPosSaveTimerRef.current = setTimeout(() => {
+                  flushSavedSpectatorPositions();
+                }, 2500);
+              }
+              if (c.charParts?.groundPropGroup) {
+                c.charParts.groundPropGroup.visible = true;
+              }
+              if (c.charParts?.playClip && c.charParts.mixer) {
+                c.charParts.playClip(resolveRpgAnimPatterns('spectator', c.workoutType));
+              }
+              animateCharacterMotion(c, elapsed, idx, c.currentBellyScale);
+            }
 
-          const distToCafe = c.rootGroup.position.distanceTo(cafePos);
-          const nearCafeNow = distToCafe < 5.8;
-          if (nearCafeNow !== isNearCafeRef.current) {
-            isNearCafeRef.current = nearCafeNow;
-            setIsNearCafe(nearCafeNow);
-          }
+            if (
+              arenaSyncRef.current &&
+              shouldSendIslandMoveBroadcast({
+                nowMs: now,
+                lastSentAtMs: lastMoveBroadcastAtRef.current,
+                isWalking,
+                wasWalking: wasWalkingRef.current,
+                dx,
+                dz,
+                lastDx: lastMoveDirRef.current.dx,
+                lastDz: lastMoveDirRef.current.dz,
+              })
+            ) {
+              lastMoveBroadcastAtRef.current = now;
+              lastMoveDirRef.current.dx = isWalking ? dx : 0;
+              lastMoveDirRef.current.dz = isWalking ? dz : 0;
+              const moveSpeed = isSprintHeld ? 0.23 : 0.16;
+              const compactMove = encodeCompactIslandMove({
+                userId: c.id,
+                x: c.rootGroup.position.x,
+                z: c.rootGroup.position.z,
+                vx: isWalking ? dx * (moveSpeed * 60) : 0,
+                vz: isWalking ? dz * (moveSpeed * 60) : 0,
+                rotY: c.rootGroup.rotation.y,
+                isWalking,
+              });
+              arenaSyncRef.current.broadcast('move', { d: compactMove });
+            }
+            wasWalkingRef.current = isWalking;
 
-          const distToFoodStall = Math.hypot(
-            c.rootGroup.position.x - foodZoneCenter.x,
-            c.rootGroup.position.z - foodZoneCenter.z
-          );
-          const nearFoodStallNow = distToFoodStall < 8.2;
-          if (nearFoodStallNow !== isNearFoodStallRef.current) {
-            isNearFoodStallRef.current = nearFoodStallNow;
-            setIsNearFoodStall(nearFoodStallNow);
-          }
+            if (isWalking && !cameraTargetPosRef.current) {
+              scratchFollowTarget.set(c.rootGroup.position.x, 1.4, c.rootGroup.position.z);
+              controls.target.lerp(scratchFollowTarget, 0.08);
+            }
 
-          const distToBoard = c.rootGroup.position.distanceTo(questBoardPos);
-          const nearBoardNow = distToBoard < 5.0;
-          if (nearBoardNow !== isNearQuestBoardRef.current) {
-            isNearQuestBoardRef.current = nearBoardNow;
-            setIsNearQuestBoard(nearBoardNow);
-          }
+            // Find nearest other spectator within 4.2 units
+            let closest: Player | null = null;
+            let minDist = 4.2;
+            meshes.forEach((other) => {
+              if (other.id !== c.id && other.isSpectator) {
+                const dist = c.rootGroup.position.distanceTo(other.rootGroup.position);
+                if (dist < minDist) {
+                  minDist = dist;
+                  closest = other.player;
+                }
+              }
+            });
+            const nextNearId = closest ? (closest as Player).id : null;
+            if (nextNearId !== nearbySpectatorIdRef.current) {
+              nearbySpectatorIdRef.current = nextNearId;
+              setNearbySpectator(closest);
+              if (!closest) setIsPairMenuOpen(false);
+            }
 
-          const distToFortune = c.rootGroup.position.distanceTo(fortunePos);
-          const nearFortuneNow = distToFortune < 5.6;
-          if (nearFortuneNow !== isNearFortuneRef.current) {
-            isNearFortuneRef.current = nearFortuneNow;
-            setIsNearFortune(nearFortuneNow);
-          }
+            const distToGuard = c.rootGroup.position.distanceTo(guardParts.rootGroup.position);
+            const nearGuardNow = distToGuard < 5.2;
+            if (nearGuardNow !== isNearGuardRef.current) {
+              isNearGuardRef.current = nearGuardNow;
+              setIsNearGuard(nearGuardNow);
+              if (!nearGuardNow) setGuardPrankMenu(null);
+            }
 
-          // ตรวจระยะใกล้ขอบทะเล (ริมเกาะ) เพื่อเปิดกิจกรรมตกปลา 🎣
-          const edgeMinX = islandCenterX - islandW / 2 + 1.8;
-          const edgeMaxX = islandCenterX + islandW / 2 - 1.8;
-          const edgeMaxZ = islandD / 2 - 1.8;
-          const dLeft = c.rootGroup.position.x - edgeMinX;
-          const dRight = edgeMaxX - c.rootGroup.position.x;
-          const dTop = c.rootGroup.position.z - -edgeMaxZ;
-          const dBottom = edgeMaxZ - c.rootGroup.position.z;
-          const minOceanDist = Math.min(dLeft, dRight, dTop, dBottom);
-          const nearOceanNow = minOceanDist < 2.8;
+            const distToCafe = Math.hypot(
+              c.rootGroup.position.x - cafePos.x,
+              c.rootGroup.position.z - cafePos.z
+            );
+            const nearCafeNow = distToCafe < (TYCOON_FEATURE_ENABLED ? 5.8 : 8.2);
+            if (nearCafeNow !== isNearCafeRef.current) {
+              isNearCafeRef.current = nearCafeNow;
+              setIsNearCafe(nearCafeNow);
+            }
 
-          if (nearOceanNow) {
-            if (minOceanDist === dLeft) oceanDirRef.current = { dx: -1, dz: 0 };
-            else if (minOceanDist === dRight) oceanDirRef.current = { dx: 1, dz: 0 };
-            else if (minOceanDist === dTop) oceanDirRef.current = { dx: 0, dz: -1 };
-            else oceanDirRef.current = { dx: 0, dz: 1 };
-          }
-          if (nearOceanNow !== isNearOceanRef.current) {
-            isNearOceanRef.current = nearOceanNow;
-            setIsNearOcean(nearOceanNow);
-            if (!nearOceanNow && fishingPhaseRef.current !== 'idle') {
+            const distToFoodStall = Math.hypot(
+              c.rootGroup.position.x - foodZoneCenter.x,
+              c.rootGroup.position.z - foodZoneCenter.z
+            );
+            const nearFoodStallNow = distToFoodStall < (TYCOON_FEATURE_ENABLED ? 8.2 : 12.5);
+            if (nearFoodStallNow !== isNearFoodStallRef.current) {
+              isNearFoodStallRef.current = nearFoodStallNow;
+              setIsNearFoodStall(nearFoodStallNow);
+            }
+
+            const distToBoard = Math.hypot(
+              c.rootGroup.position.x - questBoardPos.x,
+              c.rootGroup.position.z - questBoardPos.z
+            );
+            const nearBoardNow = distToBoard < (TYCOON_FEATURE_ENABLED ? 5.0 : 6.8);
+            if (nearBoardNow !== isNearQuestBoardRef.current) {
+              isNearQuestBoardRef.current = nearBoardNow;
+              setIsNearQuestBoard(nearBoardNow);
+            }
+
+            const distToFortune = Math.hypot(
+              c.rootGroup.position.x - fortunePos.x,
+              c.rootGroup.position.z - fortunePos.z
+            );
+            const nearFortuneNow = distToFortune < (TYCOON_FEATURE_ENABLED ? 5.6 : 7.8);
+            if (nearFortuneNow !== isNearFortuneRef.current) {
+              isNearFortuneRef.current = nearFortuneNow;
+              setIsNearFortune(nearFortuneNow);
+            }
+
+            const nearRealEstateNow = realEstatePos
+              ? Math.hypot(
+                c.rootGroup.position.x - realEstatePos.x,
+                c.rootGroup.position.z - realEstatePos.z
+              ) <= 6.5
+              : false;
+            if (nearRealEstateNow !== isNearRealEstateRef.current) {
+              isNearRealEstateRef.current = nearRealEstateNow;
+              setIsNearRealEstate(nearRealEstateNow);
+            }
+
+            // ตรวจระยะใกล้ขอบทะเลโค้งรอบเกาะ (<= 3.8 หน่วยจากขอบเกาะโค้งใน Ring-Road mode) เพื่อเปิดกิจกรรมตกปลา 🎣
+            let nearOceanNow = false;
+            if (TYCOON_FEATURE_ENABLED) {
+              const edgeMinX = islandCenterX - islandW / 2 + 1.8;
+              const edgeMaxX = islandCenterX + islandW / 2 - 1.8;
+              const edgeMinZ = islandCenterZ - islandD / 2 + 1.8;
+              const edgeMaxZ = islandCenterZ + islandD / 2 - 1.8;
+              const dLeft = c.rootGroup.position.x - edgeMinX;
+              const dRight = edgeMaxX - c.rootGroup.position.x;
+              const dTop = c.rootGroup.position.z - edgeMinZ;
+              const dBottom = edgeMaxZ - c.rootGroup.position.z;
+              const minOceanDist = Math.min(dLeft, dRight, dTop, dBottom);
+              nearOceanNow = minOceanDist < 2.8;
+              if (nearOceanNow) {
+                if (minOceanDist === dLeft) oceanDirRef.current = { dx: -1, dz: 0 };
+                else if (minOceanDist === dRight) oceanDirRef.current = { dx: 1, dz: 0 };
+                else if (minOceanDist === dTop) oceanDirRef.current = { dx: 0, dz: -1 };
+                else oceanDirRef.current = { dx: 0, dz: 1 };
+              }
+            } else {
+              const shore = computeDistanceToRoundedShore(
+                c.rootGroup.position.x,
+                c.rootGroup.position.z,
+                outerIslandBounds
+              );
+              nearOceanNow = shore.dist <= 3.8;
+              if (nearOceanNow) {
+                oceanDirRef.current = { dx: shore.normalX, dz: shore.normalZ };
+              }
+            }
+            if (nearOceanNow !== isNearOceanRef.current) {
+              isNearOceanRef.current = nearOceanNow;
+              setIsNearOcean(nearOceanNow);
+              if (!nearOceanNow && fishingPhaseRef.current !== 'idle') {
+                cancelFishing();
+              }
+            }
+
+            if (isWalking && fishingPhaseRef.current !== 'idle') {
               cancelFishing();
             }
-          }
 
-          if (isWalking && fishingPhaseRef.current !== 'idle') {
-            cancelFishing();
-          }
+            // อัปเดตคันเบ็ด 3D + ทุ่นลอยน้ำเมื่อกำลังตกปลา
+            const fPhase = fishingPhaseRef.current;
+            if (fPhase !== 'idle' && nearOceanNow) {
+              const od = oceanDirRef.current;
+              const targetFacing = Math.atan2(-od.dz, od.dx);
+              c.rootGroup.rotation.y = targetFacing;
 
-          // อัปเดตคันเบ็ด 3D + ทุ่นลอยน้ำเมื่อกำลังตกปลา
-          const fPhase = fishingPhaseRef.current;
-          if (fPhase !== 'idle' && nearOceanNow) {
-            const od = oceanDirRef.current;
-            const targetFacing = Math.atan2(-od.dz, od.dx);
-            c.rootGroup.rotation.y = targetFacing;
+              fishingRigGroup.visible = true;
+              const px = c.rootGroup.position.x;
+              const py = c.rootGroup.position.y;
+              const pz = c.rootGroup.position.z;
 
-            fishingRigGroup.visible = true;
-            const px = c.rootGroup.position.x;
-            const py = c.rootGroup.position.y;
-            const pz = c.rootGroup.position.z;
+              const isNibbling = fPhase === 'waiting' && now < fishingNibbleUntilRef.current;
 
-            const isNibbling = fPhase === 'waiting' && now < fishingNibbleUntilRef.current;
+              rodPivot.position.set(px + od.dx * 0.45, py + 1.05, pz + od.dz * 0.45);
+              const rodTilt =
+                fPhase === 'bite'
+                  ? Math.sin(elapsed * 42) * 0.22
+                  : fPhase === 'reeling'
+                    ? 0.52
+                    : isNibbling
+                      ? Math.sin(elapsed * 24) * 0.07
+                      : Math.sin(elapsed * 2.2) * 0.025;
+              rodPivot.rotation.set(0, targetFacing, rodTilt);
 
-            rodPivot.position.set(px + od.dx * 0.45, py + 1.05, pz + od.dz * 0.45);
-            const rodTilt =
-              fPhase === 'bite'
-                ? Math.sin(elapsed * 42) * 0.22
-                : fPhase === 'reeling'
-                  ? 0.52
+              // สไตล์ Harvest Moon BTN: ตัวละครสั่นแรง + เครื่องหมาย ! เด้งบนหัวตอนปลากินเบ็ด!
+              if (fPhase === 'bite') {
+                c.bounceGroup.position.x = Math.sin(elapsed * 55) * 0.09;
+                c.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 32)) * 0.14;
+                biteAlertSprite.visible = true;
+                biteAlertSprite.position.set(px, py + 3.15 + Math.abs(Math.sin(elapsed * 16)) * 0.25, pz);
+                const popScale = 1.05 + Math.sin(elapsed * 22) * 0.14;
+                biteAlertSprite.scale.set(popScale, popScale, 1);
+              } else {
+                c.bounceGroup.position.x = 0;
+                biteAlertSprite.visible = false;
+              }
+
+              const tipX = px + od.dx * 2.75;
+              const tipY = py + 2.45 + rodTilt * 1.1;
+              const tipZ = pz + od.dz * 2.75;
+
+              const bobX = px + od.dx * 5.6;
+              const bobZ = pz + od.dz * 5.6;
+              const bobY =
+                fPhase === 'bite'
+                  ? -0.62 + Math.sin(elapsed * 36) * 0.18
                   : isNibbling
-                    ? Math.sin(elapsed * 24) * 0.07
-                    : Math.sin(elapsed * 2.2) * 0.025;
-            rodPivot.rotation.set(0, targetFacing, rodTilt);
+                    ? -0.46 + Math.sin(elapsed * 22) * 0.06
+                    : -0.34 + Math.sin(elapsed * 3.5) * 0.06;
 
-            // สไตล์ Harvest Moon BTN: ตัวละครสั่นแรง + เครื่องหมาย ! เด้งบนหัวตอนปลากินเบ็ด!
-            if (fPhase === 'bite') {
-              c.bounceGroup.position.x = Math.sin(elapsed * 55) * 0.09;
-              c.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 32)) * 0.14;
-              biteAlertSprite.visible = true;
-              biteAlertSprite.position.set(px, py + 3.15 + Math.abs(Math.sin(elapsed * 16)) * 0.25, pz);
-              const popScale = 1.05 + Math.sin(elapsed * 22) * 0.14;
-              biteAlertSprite.scale.set(popScale, popScale, 1);
+              bobberGroup.position.set(bobX, bobY, bobZ);
+              fishingBobberPosRef.current = { x: bobX, z: bobZ };
+
+              const lineAttr = fishingLineGeo.attributes.position as THREE.BufferAttribute;
+              lineAttr.setXYZ(0, tipX, tipY, tipZ);
+              lineAttr.setXYZ(1, bobX, bobY + 0.14, bobZ);
+              lineAttr.needsUpdate = true;
+
+              if (fPhase === 'bite') {
+                splashRingMesh.visible = true;
+                const pulse = (elapsed * 3.6) % 1;
+                splashRingMesh.position.set(bobX, -0.36, bobZ);
+                splashRingMesh.scale.setScalar(1 + pulse * 3.6);
+                splashRingMat.opacity = (1 - pulse) * 0.9;
+              } else if (isNibbling) {
+                splashRingMesh.visible = true;
+                const pulse = (elapsed * 2.4) % 1;
+                splashRingMesh.position.set(bobX, -0.36, bobZ);
+                splashRingMesh.scale.setScalar(0.8 + pulse * 1.6);
+                splashRingMat.opacity = (1 - pulse) * 0.55;
+              } else {
+                splashRingMesh.visible = false;
+              }
             } else {
-              c.bounceGroup.position.x = 0;
+              fishingRigGroup.visible = false;
               biteAlertSprite.visible = false;
             }
+          } else {
+            const remoteFish = remoteFishingStateRef.current[c.id];
+            const isRemoteFishing =
+              Boolean(remoteFish) &&
+              remoteFish.phase !== 'idle' &&
+              now - remoteFish.updatedAt < 45000;
+            if (isRemoteFishing && remoteFish) {
+              const rig = getOrCreateRemoteFishingRig(c.id);
+              const targetFacing = Math.atan2(-remoteFish.dz, remoteFish.dx);
+              c.rootGroup.rotation.y = targetFacing;
+              rig.group.visible = true;
 
-            const tipX = px + od.dx * 2.75;
-            const tipY = py + 2.45 + rodTilt * 1.1;
-            const tipZ = pz + od.dz * 2.75;
+              const px = c.rootGroup.position.x;
+              const py = c.rootGroup.position.y;
+              const pz = c.rootGroup.position.z;
+              const rTilt =
+                remoteFish.phase === 'bite'
+                  ? Math.sin(elapsed * 42) * 0.22
+                  : remoteFish.phase === 'reeling'
+                    ? 0.52
+                    : Math.sin(elapsed * 2.2) * 0.025;
+              rig.rodPivot.position.set(px + remoteFish.dx * 0.45, py + 1.05, pz + remoteFish.dz * 0.45);
+              rig.rodPivot.rotation.set(0, targetFacing, rTilt);
 
-            const bobX = px + od.dx * 5.6;
-            const bobZ = pz + od.dz * 5.6;
-            const bobY =
-              fPhase === 'bite'
-                ? -0.62 + Math.sin(elapsed * 36) * 0.18
-                : isNibbling
-                  ? -0.46 + Math.sin(elapsed * 22) * 0.06
+              const tipX = px + remoteFish.dx * 2.75;
+              const tipY = py + 2.45 + rTilt * 1.1;
+              const tipZ = pz + remoteFish.dz * 2.75;
+              const bobX = px + remoteFish.dx * 5.6;
+              const bobZ = pz + remoteFish.dz * 5.6;
+              const bobY =
+                remoteFish.phase === 'bite'
+                  ? -0.62 + Math.sin(elapsed * 36) * 0.18
                   : -0.34 + Math.sin(elapsed * 3.5) * 0.06;
+              rig.bobberGroup.position.set(bobX, bobY, bobZ);
 
-            bobberGroup.position.set(bobX, bobY, bobZ);
-            fishingBobberPosRef.current = { x: bobX, z: bobZ };
+              const lAttr = rig.lineGeo.attributes.position as THREE.BufferAttribute;
+              lAttr.setXYZ(0, tipX, tipY, tipZ);
+              lAttr.setXYZ(1, bobX, bobY + 0.14, bobZ);
+              lAttr.needsUpdate = true;
 
-            const lineAttr = fishingLineGeo.attributes.position as THREE.BufferAttribute;
-            lineAttr.setXYZ(0, tipX, tipY, tipZ);
-            lineAttr.setXYZ(1, bobX, bobY + 0.14, bobZ);
-            lineAttr.needsUpdate = true;
-
-            if (fPhase === 'bite') {
-              splashRingMesh.visible = true;
-              const pulse = (elapsed * 3.6) % 1;
-              splashRingMesh.position.set(bobX, -0.36, bobZ);
-              splashRingMesh.scale.setScalar(1 + pulse * 3.6);
-              splashRingMat.opacity = (1 - pulse) * 0.9;
-            } else if (isNibbling) {
-              splashRingMesh.visible = true;
-              const pulse = (elapsed * 2.4) % 1;
-              splashRingMesh.position.set(bobX, -0.36, bobZ);
-              splashRingMesh.scale.setScalar(0.8 + pulse * 1.6);
-              splashRingMat.opacity = (1 - pulse) * 0.55;
+              if (remoteFish.phase === 'bite') {
+                rig.splashRing.visible = true;
+                const pulse = (elapsed * 3.6) % 1;
+                rig.splashRing.position.set(bobX, -0.36, bobZ);
+                rig.splashRing.scale.setScalar(1 + pulse * 3.6);
+                rig.splashMat.opacity = (1 - pulse) * 0.9;
+                c.bounceGroup.position.x = Math.sin(elapsed * 55) * 0.08;
+                rig.biteSprite.visible = true;
+                rig.biteSprite.position.set(px, py + 3.15 + Math.abs(Math.sin(elapsed * 16)) * 0.25, pz);
+                const popSc = 1.05 + Math.sin(elapsed * 22) * 0.14;
+                rig.biteSprite.scale.set(popSc, popSc, 1);
+              } else {
+                rig.splashRing.visible = false;
+                rig.biteSprite.visible = false;
+                c.bounceGroup.position.x = 0;
+              }
             } else {
-              splashRingMesh.visible = false;
+              const existingRig = remoteFishingRigs.get(c.id);
+              if (existingRig) {
+                existingRig.group.visible = false;
+                existingRig.biteSprite.visible = false;
+              }
             }
-          } else {
-            fishingRigGroup.visible = false;
-            biteAlertSprite.visible = false;
-          }
-        } else {
-          const remoteFish = remoteFishingStateRef.current[c.id];
-          const isRemoteFishing =
-            Boolean(remoteFish) &&
-            remoteFish.phase !== 'idle' &&
-            now - remoteFish.updatedAt < 45000;
-          if (isRemoteFishing && remoteFish) {
-            const rig = getOrCreateRemoteFishingRig(c.id);
-            const targetFacing = Math.atan2(-remoteFish.dz, remoteFish.dx);
-            c.rootGroup.rotation.y = targetFacing;
-            rig.group.visible = true;
 
-            const px = c.rootGroup.position.x;
-            const py = c.rootGroup.position.y;
-            const pz = c.rootGroup.position.z;
-            const rTilt =
-              remoteFish.phase === 'bite'
-                ? Math.sin(elapsed * 42) * 0.22
-                : remoteFish.phase === 'reeling'
-                  ? 0.52
-                  : Math.sin(elapsed * 2.2) * 0.025;
-            rig.rodPivot.position.set(px + remoteFish.dx * 0.45, py + 1.05, pz + remoteFish.dz * 0.45);
-            rig.rodPivot.rotation.set(0, targetFacing, rTilt);
-
-            const tipX = px + remoteFish.dx * 2.75;
-            const tipY = py + 2.45 + rTilt * 1.1;
-            const tipZ = pz + remoteFish.dz * 2.75;
-            const bobX = px + remoteFish.dx * 5.6;
-            const bobZ = pz + remoteFish.dz * 5.6;
-            const bobY =
-              remoteFish.phase === 'bite'
-                ? -0.62 + Math.sin(elapsed * 36) * 0.18
-                : -0.34 + Math.sin(elapsed * 3.5) * 0.06;
-            rig.bobberGroup.position.set(bobX, bobY, bobZ);
-
-            const lAttr = rig.lineGeo.attributes.position as THREE.BufferAttribute;
-            lAttr.setXYZ(0, tipX, tipY, tipZ);
-            lAttr.setXYZ(1, bobX, bobY + 0.14, bobZ);
-            lAttr.needsUpdate = true;
-
-            if (remoteFish.phase === 'bite') {
-              rig.splashRing.visible = true;
-              const pulse = (elapsed * 3.6) % 1;
-              rig.splashRing.position.set(bobX, -0.36, bobZ);
-              rig.splashRing.scale.setScalar(1 + pulse * 3.6);
-              rig.splashMat.opacity = (1 - pulse) * 0.9;
-              c.bounceGroup.position.x = Math.sin(elapsed * 55) * 0.08;
-              rig.biteSprite.visible = true;
-              rig.biteSprite.position.set(px, py + 3.15 + Math.abs(Math.sin(elapsed * 16)) * 0.25, pz);
-              const popSc = 1.05 + Math.sin(elapsed * 22) * 0.14;
-              rig.biteSprite.scale.set(popSc, popSc, 1);
-            } else {
-              rig.splashRing.visible = false;
-              rig.biteSprite.visible = false;
-              c.bounceGroup.position.x = 0;
-            }
-          } else {
-            const existingRig = remoteFishingRigs.get(c.id);
-            if (existingRig) {
-              existingRig.group.visible = false;
-              existingRig.biteSprite.visible = false;
-            }
-          }
-
-          // Update Busy Status Badge above remote player's head (แต่งตัว / คาเฟ่ / วอลเลย์บอล / ชาบู / ไพ่)
-          if (c.tagEl) {
-            const busyEl = c.tagEl.querySelector('[data-busy-badge]') as HTMLElement | null;
-            if (busyEl) {
+            // Update Busy Status Badge above remote player's head (cached DOM ref + pure-JS dirty check)
+            if (c.busyBadgeEl) {
               const bInfo = remoteBusyStatusRef.current[c.id];
               const nextBusy = bInfo && now - bInfo.updatedAt < 180000 ? bInfo.label : '';
-              if (busyEl.dataset.lastBusy !== nextBusy) {
-                busyEl.dataset.lastBusy = nextBusy;
+              if (c.lastBusyLabel !== nextBusy) {
+                c.lastBusyLabel = nextBusy;
                 if (nextBusy) {
-                  busyEl.textContent = nextBusy;
-                  busyEl.classList.remove('hidden');
+                  c.busyBadgeEl.textContent = nextBusy;
+                  c.busyBadgeEl.classList.remove('hidden');
                 } else {
-                  busyEl.classList.add('hidden');
+                  c.busyBadgeEl.classList.add('hidden');
                 }
               }
             }
+
+            const remotePose = c.isSpectator
+              ? islandInterpolatorRef.current.samplePose(
+                  c.id,
+                  c.rootGroup.position.x,
+                  c.rootGroup.position.y,
+                  c.rootGroup.position.z,
+                  c.rootGroup.rotation.y,
+                  now,
+                  delta
+                )
+              : null;
+            if (remotePose) {
+              const groundY = sampleIslandGroundY(remotePose.x, remotePose.z);
+              c.targetPos.set(remotePose.x, groundY, remotePose.z);
+              c.rootGroup.position.set(remotePose.x, groundY, remotePose.z);
+              c.rootGroup.rotation.y = remotePose.rotY;
+            } else if (!c.rootGroup.userData.tycoonHopping) {
+              c.rootGroup.position.lerp(c.targetPos, 1 - Math.exp(-6 * Math.min(0.05, delta)));
+            }
+            c.currentBellyScale += (c.targetBellyScale - c.currentBellyScale) * 0.08;
+            const isRubbed = now < c.rubbedUntil;
+            const jiggle = isRubbed ? Math.sin(elapsed * 22) * 0.05 : 0;
+            const nextScale = c.currentBellyScale + jiggle;
+            setCharacterExpression(c, isRubbed ? (c.isCloseToFinish ? 'angry' : 'happy') : 'normal');
+            const remoteSample = remotePose ? islandInterpolatorRef.current.getSample(c.id) : undefined;
+            const isRemoteWalking =
+              Boolean(remotePose) &&
+              (remotePose!.isWalking ||
+                (Boolean(remoteSample) &&
+                  Math.hypot(
+                    c.rootGroup.position.x - remoteSample!.x,
+                    c.rootGroup.position.z - remoteSample!.z
+                  ) > 0.12));
+            if (isRemoteWalking) {
+              if (c.charParts?.groundPropGroup) {
+                c.charParts.groundPropGroup.visible = false;
+              }
+              if (c.charParts?.playClip && c.charParts.mixer) {
+                c.charParts.playClip(resolveRpgAnimPatterns('run'));
+                c.bounceGroup.position.set(0, 0, 0);
+                c.bounceGroup.rotation.set(0, 0, 0);
+              } else {
+                c.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 10)) * 0.2;
+                c.bounceGroup.rotation.z = Math.sin(elapsed * 10) * 0.06;
+                c.legL.rotation.z = Math.sin(elapsed * 10) * 0.65;
+                c.legR.rotation.z = -Math.sin(elapsed * 10) * 0.65;
+                c.armL.position.x = Math.sin(elapsed * 10) * 0.25;
+                c.armR.position.x = -Math.sin(elapsed * 10) * 0.25;
+              }
+              syncCharacterMountPose(c, elapsed, idx, true, false);
+            } else {
+              if (c.charParts?.groundPropGroup) {
+                c.charParts.groundPropGroup.visible = true;
+              }
+              if (c.charParts?.playClip && c.charParts.mixer) {
+                c.charParts.playClip(
+                  c.isSpectator || c.isInFoodStall
+                    ? resolveRpgAnimPatterns('spectator', c.workoutType)
+                    : resolveRpgAnimPatterns('run'),
+                  idx * 0.37
+                );
+              }
+              animateCharacterMotion(c, elapsed, idx, nextScale);
+            }
+          }
+          if (c.petParts) {
+            animatePetMotion(c.petParts, c, c.petType, c.isCloseToFinish, elapsed, idx);
           }
 
-          const remoteState = c.isSpectator ? remoteSpectatorStateRef.current[c.id] : undefined;
-          if (remoteState) {
-            const elapsedMoveMs = Math.max(0, now - remoteState.updatedAt);
-            const alpha = elapsedMoveMs / 50;
-            const prevX = remoteState.prevX ?? remoteState.x;
-            const prevZ = remoteState.prevZ ?? remoteState.z;
-            let interpX = remoteState.x;
-            let interpZ = remoteState.z;
-            if (alpha <= 1) {
-              interpX = prevX + (remoteState.x - prevX) * alpha;
-              interpZ = prevZ + (remoteState.z - prevZ) * alpha;
-            } else if (remoteState.isWalking) {
-              const extraSec = Math.min(0.06, (elapsedMoveMs - 50) / 1000);
-              interpX = remoteState.x + (remoteState.vx ?? 0) * extraSec;
-              interpZ = remoteState.z + (remoteState.vz ?? 0) * extraSec;
-            }
-            c.targetPos.set(interpX, remoteState.y, interpZ);
-            if (c.rootGroup.position.distanceTo(c.targetPos) > 12) {
-              c.rootGroup.position.copy(c.targetPos);
-            } else {
-              const smoothRate = 1 - Math.exp(-18 * Math.min(0.05, delta));
-              c.rootGroup.position.lerp(c.targetPos, smoothRate);
-            }
-            let rotDiff = remoteState.rotY - c.rootGroup.rotation.y;
-            while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
-            while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
-            c.rootGroup.rotation.y += rotDiff * (1 - Math.exp(-18 * Math.min(0.05, delta)));
-          } else if (!c.rootGroup.userData.tycoonHopping) {
-            c.rootGroup.position.lerp(c.targetPos, 1 - Math.exp(-6 * Math.min(0.05, delta)));
-          }
-          c.currentBellyScale += (c.targetBellyScale - c.currentBellyScale) * 0.08;
-          const isRubbed = now < c.rubbedUntil;
-          const jiggle = isRubbed ? Math.sin(elapsed * 22) * 0.05 : 0;
-          const nextScale = c.currentBellyScale + jiggle;
-          setCharacterExpression(c, isRubbed ? (c.isCloseToFinish ? 'angry' : 'happy') : 'normal');
-          const isRemoteWalking =
-            Boolean(remoteState) &&
-            ((remoteState!.isWalking && now - remoteState!.updatedAt < 450) ||
-              c.rootGroup.position.distanceTo(c.targetPos) > 0.12);
-          if (isRemoteWalking) {
-            if (c.charParts?.groundPropGroup) {
-              c.charParts.groundPropGroup.visible = false;
-            }
-            if (c.charParts?.playClip && c.charParts.mixer) {
-              c.charParts.playClip(resolveRpgAnimPatterns('run'));
-              c.bounceGroup.position.set(0, 0, 0);
-              c.bounceGroup.rotation.set(0, 0, 0);
-            } else {
-              c.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 10)) * 0.2;
-              c.bounceGroup.rotation.z = Math.sin(elapsed * 10) * 0.06;
-              c.legL.rotation.z = Math.sin(elapsed * 10) * 0.65;
-              c.legR.rotation.z = -Math.sin(elapsed * 10) * 0.65;
-              c.armL.position.x = Math.sin(elapsed * 10) * 0.25;
-              c.armR.position.x = -Math.sin(elapsed * 10) * 0.25;
-            }
-            syncCharacterMountPose(c, elapsed, idx, true, false);
-          } else {
-            if (c.charParts?.groundPropGroup) {
-              c.charParts.groundPropGroup.visible = true;
-            }
-            if (c.charParts?.playClip && c.charParts.mixer) {
-              c.charParts.playClip(
-                c.isSpectator || c.isInFoodStall
-                  ? resolveRpgAnimPatterns('spectator', c.workoutType)
-                  : resolveRpgAnimPatterns('run'),
-                idx * 0.37
+          const rScale = c.rankScale ?? 1;
+          const riderLift = (c.charParts?.riderGroup?.position.y ?? 0) * hScale * rScale;
+
+          // Emit rhythmic white Frost Breath Puff when live Hokkaido temperature is <= 4°C
+          if (!activeFestivalWeather && bkkW && bkkW.temp <= 4) {
+            const lastB = lastCharBreathAt[c.id] ?? -10 + (idx % 7) * 0.27;
+            if (elapsed - lastB >= 1.85) {
+              lastCharBreathAt[c.id] = elapsed;
+              const slot = frostBreathPool[breathCursor % frostBreathPool.length];
+              breathCursor++;
+              const facing = c.rootGroup.rotation.y;
+              const fwdX = Math.cos(facing);
+              const fwdZ = -Math.sin(facing);
+              slot.active = true;
+              slot.bornAt = elapsed;
+              slot.duration = 0.85;
+              slot.vx = fwdX * 0.012;
+              slot.vz = fwdZ * 0.012;
+              slot.sprite.position.set(
+                c.rootGroup.position.x + fwdX * 0.46 * rScale,
+                c.rootGroup.position.y + riderLift + 1.58 * hScale * rScale,
+                c.rootGroup.position.z + fwdZ * 0.46 * rScale
               );
+              slot.sprite.scale.set(0.24, 0.24, 1);
+              slot.mat.opacity = 0.46;
+              slot.sprite.visible = true;
             }
-            animateCharacterMotion(c, elapsed, idx, nextScale);
           }
-        }
-        if (c.petParts) {
-          animatePetMotion(c.petParts, c, c.petType, c.isCloseToFinish, elapsed, idx);
-        }
 
-        const rScale = c.rankScale ?? 1;
-        const riderLift = (c.charParts?.riderGroup?.position.y ?? 0) * hScale * rScale;
-
-        // Emit rhythmic white Frost Breath Puff when live Hokkaido temperature is <= 4°C
-        if (!activeFestivalWeather && bkkW && bkkW.temp <= 4) {
-          const lastB = lastCharBreathAt[c.id] ?? -10 + (idx % 7) * 0.27;
-          if (elapsed - lastB >= 1.85) {
-            lastCharBreathAt[c.id] = elapsed;
-            const slot = frostBreathPool[breathCursor % frostBreathPool.length];
-            breathCursor++;
-            const facing = c.rootGroup.rotation.y;
-            const fwdX = Math.cos(facing);
-            const fwdZ = -Math.sin(facing);
-            slot.active = true;
-            slot.bornAt = elapsed;
-            slot.duration = 0.85;
-            slot.vx = fwdX * 0.012;
-            slot.vz = fwdZ * 0.012;
-            slot.sprite.position.set(
-              c.rootGroup.position.x + fwdX * 0.46 * rScale,
-              c.rootGroup.position.y + riderLift + 1.58 * hScale * rScale,
-              c.rootGroup.position.z + fwdZ * 0.46 * rScale
+          if (c.id === leaderIdRef.current) {
+            crownMesh.position.set(
+              c.rootGroup.position.x + 0.05,
+              c.rootGroup.position.y + riderLift + c.bounceGroup.position.y * rScale + 2.85 * hScale * rScale + Math.sin(elapsed * 4) * 0.08,
+              c.rootGroup.position.z
             );
-            slot.sprite.scale.set(0.24, 0.24, 1);
-            slot.mat.opacity = 0.46;
-            slot.sprite.visible = true;
+            crownMesh.rotation.y = elapsed * 2.2;
           }
-        }
 
-        if (c.id === leaderIdRef.current) {
-          crownMesh.position.set(
-            c.rootGroup.position.x + 0.05,
-            c.rootGroup.position.y + riderLift + c.bounceGroup.position.y * rScale + 2.85 * hScale * rScale + Math.sin(elapsed * 4) * 0.08,
-            c.rootGroup.position.z
-          );
-          crownMesh.rotation.y = elapsed * 2.2;
-        }
+          if (c.id === loserIdRef.current && meshes.length > 1) {
+            flameParticles.forEach((fp, fIdx) => {
+              const t = (elapsed * fp.speed + fp.offset) % 1;
+              fp.mesh.position.set(
+                c.rootGroup.position.x - 0.7 - t * 1.4,
+                c.rootGroup.position.y + 0.6 + t * 1.1,
+                c.rootGroup.position.z + Math.sin(elapsed * 8 + fIdx) * 0.28
+              );
+              const s = (1 - t) * 1.1;
+              fp.mesh.scale.set(s, s, s);
+            });
+          }
 
-        if (c.id === loserIdRef.current && meshes.length > 1) {
-          flameParticles.forEach((fp, fIdx) => {
-            const t = (elapsed * fp.speed + fp.offset) % 1;
-            fp.mesh.position.set(
-              c.rootGroup.position.x - 0.7 - t * 1.4,
-              c.rootGroup.position.y + 0.6 + t * 1.1,
-              c.rootGroup.position.z + Math.sin(elapsed * 8 + fIdx) * 0.28
-            );
-            const s = (1 - t) * 1.1;
-            fp.mesh.scale.set(s, s, s);
+          const isClicked =
+            clickedPlayerIdRef.current === c.id || actionTargetPlayerIdRef.current === c.id;
+          const isMe = c.id === currentUserIdRef.current;
+          const camDist = camera.position.distanceTo(c.rootGroup.position);
+          const showFullTag = shouldShowFullPlayerTag({
+            isOverviewMode,
+            cameraDistance: camDist,
+            isClicked,
+            isCurrentUser: isMe,
           });
-        }
-
-        tempProjVec.set(
-          c.rootGroup.position.x,
-          c.rootGroup.position.y + riderLift + 3.15 * hScale * rScale,
-          c.rootGroup.position.z
-        );
-        tempProjVec.project(camera);
-
-        if (tempProjVec.z < 1) {
-          const x = (tempProjVec.x * 0.5 + 0.5) * cachedVw;
-          const rawY = (-tempProjVec.y * 0.5 + 0.5) * cachedVh;
-          const minBottomY = cachedHeaderBottom + 12 + cachedMyTagHeight;
-          const isMe = c.id === currentUserId;
-          const y = isMe ? Math.max(minBottomY, rawY) : rawY;
-          visibleTags.push({
-            mesh: c,
-            x,
-            y,
-            z: tempProjVec.z,
-            w: c.isSpectator ? 118 : 150,
-            h: c.isSpectator ? 32 : 54,
-            isMe,
+          tagLayout.submit({
+            el: c.tagEl,
+            worldX: c.rootGroup.position.x,
+            worldY: c.rootGroup.position.y + riderLift + 3.15 * hScale * rScale,
+            worldZ: c.rootGroup.position.z,
+            category: isMe || isClicked ? 'me' : 'player',
+            fullWidth: 162,
+            compactWidth: 92,
+            height: showFullTag ? 38 : 24,
+            nearWalkerRadius: 12,
+            forceExpanded: showFullTag,
+            neverCull: isMe || isClicked,
           });
-        } else if (c.lastVisible !== false) {
-          c.tagEl.style.opacity = '0';
-          c.lastVisible = false;
-        }
-      });
+        });
 
-      // 2D Anti-Overlap Pass: ดันป้ายขึ้นเบาๆ ไม่เกิน 22px (กันป้ายลอยขึ้นฟ้าเมื่อยืนรวมกันเยอะๆ!)
-      visibleTags.sort((a, b) => {
-        if (a.isMe !== b.isMe) return a.isMe ? -1 : 1;
-        return a.z - b.z;
-      });
-      const MAX_LIFT_PX = 22;
-      for (let i = 0; i < visibleTags.length; i++) {
-        const cur = visibleTags[i];
-        const origY = cur.y;
-        if (!cur.isMe) {
-          for (let j = 0; j < i; j++) {
-            const other = visibleTags[j];
-            const minDx = (cur.w + other.w) * 0.4;
-            const minDy = Math.min(cur.h, other.h) * 0.75;
-            if (Math.abs(cur.x - other.x) < minDx && Math.abs(cur.y - other.y) < minDy) {
-              const candidateY = other.y - minDy - 2;
-              // Allow only a gentle lift close to the character's head; if too crowded, keep anchored on head!
-              if (origY - candidateY <= MAX_LIFT_PX) {
-                cur.y = candidateY;
+        if (!foundCurrentUserMesh) plumbobMesh.visible = false;
+
+        const delivery = pendingDeliveryRef.current;
+        if (delivery) {
+          const dt = (now - delivery.startTime) / 1000;
+          const targetChar = meshMap.get(delivery.targetId);
+          if (dt < 2.4 && targetChar) {
+            if (delivery.kind === 'cheer') {
+              deliveryRiderGroup.visible = false;
+              const tNorm = Math.min(1, dt / 1.1);
+              const endPos = targetChar.rootGroup.localToWorld(new THREE.Vector3(-0.35, 0.25, -0.95));
+              const startPos = endPos.clone().add(new THREE.Vector3(0, 1.2, -7.5));
+              flowerThrowGroup.visible = true;
+              flowerThrowGroup.position.lerpVectors(startPos, endPos, tNorm);
+              flowerThrowGroup.position.y += Math.sin(tNorm * Math.PI) * 3.0;
+              flowerThrowGroup.rotation.y = elapsed * 6;
+            } else {
+              flowerThrowGroup.visible = false;
+              deliveryRiderGroup.visible = true;
+              const dropPos = targetChar.rootGroup.localToWorld(new THREE.Vector3(-0.35, 0.0, 1.15));
+              const edgePos = dropPos.clone().add(new THREE.Vector3(-9, 0, 5.5));
+              if (dt < 1.1) {
+                const tIn = dt / 1.1;
+                deliveryRiderGroup.position.lerpVectors(edgePos, dropPos, tIn);
+                deliveryRiderGroup.rotation.y = Math.atan2(-(dropPos.z - edgePos.z), dropPos.x - edgePos.x);
+              } else {
+                const tOut = Math.min(1, (dt - 1.1) / 1.1);
+                const exitPos = dropPos.clone().add(new THREE.Vector3(10, 0, 5.5));
+                deliveryRiderGroup.position.lerpVectors(dropPos, exitPos, tOut);
+                deliveryRiderGroup.rotation.y = Math.atan2(-(exitPos.z - dropPos.z), exitPos.x - dropPos.x);
               }
             }
-          }
-          cur.y = Math.max(origY - MAX_LIFT_PX, cur.y);
-        }
-        const m = cur.mesh;
-        m.tagEl.style.setProperty('--tag-x', `${cur.x.toFixed(1)}px`);
-        m.tagEl.style.setProperty('--tag-y', `${cur.y.toFixed(1)}px`);
-        if (m.lastVisible !== true) {
-          m.tagEl.style.opacity = '1';
-          m.lastVisible = true;
-        }
-        const nextZ = cur.isMe ? 180 : Math.round((1 - cur.z) * 100);
-        if (m.lastZIndex !== nextZ) {
-          m.tagEl.style.zIndex = String(nextZ);
-          m.lastZIndex = nextZ;
-        }
-      }
-      if (!foundCurrentUserMesh) plumbobMesh.visible = false;
-
-      const delivery = pendingDeliveryRef.current;
-      if (delivery) {
-        const dt = (now - delivery.startTime) / 1000;
-        const targetChar = meshes.find((m) => m.id === delivery.targetId);
-        if (dt < 2.4 && targetChar) {
-          if (delivery.kind === 'cheer') {
-            deliveryRiderGroup.visible = false;
-            const tNorm = Math.min(1, dt / 1.1);
-            const endPos = targetChar.rootGroup.localToWorld(new THREE.Vector3(-0.35, 0.25, -0.95));
-            const startPos = endPos.clone().add(new THREE.Vector3(0, 1.2, -7.5));
-            flowerThrowGroup.visible = true;
-            flowerThrowGroup.position.lerpVectors(startPos, endPos, tNorm);
-            flowerThrowGroup.position.y += Math.sin(tNorm * Math.PI) * 3.0;
-            flowerThrowGroup.rotation.y = elapsed * 6;
+            if (dt >= 1.1 && !delivery.addedToPile) {
+              delivery.addedToPile = true;
+              if (delivery.kind === 'cheer') {
+                const fi = Math.min(11, targetChar.cheerCount ?? 0);
+                targetChar.cheerCount = (targetChar.cheerCount ?? 0) + 1;
+                if (fi < 12) {
+                  const fl = buildFireEmberPileMesh(fi);
+                  fl.scale.setScalar(1.3);
+                  const ring = Math.floor(fi / 4);
+                  const angle = (fi % 4) * 0.65 - 0.95;
+                  fl.position.set(
+                    -0.35 + Math.cos(angle) * (0.62 + ring * 0.36),
+                    0,
+                    -1.0 - Math.sin(angle) * 0.32 - ring * 0.28
+                  );
+                  targetChar.rootGroup.add(fl);
+                }
+              } else {
+                const di = Math.min(19, targetChar.temptCount ?? 0);
+                targetChar.temptCount = (targetChar.temptCount ?? 0) + 1;
+                if (di < 20) {
+                  const fd = buildFoodPileMesh(di);
+                  fd.scale.setScalar(1.45);
+                  const layer = Math.floor(di / 4);
+                  const slot = di % 4;
+                  fd.position.set(
+                    -0.35 + (slot - 1.5) * 0.36,
+                    layer * 0.2,
+                    0.95 + (slot % 2) * 0.32
+                  );
+                  targetChar.rootGroup.add(fd);
+                }
+              }
+            }
           } else {
             flowerThrowGroup.visible = false;
-            deliveryRiderGroup.visible = true;
-            const dropPos = targetChar.rootGroup.localToWorld(new THREE.Vector3(-0.35, 0.0, 1.15));
-            const edgePos = dropPos.clone().add(new THREE.Vector3(-9, 0, 5.5));
-            if (dt < 1.1) {
-              const tIn = dt / 1.1;
-              deliveryRiderGroup.position.lerpVectors(edgePos, dropPos, tIn);
-              deliveryRiderGroup.rotation.y = Math.atan2(-(dropPos.z - edgePos.z), dropPos.x - edgePos.x);
-            } else {
-              const tOut = Math.min(1, (dt - 1.1) / 1.1);
-              const exitPos = dropPos.clone().add(new THREE.Vector3(10, 0, 5.5));
-              deliveryRiderGroup.position.lerpVectors(dropPos, exitPos, tOut);
-              deliveryRiderGroup.rotation.y = Math.atan2(-(exitPos.z - dropPos.z), exitPos.x - dropPos.x);
-            }
-          }
-          if (dt >= 1.1 && !delivery.addedToPile) {
-            delivery.addedToPile = true;
-            if (delivery.kind === 'cheer') {
-              const fi = Math.min(11, targetChar.cheerCount ?? 0);
-              targetChar.cheerCount = (targetChar.cheerCount ?? 0) + 1;
-              if (fi < 12) {
-                const fl = buildFireEmberPileMesh(fi);
-                fl.scale.setScalar(1.3);
-                const ring = Math.floor(fi / 4);
-                const angle = (fi % 4) * 0.65 - 0.95;
-                fl.position.set(
-                  -0.35 + Math.cos(angle) * (0.62 + ring * 0.36),
-                  0,
-                  -1.0 - Math.sin(angle) * 0.32 - ring * 0.28
-                );
-                targetChar.rootGroup.add(fl);
-              }
-            } else {
-              const di = Math.min(19, targetChar.temptCount ?? 0);
-              targetChar.temptCount = (targetChar.temptCount ?? 0) + 1;
-              if (di < 20) {
-                const fd = buildFoodPileMesh(di);
-                fd.scale.setScalar(1.45);
-                const layer = Math.floor(di / 4);
-                const slot = di % 4;
-                fd.position.set(
-                  -0.35 + (slot - 1.5) * 0.36,
-                  layer * 0.2,
-                  0.95 + (slot % 2) * 0.32
-                );
-                targetChar.rootGroup.add(fd);
-              }
-            }
+            deliveryRiderGroup.visible = false;
+            pendingDeliveryRef.current = null;
           }
         } else {
           flowerThrowGroup.visible = false;
           deliveryRiderGroup.visible = false;
-          pendingDeliveryRef.current = null;
         }
-      } else {
-        flowerThrowGroup.visible = false;
-        deliveryRiderGroup.visible = false;
-      }
 
-      // Shared Synchronized Arena Guard AI (ทุกคนเห็นพร้อมกันทั้งหมด: คนเดียววิ่งไล่ • หลายคนปาอาหารในจานใส่!)
-      const ejectSpectatorOffTrack = (
-        targetMesh: any,
-        tInfo: ReturnType<typeof getNearestTrackInfo>,
-        mode: 'fork' | 'food'
-      ) => {
-        const tan = trackCurve.getTangentAt(tInfo.t);
-        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-        const sideSign =
-          (targetMesh.rootGroup.position.x - tInfo.pt.x) * normal.x +
-            (targetMesh.rootGroup.position.z - tInfo.pt.z) * normal.z >=
-            0
-            ? 1
-            : -1;
-        const ejected = tInfo.pt.clone().addScaledVector(normal, sideSign * (trackWidth / 2 + 2.5));
-        const ejX = Number(ejected.x.toFixed(2));
-        const ejZ = Number(ejected.z.toFixed(2));
-        const ejRot = Number(targetMesh.rootGroup.rotation.y.toFixed(2));
+        // Shared Synchronized Arena Guard AI (ทุกคนเห็นพร้อมกันทั้งหมด: คนเดียววิ่งไล่ • หลายคนปาอาหารในจานใส่!)
+        const ejectSpectatorOffTrack = (
+          targetMesh: any,
+          tInfo: ReturnType<typeof getNearestTrackInfo>,
+          mode: 'fork' | 'food'
+        ) => {
+          const tan = trackCurve.getTangentAt(tInfo.t);
+          const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+          const sideSign =
+            (targetMesh.rootGroup.position.x - tInfo.pt.x) * normal.x +
+              (targetMesh.rootGroup.position.z - tInfo.pt.z) * normal.z >=
+              0
+              ? 1
+              : -1;
+          const ejected = tInfo.pt.clone().addScaledVector(normal, sideSign * (trackWidth / 2 + 2.5));
+          const ejX = Number(ejected.x.toFixed(2));
+          const ejZ = Number(ejected.z.toFixed(2));
+          const ejRot = Number(targetMesh.rootGroup.rotation.y.toFixed(2));
 
-        targetMesh.rootGroup.position.set(ejX, 0.2, ejZ);
-        targetMesh.targetPos.set(ejX, 0.2, ejZ);
-        savedSpectatorPosRef.current[targetMesh.id] = { x: ejX, y: 0.2, z: ejZ, rotY: ejRot };
-        remoteSpectatorStateRef.current[targetMesh.id] = {
-          x: ejX,
-          y: 0.2,
-          z: ejZ,
-          rotY: ejRot,
-          isWalking: false,
-          updatedAt: now,
-        };
+          targetMesh.rootGroup.position.set(ejX, 0.2, ejZ);
+          targetMesh.targetPos.set(ejX, 0.2, ejZ);
+          savedSpectatorPosRef.current[targetMesh.id] = { x: ejX, y: 0.2, z: ejZ, rotY: ejRot };
+          islandInterpolatorRef.current.recordMove(
+            {
+              userId: targetMesh.id,
+              x: ejX,
+              y: 0.2,
+              z: ejZ,
+              rotY: ejRot,
+              isWalking: false,
+            },
+            now
+          );
 
-        if (targetMesh.id === activeWalkerId) {
-          walkTargetRef.current = null;
-          if (now - lastLocalEjectAtRef.current > 900) {
-            lastLocalEjectAtRef.current = now;
-            setShakeScreen(true);
-            setTimeout(() => setShakeScreen(false), 450);
-            if (mode === 'food') {
-              showToast(
-                '🍖',
-                'โดนพี่ยามปาอาหารอัดกระเด็น!',
-                'แห่เข้าสนามพร้อมกันหลายคน พี่ยามเลยสาดหมูกรอบในจานไล่ซะเลย!'
-              );
-            } else {
-              showToast('👮', 'โดนพี่ยามไล่ออกจากสนาม!', 'กรุณาข้ามลู่วิ่งตรงทางม้าลายเท่านั้นนะ!');
+          if (targetMesh.id === activeWalkerId) {
+            walkTargetRef.current = null;
+            if (now - lastLocalEjectAtRef.current > 900) {
+              lastLocalEjectAtRef.current = now;
+              setShakeScreen(true);
+              setTimeout(() => setShakeScreen(false), 450);
+              if (mode === 'food') {
+                showToast(
+                  '🍖',
+                  'โดนพี่ยามปาอาหารอัดกระเด็น!',
+                  'แห่เข้าสนามพร้อมกันหลายคน พี่ยามเลยสาดหมูกรอบในจานไล่ซะเลย!'
+                );
+              } else {
+                showToast('👮', 'โดนพี่ยามไล่ออกจากสนาม!', 'กรุณาข้ามลู่วิ่งตรงทางม้าลายเท่านั้นนะ!');
+              }
             }
-          }
-          broadcastRealtimeEvent('guard_eject', {
-            userId: targetMesh.id,
-            x: ejX,
-            y: 0.2,
-            z: ejZ,
-            rotY: ejRot,
-            mode,
-          });
-          broadcastRealtimeEvent('move', {
-            userId: targetMesh.id,
-            x: ejX,
-            y: 0.2,
-            z: ejZ,
-            rotY: ejRot,
-            isWalking: false,
-          });
-        } else if (now - (remoteEjectSentAt[targetMesh.id] || 0) > 900) {
-          remoteEjectSentAt[targetMesh.id] = now;
-          broadcastRealtimeEvent('guard_eject', {
-            userId: targetMesh.id,
-            x: ejX,
-            y: 0.2,
-            z: ejZ,
-            rotY: ejRot,
-            mode,
-          });
-        }
-      };
-
-      const trespassers = meshes
-        .filter((m) => m.isSpectator)
-        .map((m) => ({ mesh: m, info: getNearestTrackInfo(m.rootGroup.position) }))
-        .filter((item) => item.info.onTrack && !item.info.onCrosswalk)
-        .sort((a, b) => a.mesh.id - b.mesh.id);
-
-      const gPos = guardParts.rootGroup.position;
-      if (walkingSpectatorIdRef.current === null) {
-        fishingRigGroup.visible = false;
-      }
-
-      // เอฟเฟกต์ 3D ฉลองตกปลาตามระดับความแรร์ (Common / Uncommon / Rare / Legendary)
-      const activeFishFx = fishingFxRef.current;
-      if (activeFishFx) {
-        const fxAge = now - activeFishFx.startedAt;
-        const p = Math.min(1, fxAge / activeFishFx.durationMs);
-        if (p >= 1) {
-          fishingFxRef.current = null;
-          fishingFxGroup.visible = false;
-        } else {
-          fishingFxGroup.visible = true;
-          fishingFxGroup.position.set(activeFishFx.bobberX, -0.35, activeFishFx.bobberZ);
-          const rarity = activeFishFx.rarity;
-          const beamHex = FISHING_RARITY_META[rarity].beamHex;
-
-          // วงคลื่นน้ำกระจาย (มีทุกระดับ แต่ใหญ่และสีต่างกัน)
-          catchRingMesh.visible = true;
-          catchRingMat.color.setHex(rarity === 'common' ? 0xe0f2fe : beamHex);
-          const ringScale =
-            rarity === 'legendary'
-              ? 1 + p * 7.5
-              : rarity === 'rare'
-                ? 1 + p * 5.2
-                : rarity === 'uncommon'
-                  ? 1 + p * 3.6
-                  : 1 + p * 2.2;
-          catchRingMesh.scale.setScalar(ringScale);
-          catchRingMat.opacity = (1 - p) * 0.9;
-
-          // เสาแสงพุ่งขึ้นฟ้าสำหรับ Rare, Legendary และ Fake-out แสงทองของพี่ยาม!
-          if (rarity === 'rare' || rarity === 'legendary' || rarity === 'guard_troll') {
-            catchBeamMesh.visible = true;
-            // guard_troll แกล้งเป็นเสาแสงสีทองหลอกๆ ช่วงแรก แล้วสลับเป็นสีแดง-ทองตอนพี่ยามโผล่!
-            const effectiveBeamHex =
-              rarity === 'guard_troll'
-                ? p < 0.22
-                  ? 0xfacc15
-                  : Math.floor(elapsed * 12) % 2 === 0
-                    ? 0xef4444
-                    : 0xfacc15
-                : beamHex;
-            catchBeamMat.color.setHex(effectiveBeamHex);
-            const widthBoost = rarity === 'legendary' || rarity === 'guard_troll' ? 1.55 : 0.95;
-            const fade = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
-            catchBeamMesh.scale.set(
-              widthBoost * (0.85 + Math.sin(elapsed * 14) * 0.12),
-              rarity === 'legendary' || rarity === 'guard_troll' ? 1.35 : 0.9,
-              widthBoost * (0.85 + Math.sin(elapsed * 14) * 0.12)
-            );
-            catchBeamMat.opacity = Math.max(0, fade * (rarity === 'legendary' ? 0.65 : 0.48));
-            catchBeamMesh.rotation.y = elapsed * 2.4;
-          } else {
-            catchBeamMesh.visible = false;
-          }
-
-          // พี่ยาม 3D พุ่งขึ้นมาจากทะเลเกาะเบ็ดขึ้นมา!
-          const isGuardPop =
-            rarity === 'guard_troll' &&
-            (activeFishFx.caughtId === 'guard_hooked' || activeFishFx.caughtId === 'guard_diver');
-          if (isGuardPop && p >= 0.16) {
-            seaGuardPopParts.rootGroup.visible = true;
-            const popP = (p - 0.16) / 0.84;
-            const riseY =
-              popP < 0.2
-                ? -1.8 + (popP / 0.2) * 3.2
-                : popP < 0.82
-                  ? 1.4 + Math.sin(elapsed * 10) * 0.16
-                  : 1.4 - ((popP - 0.82) / 0.18) * 3.4;
-            seaGuardPopParts.rootGroup.position.set(0, riseY, 0);
-            seaGuardPopParts.rootGroup.rotation.y = elapsed * 2.8;
-            seaGuardPopParts.armL.rotation.z = 1.1 + Math.sin(elapsed * 22) * 0.6;
-            seaGuardPopParts.armR.rotation.z = -1.1 - Math.sin(elapsed * 22) * 0.6;
-            seaGuardPopParts.legL.rotation.z = Math.sin(elapsed * 18) * 0.5;
-            seaGuardPopParts.legR.rotation.z = -Math.sin(elapsed * 18) * 0.5;
-            setCharacterExpression(seaGuardPopParts, 'angry');
-          } else {
-            seaGuardPopParts.rootGroup.visible = false;
-          }
-
-          // วงแหวนทองชั้นที่ 2 เฉพาะ Legendary และ guard_troll
-          if (rarity === 'legendary' || rarity === 'guard_troll') {
-            catchRing2Mesh.visible = true;
-            const p2 = (p * 2.2) % 1;
-            catchRing2Mesh.scale.setScalar(1 + p2 * 6.5);
-            catchRing2Mat.opacity = (1 - p2) * 0.85;
-          } else {
-            catchRing2Mesh.visible = false;
-          }
-        }
-      } else {
-        fishingFxGroup.visible = false;
-        seaGuardPopParts.rootGroup.visible = false;
-      }
-
-      const activePrank = guardPrankFxRef.current;
-
-      if (activePrank && now - activePrank.startedAt < activePrank.durationMs) {
-        const pNorm = (now - activePrank.startedAt) / activePrank.durationMs;
-        const rx = activePrank.prank.reaction;
-        setCharacterExpression(guardParts, rx === 'dance' ? 'normal' : 'angry');
-        const nextKey = `prank-${activePrank.prank.id}-${activePrank.startedAt}`;
-        if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
-          currentGuardBadgeKey = nextKey;
-          guardBadgeEl.className =
-            'bg-fuchsia-600 text-yellow-200 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap animate-bounce';
-          guardBadgeEl.textContent = `${activePrank.prank.icon} ${activePrank.prank.guardSpeech}`;
-        }
-
-        // แสดงพรอพ 3D + ท่าทางเฉพาะของแต่ละวิธีแกล้งทั้ง 12 แบบ!
-        guardPrankRig.update(activePrank.prank.id, pNorm, elapsed, gPos, guardPostPos, guardParts);
-      } else {
-        guardPrankRig.hideAll();
-        if (activePrank) {
-          guardPrankFxRef.current = null;
-          guardParts.rootGroup.scale.set(1, 1, 1);
-          guardParts.rootGroup.rotation.x = 0;
-          guardParts.rootGroup.rotation.z = 0;
-          gPos.y = guardPostPos.y;
-        }
-        if (trespassers.length >= 2) {
-          // โหมดหลายคน: พี่ยามหยุดวิ่งไล่ แล้วหันไปหยิบอาหารในจานปาใส่รัวๆ จนกระเด็นออกจากสนามทุกคน!
-          setCharacterExpression(guardParts, 'angry');
-          const nextKey = `barrage-${trespassers.length}`;
-          if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
-            currentGuardBadgeKey = nextKey;
-            guardBadgeEl.className =
-              'bg-rose-600 text-amber-100 border-2 border-amber-300 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10px] font-extrabold whitespace-nowrap';
-            guardBadgeEl.textContent = `🍖 พี่ยามของขึ้น! ปาอาหารในมือไล่แก๊งบุกสนาม (${trespassers.length} คน)!!`;
-          }
-
-          if (
-            activeWalkerId !== null &&
-            trespassers.some((t) => t.mesh.id === activeWalkerId) &&
-            now - lastGuardWarnAt > 2500
-          ) {
-            lastGuardWarnAt = now;
-            showToast('🍖', 'พี่ยามหยิบของกินขึ้นปาแล้ว!', 'ลงสนามพร้อมกันหลายคนระวังหมูกรอบบินอัดหน้านะ!');
-          }
-
-          // หันหน้าเล็งไปทางจุดกึ่งกลางของกลุ่มผู้บุกรุก พร้อมท่าควักของกินจากจานขว้างรัวๆ
-          let avgX = 0;
-          let avgZ = 0;
-          trespassers.forEach((tr) => {
-            avgX += tr.mesh.rootGroup.position.x;
-            avgZ += tr.mesh.rootGroup.position.z;
-          });
-          avgX /= trespassers.length;
-          avgZ /= trespassers.length;
-
-          guardParts.rootGroup.rotation.y = Math.atan2(-(avgZ - gPos.z), avgX - gPos.x);
-          guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 16)) * 0.16;
-          guardParts.legL.rotation.z = Math.sin(elapsed * 16) * 0.22;
-          guardParts.legR.rotation.z = -Math.sin(elapsed * 16) * 0.22;
-          guardParts.armL.rotation.z = 0.38 + Math.sin(elapsed * 10) * 0.12;
-          guardParts.armR.rotation.z = 0.65 + Math.sin(elapsed * 22) * 0.85;
-
-          // ปล่อยกระสุนอาหารจากจานในมือพุ่งโค้งเข้าใส่ผู้บุกรุกทุกคนเป็นชุดๆ
-          if (now - lastFoodVolleyAt > 290) {
-            lastFoodVolleyAt = now;
-            trespassers.forEach((tr) => {
-              const alreadyFlying = guardProjectiles.some(
-                (p) => p.active && p.targetUserId === tr.mesh.id
-              );
-              if (alreadyFlying) return;
-              const slotProj = guardProjectiles.find((p) => !p.active);
-              if (!slotProj) return;
-              slotProj.active = true;
-              slotProj.targetUserId = tr.mesh.id;
-              slotProj.startPos.set(gPos.x, gPos.y + 1.95, gPos.z);
-              slotProj.launchedAt = now;
-              const dist = Math.hypot(
-                tr.mesh.rootGroup.position.x - gPos.x,
-                tr.mesh.rootGroup.position.z - gPos.z
-              );
-              slotProj.durationMs = Math.max(280, Math.min(560, dist * 34));
-              slotProj.mesh.position.copy(slotProj.startPos);
-              slotProj.mesh.visible = true;
+            broadcastRealtimeEvent('guard_eject', {
+              userId: targetMesh.id,
+              x: ejX,
+              y: 0.2,
+              z: ejZ,
+              rotY: ejRot,
+              mode,
+            });
+            broadcastRealtimeEvent('move', {
+              d: encodeCompactIslandMove({
+                userId: targetMesh.id,
+                x: ejX,
+                z: ejZ,
+                vx: 0,
+                vz: 0,
+                rotY: ejRot,
+                isWalking: false,
+              }),
+            });
+          } else if (now - (remoteEjectSentAt[targetMesh.id] || 0) > 900) {
+            remoteEjectSentAt[targetMesh.id] = now;
+            broadcastRealtimeEvent('guard_eject', {
+              userId: targetMesh.id,
+              x: ejX,
+              y: 0.2,
+              z: ejZ,
+              rotY: ejRot,
+              mode,
             });
           }
-        } else if (trespassers.length === 1) {
-          // โหมดคนเดียว: ทุกคนในห้องเห็นพี่ยามวิ่งหน้าตั้งถือส้อมเงินไล่กวดผู้บุกรุก!
-          const single = trespassers[0];
-          setCharacterExpression(guardParts, 'angry');
-          const nextKey = `chase-${single.mesh.id}`;
-          if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
-            currentGuardBadgeKey = nextKey;
-            guardBadgeEl.className =
-              'bg-amber-500 text-black border-2 border-black rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10px] font-extrabold whitespace-nowrap';
-            guardBadgeEl.textContent = `🚨 พี่ยามวิ่งไล่ตะเพิด ${single.mesh.player.name}!`;
-          }
+        };
 
-          if (single.mesh.id === activeWalkerId && now - lastGuardWarnAt > 2500) {
-            lastGuardWarnAt = now;
-            showToast('🚨', 'พี่ยามเป่านกหวีด!', 'ห้ามเดินลงลู่วิ่ง! ให้ไปข้ามตรงทางม้าลายกลางสนาม!');
-          }
+        const trespassers = meshes
+          .filter((m) => m.isSpectator)
+          .map((m) => ({ mesh: m, info: getNearestTrackInfo(m.rootGroup.position) }))
+          .filter((item) => item.info.onTrack && !item.info.onCrosswalk)
+          .sort((a, b) => a.mesh.id - b.mesh.id);
 
-          const toWalkerX = single.mesh.rootGroup.position.x - gPos.x;
-          const toWalkerZ = single.mesh.rootGroup.position.z - gPos.z;
-          const distToWalker = Math.hypot(toWalkerX, toWalkerZ);
+        const gPos = guardParts.rootGroup.position;
+        if (walkingSpectatorIdRef.current === null) {
+          fishingRigGroup.visible = false;
+        }
 
-          if (distToWalker > 1.72) {
-            const gSpeed = 0.25;
-            gPos.x += (toWalkerX / distToWalker) * gSpeed;
-            gPos.z += (toWalkerZ / distToWalker) * gSpeed;
-            guardParts.rootGroup.rotation.y = Math.atan2(-toWalkerZ, toWalkerX);
-            guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 14)) * 0.24;
-            guardParts.legL.rotation.z = Math.sin(elapsed * 14) * 0.72;
-            guardParts.legR.rotation.z = -Math.sin(elapsed * 14) * 0.72;
-            guardParts.armR.rotation.z = 0.52 + Math.sin(elapsed * 18) * 0.55;
-            guardParts.armL.rotation.z = -Math.sin(elapsed * 14) * 0.22;
+        // เอฟเฟกต์ 3D ฉลองตกปลาตามระดับความแรร์ (Common / Uncommon / Rare / Legendary)
+        const activeFishFx = fishingFxRef.current;
+        if (activeFishFx) {
+          const fxAge = now - activeFishFx.startedAt;
+          const p = Math.min(1, fxAge / activeFishFx.durationMs);
+          if (p >= 1) {
+            fishingFxRef.current = null;
+            fishingFxGroup.visible = false;
           } else {
-            ejectSpectatorOffTrack(single.mesh, single.info, 'fork');
-          }
-        } else {
-          // ค่อยๆ สงบลงตามเวลา แต่ถ้าเกรี้ยวกราดหนัก (>= 5) จะพาลขว้างอาหารใส่คนรอบข้างแม้ไม่ได้ข้ามสนาม!
-          guardRageRef.current = Math.max(0, guardRageRef.current - 0.0012);
-          const isFurious = guardRageRef.current >= 5;
+            fishingFxGroup.visible = true;
+            fishingFxGroup.position.set(activeFishFx.bobberX, -0.35, activeFishFx.bobberZ);
+            const rarity = activeFishFx.rarity;
+            const beamHex = FISHING_RARITY_META[rarity].beamHex;
 
-          setCharacterExpression(guardParts, isFurious ? 'angry' : 'normal');
-          const nextIdleKey = isFurious ? 'furious' : 'idle';
-          if (guardBadgeEl && currentGuardBadgeKey !== nextIdleKey) {
-            currentGuardBadgeKey = nextIdleKey;
-            if (isFurious) {
-              guardBadgeEl.className =
-                'bg-rose-600 text-amber-100 border-2 border-amber-300 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10px] font-extrabold whitespace-nowrap';
-              guardBadgeEl.textContent = '🤬 พี่ยามเกรี้ยวกราด! ระวังหมูกรอบปลิวว่อน!!';
+            // วงคลื่นน้ำกระจาย (มีทุกระดับ แต่ใหญ่และสีต่างกัน)
+            catchRingMesh.visible = true;
+            catchRingMat.color.setHex(rarity === 'common' ? 0xe0f2fe : beamHex);
+            const ringScale =
+              rarity === 'legendary'
+                ? 1 + p * 7.5
+                : rarity === 'rare'
+                  ? 1 + p * 5.2
+                  : rarity === 'uncommon'
+                    ? 1 + p * 3.6
+                    : 1 + p * 2.2;
+            catchRingMesh.scale.setScalar(ringScale);
+            catchRingMat.opacity = (1 - p) * 0.9;
+
+            // เสาแสงพุ่งขึ้นฟ้าสำหรับ Rare, Legendary และ Fake-out แสงทองของพี่ยาม!
+            if (rarity === 'rare' || rarity === 'legendary' || rarity === 'guard_troll') {
+              catchBeamMesh.visible = true;
+              // guard_troll แกล้งเป็นเสาแสงสีทองหลอกๆ ช่วงแรก แล้วสลับเป็นสีแดง-ทองตอนพี่ยามโผล่!
+              const effectiveBeamHex =
+                rarity === 'guard_troll'
+                  ? p < 0.22
+                    ? 0xfacc15
+                    : Math.floor(elapsed * 12) % 2 === 0
+                      ? 0xef4444
+                      : 0xfacc15
+                  : beamHex;
+              catchBeamMat.color.setHex(effectiveBeamHex);
+              const widthBoost = rarity === 'legendary' || rarity === 'guard_troll' ? 1.55 : 0.95;
+              const fade = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
+              catchBeamMesh.scale.set(
+                widthBoost * (0.85 + Math.sin(elapsed * 14) * 0.12),
+                rarity === 'legendary' || rarity === 'guard_troll' ? 1.35 : 0.9,
+                widthBoost * (0.85 + Math.sin(elapsed * 14) * 0.12)
+              );
+              catchBeamMat.opacity = Math.max(0, fade * (rarity === 'legendary' ? 0.65 : 0.48));
+              catchBeamMesh.rotation.y = elapsed * 2.4;
             } else {
-              guardBadgeEl.className =
-                'bg-[#18181B] text-[#FFE600] border-2 border-[#FFE600] rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10px] font-extrabold whitespace-nowrap hover:scale-105 transition';
-              guardBadgeEl.textContent = '🍴 พี่ยามคุมลู่สายกิน (ข้ามเฉพาะทางม้าลาย!)';
+              catchBeamMesh.visible = false;
+            }
+
+            // พี่ยาม 3D พุ่งขึ้นมาจากทะเลเกาะเบ็ดขึ้นมา!
+            const isGuardPop =
+              rarity === 'guard_troll' &&
+              (activeFishFx.caughtId === 'guard_hooked' || activeFishFx.caughtId === 'guard_diver');
+            if (isGuardPop && p >= 0.16) {
+              seaGuardPopParts.rootGroup.visible = true;
+              const popP = (p - 0.16) / 0.84;
+              const riseY =
+                popP < 0.2
+                  ? -1.8 + (popP / 0.2) * 3.2
+                  : popP < 0.82
+                    ? 1.4 + Math.sin(elapsed * 10) * 0.16
+                    : 1.4 - ((popP - 0.82) / 0.18) * 3.4;
+              seaGuardPopParts.rootGroup.position.set(0, riseY, 0);
+              seaGuardPopParts.rootGroup.rotation.y = elapsed * 2.8;
+              seaGuardPopParts.armL.rotation.z = 1.1 + Math.sin(elapsed * 22) * 0.6;
+              seaGuardPopParts.armR.rotation.z = -1.1 - Math.sin(elapsed * 22) * 0.6;
+              seaGuardPopParts.legL.rotation.z = Math.sin(elapsed * 18) * 0.5;
+              seaGuardPopParts.legR.rotation.z = -Math.sin(elapsed * 18) * 0.5;
+              setCharacterExpression(seaGuardPopParts, 'angry');
+            } else {
+              seaGuardPopParts.rootGroup.visible = false;
+            }
+
+            // วงแหวนทองชั้นที่ 2 เฉพาะ Legendary และ guard_troll
+            if (rarity === 'legendary' || rarity === 'guard_troll') {
+              catchRing2Mesh.visible = true;
+              const p2 = (p * 2.2) % 1;
+              catchRing2Mesh.scale.setScalar(1 + p2 * 6.5);
+              catchRing2Mat.opacity = (1 - p2) * 0.85;
+            } else {
+              catchRing2Mesh.visible = false;
             }
           }
+        } else {
+          fishingFxGroup.visible = false;
+          seaGuardPopParts.rootGroup.visible = false;
+        }
 
-          if (isFurious) {
-            const throwInterval = guardRageRef.current >= 8 ? 15000 : 16000;
-            if (now - guardLastRageThrowRef.current > throwInterval) {
-              const nearbyTargets = meshes.filter(
-                (m) => m.rootGroup.position.distanceTo(gPos) < 18
-              );
-              if (nearbyTargets.length > 0) {
-                const victim = nearbyTargets[Math.floor(Math.random() * nearbyTargets.length)];
+        const activePrank = guardPrankFxRef.current;
+
+        if (activePrank && now - activePrank.startedAt < activePrank.durationMs) {
+          const pNorm = (now - activePrank.startedAt) / activePrank.durationMs;
+          const rx = activePrank.prank.reaction;
+          setCharacterExpression(guardParts, rx === 'dance' ? 'normal' : 'angry');
+          const nextKey = `prank-${activePrank.prank.id}-${activePrank.startedAt}`;
+          if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
+            currentGuardBadgeKey = nextKey;
+            guardBadgeEl.className = 'player-tag-pill player-tag-pill--alert animate-bounce';
+            guardBadgeEl.textContent = `${activePrank.prank.icon} ${activePrank.prank.guardSpeech}`;
+          }
+
+          // แสดงพรอพ 3D + ท่าทางเฉพาะของแต่ละวิธีแกล้งทั้ง 12 แบบ!
+          guardPrankRig.update(activePrank.prank.id, pNorm, elapsed, gPos, guardPostPos, guardParts);
+        } else {
+          guardPrankRig.hideAll();
+          if (activePrank) {
+            guardPrankFxRef.current = null;
+            guardParts.rootGroup.scale.set(1, 1, 1);
+            guardParts.rootGroup.rotation.x = 0;
+            guardParts.rootGroup.rotation.z = 0;
+            gPos.y = guardPostPos.y;
+          }
+          if (trespassers.length >= 2) {
+            // โหมดหลายคน: พี่ยามหยุดวิ่งไล่ แล้วหันไปหยิบอาหารในจานปาใส่รัวๆ จนกระเด็นออกจากสนามทุกคน!
+            setCharacterExpression(guardParts, 'angry');
+            const nextKey = `barrage-${trespassers.length}`;
+            if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
+              currentGuardBadgeKey = nextKey;
+              guardBadgeEl.className = 'player-tag-pill player-tag-pill--alert';
+              guardBadgeEl.textContent = `🍖 พี่ยามปาอาหาร (${trespassers.length})`;
+            }
+
+            if (
+              activeWalkerId !== null &&
+              trespassers.some((t) => t.mesh.id === activeWalkerId) &&
+              now - lastGuardWarnAt > 2500
+            ) {
+              lastGuardWarnAt = now;
+              showToast('🍖', 'พี่ยามหยิบของกินขึ้นปาแล้ว!', 'ลงสนามพร้อมกันหลายคนระวังหมูกรอบบินอัดหน้านะ!');
+            }
+
+            // หันหน้าเล็งไปทางจุดกึ่งกลางของกลุ่มผู้บุกรุก พร้อมท่าควักของกินจากจานขว้างรัวๆ
+            let avgX = 0;
+            let avgZ = 0;
+            trespassers.forEach((tr) => {
+              avgX += tr.mesh.rootGroup.position.x;
+              avgZ += tr.mesh.rootGroup.position.z;
+            });
+            avgX /= trespassers.length;
+            avgZ /= trespassers.length;
+
+            guardParts.rootGroup.rotation.y = Math.atan2(-(avgZ - gPos.z), avgX - gPos.x);
+            guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 16)) * 0.16;
+            guardParts.legL.rotation.z = Math.sin(elapsed * 16) * 0.22;
+            guardParts.legR.rotation.z = -Math.sin(elapsed * 16) * 0.22;
+            guardParts.armL.rotation.z = 0.38 + Math.sin(elapsed * 10) * 0.12;
+            guardParts.armR.rotation.z = 0.65 + Math.sin(elapsed * 22) * 0.85;
+
+            // ปล่อยกระสุนอาหารจากจานในมือพุ่งโค้งเข้าใส่ผู้บุกรุกทุกคนเป็นชุดๆ
+            if (now - lastFoodVolleyAt > 290) {
+              lastFoodVolleyAt = now;
+              trespassers.forEach((tr) => {
+                const alreadyFlying = guardProjectiles.some(
+                  (p) => p.active && p.targetUserId === tr.mesh.id
+                );
+                if (alreadyFlying) return;
                 const slotProj = guardProjectiles.find((p) => !p.active);
-                if (slotProj) {
-                  guardLastRageThrowRef.current = now;
-                  slotProj.active = true;
-                  slotProj.targetUserId = victim.id;
-                  slotProj.launchedAt = now;
-                  slotProj.durationMs = 780;
-                  slotProj.startPos.set(gPos.x, gPos.y + 1.55, gPos.z);
-                  slotProj.mesh.position.copy(slotProj.startPos);
-                  slotProj.mesh.visible = true;
-                  guardParts.rootGroup.rotation.y = Math.atan2(
-                    -(victim.rootGroup.position.z - gPos.z),
-                    victim.rootGroup.position.x - gPos.x
-                  );
+                if (!slotProj) return;
+                slotProj.active = true;
+                slotProj.targetUserId = tr.mesh.id;
+                slotProj.startPos.set(gPos.x, gPos.y + 1.95, gPos.z);
+                slotProj.launchedAt = now;
+                const dist = Math.hypot(
+                  tr.mesh.rootGroup.position.x - gPos.x,
+                  tr.mesh.rootGroup.position.z - gPos.z
+                );
+                slotProj.durationMs = Math.max(280, Math.min(560, dist * 34));
+                slotProj.mesh.position.copy(slotProj.startPos);
+                slotProj.mesh.visible = true;
+              });
+            }
+          } else if (trespassers.length === 1) {
+            // โหมดคนเดียว: ทุกคนในห้องเห็นพี่ยามวิ่งหน้าตั้งถือส้อมเงินไล่กวดผู้บุกรุก!
+            const single = trespassers[0];
+            setCharacterExpression(guardParts, 'angry');
+            const nextKey = `chase-${single.mesh.id}`;
+            if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
+              currentGuardBadgeKey = nextKey;
+              guardBadgeEl.className = 'player-tag-pill player-tag-pill--alert';
+              guardBadgeEl.textContent = `🚨 ไล่ ${single.mesh.player.name}!`;
+            }
+
+            if (single.mesh.id === activeWalkerId && now - lastGuardWarnAt > 2500) {
+              lastGuardWarnAt = now;
+              showToast('🚨', 'พี่ยามเป่านกหวีด!', 'ห้ามเดินลงลู่วิ่ง! ให้ไปข้ามตรงทางม้าลายกลางสนาม!');
+            }
+
+            const toWalkerX = single.mesh.rootGroup.position.x - gPos.x;
+            const toWalkerZ = single.mesh.rootGroup.position.z - gPos.z;
+            const distToWalker = Math.hypot(toWalkerX, toWalkerZ);
+
+            if (distToWalker > 1.72) {
+              const gSpeed = 0.25;
+              gPos.x += (toWalkerX / distToWalker) * gSpeed;
+              gPos.z += (toWalkerZ / distToWalker) * gSpeed;
+              guardParts.rootGroup.rotation.y = Math.atan2(-toWalkerZ, toWalkerX);
+              guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 14)) * 0.24;
+              guardParts.legL.rotation.z = Math.sin(elapsed * 14) * 0.72;
+              guardParts.legR.rotation.z = -Math.sin(elapsed * 14) * 0.72;
+              guardParts.armR.rotation.z = 0.52 + Math.sin(elapsed * 18) * 0.55;
+              guardParts.armL.rotation.z = -Math.sin(elapsed * 14) * 0.22;
+            } else {
+              ejectSpectatorOffTrack(single.mesh, single.info, 'fork');
+            }
+          } else {
+            // ค่อยๆ สงบลงตามเวลา แต่ถ้าเกรี้ยวกราดหนัก (>= 5) จะพาลขว้างอาหารใส่คนรอบข้างแม้ไม่ได้ข้ามสนาม!
+            guardRageRef.current = Math.max(0, guardRageRef.current - 0.0012);
+            const isFurious = guardRageRef.current >= 5;
+
+            setCharacterExpression(guardParts, isFurious ? 'angry' : 'normal');
+            const nextIdleKey = isFurious ? 'furious' : 'idle';
+            if (guardBadgeEl && currentGuardBadgeKey !== nextIdleKey) {
+              currentGuardBadgeKey = nextIdleKey;
+              if (isFurious) {
+                guardBadgeEl.className = 'player-tag-pill player-tag-pill--alert';
+                guardBadgeEl.textContent = '🤬 พี่ยามเกรี้ยวกราด!';
+              } else {
+                guardBadgeEl.className = 'player-tag-pill';
+                guardBadgeEl.innerHTML = '🍴 พี่ยาม<span class="tag-detail"> • คุมลู่วิ่ง</span>';
+              }
+            }
+
+            if (isFurious) {
+              const throwInterval = guardRageRef.current >= 8 ? 15000 : 16000;
+              if (now - guardLastRageThrowRef.current > throwInterval) {
+                const nearbyTargets = meshes.filter(
+                  (m) => m.rootGroup.position.distanceTo(gPos) < 18
+                );
+                if (nearbyTargets.length > 0) {
+                  const victim = nearbyTargets[Math.floor(Math.random() * nearbyTargets.length)];
+                  const slotProj = guardProjectiles.find((p) => !p.active);
+                  if (slotProj) {
+                    guardLastRageThrowRef.current = now;
+                    slotProj.active = true;
+                    slotProj.targetUserId = victim.id;
+                    slotProj.launchedAt = now;
+                    slotProj.durationMs = 780;
+                    slotProj.startPos.set(gPos.x, gPos.y + 1.55, gPos.z);
+                    slotProj.mesh.position.copy(slotProj.startPos);
+                    slotProj.mesh.visible = true;
+                    guardParts.rootGroup.rotation.y = Math.atan2(
+                      -(victim.rootGroup.position.z - gPos.z),
+                      victim.rootGroup.position.x - gPos.x
+                    );
+                  }
                 }
               }
             }
-          }
 
-          const backX = guardPostPos.x - gPos.x;
-          const backZ = guardPostPos.z - gPos.z;
-          const backDist = Math.hypot(backX, backZ);
-          if (backDist > 0.2) {
-            gPos.x += (backX / backDist) * 0.12;
-            gPos.z += (backZ / backDist) * 0.12;
-            guardParts.rootGroup.rotation.y = Math.atan2(-backZ, backX);
-            guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 8)) * 0.15;
-            guardParts.legL.rotation.z = Math.sin(elapsed * 8) * 0.5;
-            guardParts.legR.rotation.z = -Math.sin(elapsed * 8) * 0.5;
-            guardParts.armR.rotation.z = 0;
-            guardParts.armL.rotation.z = 0;
-          } else {
-            guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 2.2)) * 0.03;
-            guardParts.legL.rotation.z = 0;
-            guardParts.legR.rotation.z = 0;
-            guardParts.armR.rotation.z = Math.max(0, Math.sin(elapsed * 1.8)) * 0.26;
-            guardParts.armL.rotation.z = 0;
-            guardParts.rootGroup.rotation.y = guardIdleRotY + Math.sin(elapsed * 0.9) * 0.12;
-          }
-        }
-      }
-
-      // อัปเดตวิถีโค้งของอาหารที่พี่ยามปาออกไปทุกเฟรม (ทุกคนในสนามเห็นอาหารลอยไปชนเป้าหมายพร้อมกัน!)
-      guardProjectiles.forEach((proj) => {
-        if (!proj.active) return;
-        const targetMesh = meshes.find((m) => m.id === proj.targetUserId);
-        if (!targetMesh) {
-          proj.active = false;
-          proj.mesh.visible = false;
-          return;
-        }
-        const p = Math.min(1, (now - proj.launchedAt) / proj.durationMs);
-        const tx = targetMesh.rootGroup.position.x;
-        const ty = targetMesh.rootGroup.position.y + 1.35;
-        const tz = targetMesh.rootGroup.position.z;
-        const arcH = Math.sin(p * Math.PI) * 2.25;
-
-        proj.mesh.position.set(
-          proj.startPos.x + (tx - proj.startPos.x) * p,
-          proj.startPos.y + (ty - proj.startPos.y) * p + arcH,
-          proj.startPos.z + (tz - proj.startPos.z) * p
-        );
-        proj.mesh.rotation.x += 0.32;
-        proj.mesh.rotation.y += 0.24;
-        proj.mesh.rotation.z += 0.28;
-
-        if (p >= 1) {
-          proj.active = false;
-          proj.mesh.visible = false;
-          const hitInfo = getNearestTrackInfo(targetMesh.rootGroup.position);
-          if (hitInfo.onTrack && !hitInfo.onCrosswalk) {
-            ejectSpectatorOffTrack(targetMesh, hitInfo, 'food');
-          } else if (targetMesh.id === activeWalkerId) {
-            setShakeScreen(true);
-            setTimeout(() => setShakeScreen(false), 380);
-            showToast(
-              '🍖',
-              'โดนพี่ยามพาลขว้างหมูกรอบใส่!',
-              'พี่ยามกำลังเกรี้ยวกราดจัด ใครเดินผ่านแถวนี้โดนลูกหลงหมด!'
-            );
-          }
-        }
-      });
-
-      trackMarkers.forEach((tm, tmIdx) => {
-        animateTrackMarkerMesh(tm.parts, elapsed, tmIdx);
-        tempProjVec.set(tm.pos.x, tm.pos.y + 2.65, tm.pos.z);
-        tempProjVec.project(camera);
-        if (tempProjVec.z < 1) {
-          tm.tagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-          tm.tagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-          tm.tagEl.style.opacity = '1';
-          tm.tagEl.style.zIndex = String(Math.max(1, Math.round((1 - tempProjVec.z) * 95)));
-        } else {
-          tm.tagEl.style.opacity = '0';
-        }
-      });
-
-      stepChaserTokens.forEach((tk, tkIdx) => {
-        tk.ringMat.opacity = 0.6 + Math.sin(elapsed * 3.8 + tkIdx) * 0.24;
-        if (tk.petParts) {
-          tk.petParts.mixer?.update(delta * 1.25);
-          tk.petParts.petGroup.position.y = Math.abs(Math.sin(elapsed * 9.2 + tkIdx * 1.3)) * 0.17;
-          tk.petParts.petGroup.rotation.z = Math.sin(elapsed * 9.2 + tkIdx * 1.3) * 0.06;
-          if (tk.petParts.tailMesh) {
-            tk.petParts.tailMesh.rotation.x = Math.sin(elapsed * 14 + tkIdx) * 0.45;
-          }
-          tk.petParts.animateFx?.(elapsed, tkIdx);
-        } else if (tk.markerParts) {
-          animateTrackMarkerMesh(tk.markerParts, elapsed, tkIdx + 20);
-        }
-        const tagHeight = tk.petParts ? 2.15 : 2.85;
-        tempProjVec.set(tk.pos.x, tk.pos.y + tagHeight, tk.pos.z);
-        tempProjVec.project(camera);
-        if (tempProjVec.z < 1) {
-          tk.tagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-          tk.tagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-          tk.tagEl.style.opacity = '1';
-          tk.tagEl.style.zIndex = String(Math.max(1, Math.round((1 - tempProjVec.z) * 98)));
-        } else {
-          tk.tagEl.style.opacity = '0';
-        }
-      });
-
-      tempProjVec.set(finishersPodiumPos.x, finishersPodiumPos.y + 2.35, finishersPodiumPos.z);
-      tempProjVec.project(camera);
-      if (tempProjVec.z < 1) {
-        finishersPodiumTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-        finishersPodiumTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-        finishersPodiumTagEl.style.opacity = '1';
-      } else {
-        finishersPodiumTagEl.style.opacity = '0';
-      }
-
-      tempProjVec.set(
-        guardParts.rootGroup.position.x,
-        guardParts.rootGroup.position.y + 3.45,
-        guardParts.rootGroup.position.z
-      );
-      tempProjVec.project(camera);
-      if (tempProjVec.z < 1) {
-        guardTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-        guardTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-        guardTagEl.style.opacity = '1';
-      } else {
-        guardTagEl.style.opacity = '0';
-      }
-
-      tempProjVec.set(cafePos.x, cafePos.y + 4.65, cafePos.z);
-      tempProjVec.project(camera);
-      if (tempProjVec.z < 1) {
-        cafeTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-        cafeTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-        cafeTagEl.style.opacity = '1';
-      } else {
-        cafeTagEl.style.opacity = '0';
-      }
-
-      fortuneBoothController.update({
-        elapsed,
-        camera,
-        viewportWidth: cachedVw,
-        viewportHeight: cachedVh,
-      });
-
-      islandTycoonBoard?.update(elapsed, now);
-
-      const activeVillageWalker =
-        walkingSpectatorIdRef.current !== null
-          ? meshes.find((m) => m.id === walkingSpectatorIdRef.current)?.rootGroup.position ?? null
-          : null;
-      const nearHouseHit = villageController.update(
-        elapsed,
-        camera,
-        cachedVw,
-        cachedVh,
-        activeVillageWalker,
-        currentUserIdRef.current
-      );
-      const nextNearHouseKey = nearHouseHit
-        ? `${nearHouseHit.house.userId}:${nearHouseHit.isOwner ? 1 : 0}`
-        : '';
-      if (nextNearHouseKey !== nearbyHouseKeyRef.current) {
-        nearbyHouseKeyRef.current = nextNearHouseKey;
-        setNearbyHouse(
-          nearHouseHit ? { house: nearHouseHit.house, isOwner: nearHouseHit.isOwner } : null
-        );
-      }
-
-      tempProjVec.set(trackCenterX, 1.35, sideTrackZ - trackWidth / 2 - 0.65);
-      tempProjVec.project(camera);
-      if (tempProjVec.z < 1) {
-        stepTrackBannerTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-        stepTrackBannerTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-        stepTrackBannerTagEl.style.opacity = '1';
-      } else {
-        stepTrackBannerTagEl.style.opacity = '0';
-      }
-
-      const gameZoneWalkerId = walkingSpectatorIdRef.current;
-      const gameZoneWalkerMesh =
-        gameZoneWalkerId !== null
-          ? meshes.find((m) => m.id === gameZoneWalkerId && m.isSpectator)
-          : null;
-      gameZonesController.updateAll(
-        {
-          elapsed,
-          delta,
-          camera,
-          viewportWidth: cachedVw,
-          viewportHeight: cachedVh,
-        },
-        gameZoneWalkerMesh ? gameZoneWalkerMesh.rootGroup.position : null,
-        setGameZoneProximityRef.current
-      );
-
-      tempProjVec.set(questBoardPos.x, questBoardPos.y + 3.85, questBoardPos.z);
-      tempProjVec.project(camera);
-      if (tempProjVec.z < 1) {
-        questBoardTagEl.style.setProperty('--tag-x', `${((tempProjVec.x * 0.5 + 0.5) * cachedVw).toFixed(1)}px`);
-        questBoardTagEl.style.setProperty('--tag-y', `${((-tempProjVec.y * 0.5 + 0.5) * cachedVh).toFixed(1)}px`);
-        questBoardTagEl.style.opacity = '1';
-      } else {
-        questBoardTagEl.style.opacity = '0';
-      }
-
-      if (festivalSceneController) {
-        festivalSceneController.update({
-          elapsed,
-          nowPerfMs: now,
-          nowWallMs: Date.now(),
-          isVisible: festival.isWorldActiveRef.current && festival.phaseRef.current !== 'ended',
-          viewerUserId: currentUserIdRef.current,
-          items: festival.itemsRef.current,
-          itemsSig: festival.itemsSigRef.current,
-          focusedItemId: festival.focusedItemIdRef.current,
-          focusedUntilPerfMs: festival.focusedUntilPerfMsRef.current,
-          camera,
-          viewportWidth: cachedVw,
-          viewportHeight: cachedVh,
-        });
-      }
-
-      if (cameraController.getMode() === 'overview') {
-        if (cameraController.hasActiveOverviewGoal()) {
-          cameraController.update(delta);
-          controls.target.set(0, 1.2, 0);
-        } else {
-          if (cameraTargetPosRef.current) {
-            camera.position.lerp(cameraTargetPosRef.current, 0.06);
-            controls.target.lerp(cameraLookAtRef.current, 0.08);
-            if (camera.position.distanceTo(cameraTargetPosRef.current) < 0.15) {
-              cameraTargetPosRef.current = null;
+            const backX = guardPostPos.x - gPos.x;
+            const backZ = guardPostPos.z - gPos.z;
+            const backDist = Math.hypot(backX, backZ);
+            if (backDist > 0.2) {
+              gPos.x += (backX / backDist) * 0.12;
+              gPos.z += (backZ / backDist) * 0.12;
+              guardParts.rootGroup.rotation.y = Math.atan2(-backZ, backX);
+              guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 8)) * 0.15;
+              guardParts.legL.rotation.z = Math.sin(elapsed * 8) * 0.5;
+              guardParts.legR.rotation.z = -Math.sin(elapsed * 8) * 0.5;
+              guardParts.armR.rotation.z = 0;
+              guardParts.armL.rotation.z = 0;
+            } else {
+              guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 2.2)) * 0.03;
+              guardParts.legL.rotation.z = 0;
+              guardParts.legR.rotation.z = 0;
+              guardParts.armR.rotation.z = Math.max(0, Math.sin(elapsed * 1.8)) * 0.26;
+              guardParts.armL.rotation.z = 0;
+              guardParts.rootGroup.rotation.y = guardIdleRotY + Math.sin(elapsed * 0.9) * 0.12;
             }
           }
-          controls.update();
-          cameraController.syncFromExternalCamera(controls.target);
+        }
+
+        // อัปเดตวิถีโค้งของอาหารที่พี่ยามปาออกไปทุกเฟรม (ทุกคนในสนามเห็นอาหารลอยไปชนเป้าหมายพร้อมกัน!)
+        guardProjectiles.forEach((proj) => {
+          if (!proj.active) return;
+          const targetMesh = meshMap.get(proj.targetUserId);
+          if (!targetMesh) {
+            proj.active = false;
+            proj.mesh.visible = false;
+            return;
+          }
+          const p = Math.min(1, (now - proj.launchedAt) / proj.durationMs);
+          const tx = targetMesh.rootGroup.position.x;
+          const ty = targetMesh.rootGroup.position.y + 1.35;
+          const tz = targetMesh.rootGroup.position.z;
+          const arcH = Math.sin(p * Math.PI) * 2.25;
+
+          proj.mesh.position.set(
+            proj.startPos.x + (tx - proj.startPos.x) * p,
+            proj.startPos.y + (ty - proj.startPos.y) * p + arcH,
+            proj.startPos.z + (tz - proj.startPos.z) * p
+          );
+          proj.mesh.rotation.x += 0.32;
+          proj.mesh.rotation.y += 0.24;
+          proj.mesh.rotation.z += 0.28;
+
+          if (p >= 1) {
+            proj.active = false;
+            proj.mesh.visible = false;
+            const hitInfo = getNearestTrackInfo(targetMesh.rootGroup.position);
+            if (hitInfo.onTrack && !hitInfo.onCrosswalk) {
+              ejectSpectatorOffTrack(targetMesh, hitInfo, 'food');
+            } else if (targetMesh.id === activeWalkerId) {
+              setShakeScreen(true);
+              setTimeout(() => setShakeScreen(false), 380);
+              showToast(
+                '🍖',
+                'โดนพี่ยามพาลขว้างหมูกรอบใส่!',
+                'พี่ยามกำลังเกรี้ยวกราดจัด ใครเดินผ่านแถวนี้โดนลูกหลงหมด!'
+              );
+            }
+          }
+        });
+
+        trackMarkers.forEach((tm, tmIdx) => {
+          animateTrackMarkerMesh(tm.parts, elapsed, tmIdx);
+          tagLayout.submit({
+            el: tm.tagEl,
+            worldX: tm.pos.x,
+            worldY: tm.pos.y + 2.65,
+            worldZ: tm.pos.z,
+            category: 'marker',
+            fullWidth: 138,
+            compactWidth: 92,
+            height: 24,
+            nearWalkerRadius: 11,
+          });
+        });
+
+        stepChaserTokens.forEach((tk, tkIdx) => {
+          tk.ringMat.opacity = 0.6 + Math.sin(elapsed * 3.8 + tkIdx) * 0.24;
+          if (tk.petParts) {
+            tk.petParts.mixer?.update(delta * 1.25);
+            tk.petParts.petGroup.position.y = Math.abs(Math.sin(elapsed * 9.2 + tkIdx * 1.3)) * 0.17;
+            tk.petParts.petGroup.rotation.z = Math.sin(elapsed * 9.2 + tkIdx * 1.3) * 0.06;
+            if (tk.petParts.tailMesh) {
+              tk.petParts.tailMesh.rotation.x = Math.sin(elapsed * 14 + tkIdx) * 0.45;
+            }
+            tk.petParts.animateFx?.(elapsed, tkIdx);
+          } else if (tk.markerParts) {
+            animateTrackMarkerMesh(tk.markerParts, elapsed, tkIdx + 20);
+          }
+          const tagHeight = tk.petParts ? 2.15 : 2.85;
+          tagLayout.submit({
+            el: tk.tagEl,
+            worldX: tk.pos.x,
+            worldY: tk.pos.y + tagHeight,
+            worldZ: tk.pos.z,
+            category: 'top7',
+            fullWidth: 148,
+            compactWidth: 96,
+            height: 24,
+            nearWalkerRadius: 12,
+          });
+        });
+
+        tagLayout.submit({
+          el: finishersPodiumTagEl,
+          worldX: finishersPodiumPos.x,
+          worldY: finishersPodiumPos.y + (TYCOON_FEATURE_ENABLED ? 2.35 : 3.6),
+          worldZ: finishersPodiumPos.z,
+          category: 'landmark',
+          fullWidth: 162,
+          compactWidth: 98,
+          height: 26,
+          nearWalkerRadius: 11,
+        });
+
+        tagLayout.submit({
+          el: guardTagEl,
+          worldX: guardParts.rootGroup.position.x,
+          worldY: guardParts.rootGroup.position.y + 3.45,
+          worldZ: guardParts.rootGroup.position.z,
+          category: 'landmark',
+          fullWidth: 168,
+          compactWidth: 88,
+          height: 26,
+          nearWalkerRadius: 11,
+          forceExpanded: Boolean(activePrank || trespassers.length > 0 || guardRageRef.current >= 5),
+        });
+
+        tagLayout.submit({
+          el: cafeTagEl,
+          worldX: cafePos.x,
+          worldY: cafePos.y + (TYCOON_FEATURE_ENABLED ? 4.65 : 9.4),
+          worldZ: cafePos.z,
+          category: 'landmark',
+          fullWidth: 168,
+          compactWidth: 100,
+          height: 26,
+          nearWalkerRadius: 14,
+        });
+
+        if (foodMarketTagEl) {
+          tagLayout.submit({
+            el: foodMarketTagEl,
+            worldX: foodZoneCenter.x,
+            worldY: 8.8,
+            worldZ: foodZoneCenter.z,
+            category: 'landmark',
+            fullWidth: 176,
+            compactWidth: 108,
+            height: 26,
+            nearWalkerRadius: 16,
+          });
+        }
+        if (onsenTagEl) {
+          tagLayout.submit({
+            el: onsenTagEl,
+            worldX: onsenCenter.x,
+            worldY: 6.6,
+            worldZ: onsenCenter.z,
+            category: 'landmark',
+            fullWidth: 168,
+            compactWidth: 96,
+            height: 26,
+            nearWalkerRadius: 16,
+          });
+        }
+        if (lighthousePos && lighthouseTagEl) {
+          tagLayout.submit({
+            el: lighthouseTagEl,
+            worldX: lighthousePos.x,
+            worldY: 22.6,
+            worldZ: lighthousePos.z,
+            category: 'landmark',
+            fullWidth: 174,
+            compactWidth: 98,
+            height: 26,
+            nearWalkerRadius: 18,
+          });
+        }
+
+        fortuneBoothController.update({
+          elapsed,
+          camera,
+          viewportWidth: cachedVw,
+          viewportHeight: cachedVh,
+          minVisibleY: minTagY,
+          tagLayout,
+        });
+
+        islandTycoonBoard?.update(elapsed, now);
+
+        winterFountainRig?.animate(elapsed);
+        if (fountainPos && fountainTagEl) {
+          tagLayout.submit({
+            el: fountainTagEl,
+            worldX: fountainPos.x,
+            worldY: fountainPos.y + 7.2,
+            worldZ: fountainPos.z,
+            category: 'landmark',
+            fullWidth: 160,
+            compactWidth: 96,
+            height: 26,
+            nearWalkerRadius: 14,
+          });
+        }
+        if (realEstatePos && realEstateTagEl) {
+          tagLayout.submit({
+            el: realEstateTagEl,
+            worldX: realEstatePos.x,
+            worldY: realEstatePos.y + 7.8,
+            worldZ: realEstatePos.z,
+            category: 'landmark',
+            fullWidth: 168,
+            compactWidth: 96,
+            height: 26,
+            nearWalkerRadius: 14,
+          });
+        }
+
+        const activeVillageWalker =
+          walkingSpectatorIdRef.current !== null
+            ? meshMap.get(walkingSpectatorIdRef.current)?.rootGroup.position ?? null
+            : null;
+        const nearHouseHit = villageController.update(
+          elapsed,
+          camera,
+          cachedVw,
+          cachedVh,
+          activeVillageWalker,
+          currentUserIdRef.current,
+          minTagY,
+          tagLayout
+        );
+        const nextNearHouseKey = nearHouseHit
+          ? nearHouseHit.kind === 'owned'
+            ? `owned:${nearHouseHit.plotIndex}:${nearHouseHit.house.userId}:${nearHouseHit.isOwner ? 1 : 0}`
+            : `vacant:${nearHouseHit.plotIndex}:${nearHouseHit.vacantKind}`
+          : '';
+        if (nextNearHouseKey !== nearbyHouseKeyRef.current) {
+          nearbyHouseKeyRef.current = nextNearHouseKey;
+          setNearbyHouse(
+            nearHouseHit
+              ? nearHouseHit.kind === 'owned'
+                ? {
+                  kind: 'owned',
+                  plotIndex: nearHouseHit.plotIndex,
+                  house: nearHouseHit.house,
+                  isOwner: nearHouseHit.isOwner,
+                }
+                : {
+                  kind: 'vacant',
+                  plotIndex: nearHouseHit.plotIndex,
+                  vacantKind: nearHouseHit.vacantKind,
+                }
+              : null
+          );
+        }
+
+        tagLayout.submit({
+          el: stepTrackBannerTagEl,
+          worldX: trackCenterX,
+          worldY: 1.35,
+          worldZ: sideTrackZ - trackWidth / 2 - 0.65,
+          category: 'top7',
+          fullWidth: 164,
+          compactWidth: 98,
+          height: 24,
+          nearWalkerRadius: 12,
+        });
+
+        const gameZoneWalkerId = walkingSpectatorIdRef.current;
+        const rawGameZoneWalker = gameZoneWalkerId !== null ? meshMap.get(gameZoneWalkerId) : null;
+        const gameZoneWalkerMesh = rawGameZoneWalker?.isSpectator ? rawGameZoneWalker : null;
+        gameZonesController.updateAll(
+          {
+            elapsed,
+            delta,
+            camera,
+            viewportWidth: cachedVw,
+            viewportHeight: cachedVh,
+            minVisibleY: minTagY,
+            tagLayout,
+          },
+          gameZoneWalkerMesh ? gameZoneWalkerMesh.rootGroup.position : null,
+          setGameZoneProximityRef.current
+        );
+
+        tagLayout.submit({
+          el: questBoardTagEl,
+          worldX: questBoardPos.x,
+          worldY: questBoardPos.y + (TYCOON_FEATURE_ENABLED ? 3.85 : 7.1),
+          worldZ: questBoardPos.z,
+          category: 'landmark',
+          fullWidth: 164,
+          compactWidth: 88,
+          height: 26,
+          nearWalkerRadius: 14,
+        });
+
+        // Apply 3-Tier Distance LOD, Viewport Clamping, and Full Cross-Category 2D Anti-Overlap!
+        tagLayout.resolveAndApply();
+
+        if (festivalSceneController) {
+          festivalSceneController.update({
+            elapsed,
+            nowPerfMs: now,
+            nowWallMs: Date.now(),
+            isVisible: festival.isWorldActiveRef.current && festival.phaseRef.current !== 'ended',
+            viewerUserId: currentUserIdRef.current,
+            items: festival.itemsRef.current,
+            itemsSig: festival.itemsSigRef.current,
+            focusedItemId: festival.focusedItemIdRef.current,
+            focusedUntilPerfMs: festival.focusedUntilPerfMsRef.current,
+            camera,
+            viewportWidth: cachedVw,
+            viewportHeight: cachedVh,
+            minVisibleY: minTagY,
+          });
+        }
+
+        if (cameraController.getMode() === 'overview') {
+          if (cameraController.hasActiveOverviewGoal()) {
+            cameraController.update(delta);
+            controls.target.set(overviewCenterX, 1.2, 0);
+          } else {
+            if (cameraTargetPosRef.current) {
+              camera.position.lerp(cameraTargetPosRef.current, 0.06);
+              controls.target.lerp(cameraLookAtRef.current, 0.08);
+              if (camera.position.distanceTo(cameraTargetPosRef.current) < 0.15) {
+                cameraTargetPosRef.current = null;
+              }
+            }
+            controls.update();
+            cameraController.syncFromExternalCamera(controls.target);
+            cameraController.update(delta);
+          }
+        } else {
+          // Third-Person Follow or Close-up mode: keep target synced to active walker if walking
+          if (walkingSpectatorIdRef.current !== null) {
+            const wMesh = meshMap.get(walkingSpectatorIdRef.current);
+            const wTarget = (wMesh?.rootGroup as THREE.Object3D | undefined) ?? null;
+            if (wTarget && cameraController.getTarget() !== wTarget) {
+              cameraController.setTarget(wTarget);
+            }
+          } else if (!cameraController.getTarget()) {
+            const fallbackTarget = resolveCameraTargetMesh();
+            if (fallbackTarget) {
+              cameraController.setTarget(fallbackTarget, { immediate: true });
+            }
+          }
           cameraController.update(delta);
         }
-      } else {
-        // Third-Person Follow or Close-up mode: keep target synced to active walker if walking
-        if (walkingSpectatorIdRef.current !== null) {
-          const wMesh = meshes.find((m) => m.id === walkingSpectatorIdRef.current);
-          const wTarget = (wMesh?.rootGroup as THREE.Object3D | undefined) ?? null;
-          if (wTarget && cameraController.getTarget() !== wTarget) {
-            cameraController.setTarget(wTarget);
-          }
-        } else if (!cameraController.getTarget()) {
-          const fallbackTarget = resolveCameraTargetMesh();
-          if (fallbackTarget) {
-            cameraController.setTarget(fallbackTarget, { immediate: true });
-          }
-        }
-        cameraController.update(delta);
-      }
 
-      renderer.render(scene, camera);
+        renderer.render(scene, camera);
       },
     });
     islandLoop.start();
@@ -6318,7 +7514,7 @@ export default function Arena3DPage() {
         obj = obj.parent;
       }
       if (obj?.userData.playerId === undefined) return null;
-      const found = meshes.find((m) => m.id === obj!.userData.playerId) || null;
+      const found = meshMap.get(obj.userData.playerId) || null;
       return found && !found.isSpectator ? found : null;
     };
 
@@ -6390,8 +7586,43 @@ export default function Arena3DPage() {
         return;
       }
 
+      if (realEstateBoothGroup && realEstatePos) {
+        const boothHits = raycaster.intersectObject(realEstateBoothGroup, true);
+        if (boothHits.length > 0) {
+          if (walkingSpectatorIdRef.current !== null) {
+            walkTargetRef.current = new THREE.Vector3(realEstatePos.x, 0.2, realEstatePos.z + 4.4);
+          }
+          setSelectedHousePlotIndex(null);
+          setIsHouseModalOpen(true);
+          return;
+        }
+      }
+
       if (villageController.onPointerTap(raycaster)) {
         return;
+      }
+
+      if (scenicTownHousesRig) {
+        const luxuryHits = raycaster.intersectObject(scenicTownHousesRig.group, true);
+        if (luxuryHits.length > 0) {
+          const hitId = luxuryHits[0].object.userData?.scenicHouseId as string | undefined;
+          const spec = SCENIC_TOWN_HOUSES.find((h) => h.id === hitId);
+          if (spec) {
+            if (walkingSpectatorIdRef.current !== null) {
+              walkTargetRef.current = new THREE.Vector3(spec.doorPos.x, 0.2, spec.doorPos.z);
+            }
+            cameraLookAtRef.current.set(spec.x, 3.2, spec.z);
+            cameraTargetPosRef.current = new THREE.Vector3(spec.x, 12.0, spec.z + 17.0);
+            setSelectedHousePlotIndex(null);
+            setIsHouseModalOpen(true);
+            showToast(
+              '🏰',
+              `${spec.label} (บ้านหรูฝั่งใต้ • ${spec.price.toLocaleString()} 🪙)`,
+              'โซนบ้านหรูพรีเมียมข้างสนาม! เปิดหน้าระบบบ้านเพื่อดูรายละเอียดและอัปเกรดได้เลย'
+            );
+            return;
+          }
+        }
       }
 
       if (islandTycoonBoard?.onPointerTap(raycaster)) {
@@ -6402,26 +7633,56 @@ export default function Arena3DPage() {
         return;
       }
 
+      // Clicking a 3D character mesh expands their full floating tag in Overview mode
+      {
+        const clickCandidates: THREE.Object3D[] = [];
+        for (let mi = 0; mi < meshes.length; mi++) {
+          const m = meshes[mi];
+          bellySphereCenter.set(
+            m.rootGroup.position.x,
+            m.rootGroup.position.y + 1.35,
+            m.rootGroup.position.z
+          );
+          if (raycaster.ray.distanceSqToPoint(bellySphereCenter) <= 4.2) {
+            clickCandidates.push(m.rootGroup);
+          }
+        }
+        if (clickCandidates.length > 0) {
+          const charHits = raycaster.intersectObjects(clickCandidates, true);
+          if (charHits.length > 0) {
+            let hitObj: THREE.Object3D | null = charHits[0].object;
+            while (hitObj && hitObj.userData.playerId === undefined) {
+              hitObj = hitObj.parent;
+            }
+            if (hitObj?.userData.playerId !== undefined) {
+              const hitId = Number(hitObj.userData.playerId);
+              clickedPlayerIdRef.current = hitId;
+              if (walkingSpectatorIdRef.current === null) {
+                focusOnCharacter(hitId);
+              }
+              return;
+            }
+          }
+        }
+      }
+      clickedPlayerIdRef.current = null;
+
       if (walkingSpectatorIdRef.current !== null) {
         const groundHits = raycaster.intersectObject(island, false);
         if (groundHits.length > 0) {
           const pHit = groundHits[0].point;
-          const minBeachX = islandCenterX - islandW / 2 + 1.8;
-          const maxBeachX = islandCenterX + islandW / 2 - 1.8;
-          const maxBeachZ = islandD / 2 - 1.8;
           const safeDest = projectWalkTargetOutsideObstacles(
             pHit.x,
             pHit.z,
             0.62,
-            {
-              minX: minBeachX,
-              maxX: maxBeachX,
-              minZ: -maxBeachZ,
-              maxZ: maxBeachZ,
-            },
+            islandWalkBounds,
             islandObstacles
           );
-          walkTargetRef.current = new THREE.Vector3(safeDest.x, 0.2, safeDest.z);
+          walkTargetRef.current = new THREE.Vector3(
+            safeDest.x,
+            sampleIslandGroundY(safeDest.x, safeDest.z),
+            safeDest.z
+          );
         }
       }
     };
@@ -6445,30 +7706,36 @@ export default function Arena3DPage() {
     window.addEventListener('resize', handleResize);
 
     return () => {
+      headerResizeObserver?.disconnect();
       savedCameraPosRef.current = camera.position.clone();
       cameraLookAtRef.current.copy(controls.target);
       trackMarkers.forEach((tm) => {
         tm.parts.group.userData.disposed = true;
       });
+      sceneIncrementalSyncRef.current = null;
+      charMeshMapRef.current = new Map();
+      const activeWalkerPersistId = walkingSpectatorIdRef.current;
       meshes.forEach((m) => {
         m.rootGroup.userData.disposed = true;
         if (m.petParts) m.petParts.petGroup.userData.disposed = true;
-        if (m.isSpectator) {
+        if (m.isSpectator && activeWalkerPersistId !== null && m.id === activeWalkerPersistId) {
           savedSpectatorPosRef.current[m.id] = {
             x: m.rootGroup.position.x,
             y: m.rootGroup.position.y,
             z: m.rootGroup.position.z,
             rotY: m.rootGroup.rotation.y,
           };
+          spectatorPosDirtyRef.current = true;
         }
       });
-      try {
-        localStorage.setItem('waist_spectator_positions', JSON.stringify(savedSpectatorPosRef.current));
-      } catch {
-        // ignore
-      }
+      flushSavedSpectatorPositions(true);
       islandLoop.dispose();
       fortuneBoothController.dispose();
+      fountainTagEl?.remove();
+      realEstateTagEl?.remove();
+      foodMarketTagEl?.remove();
+      onsenTagEl?.remove();
+      lighthouseTagEl?.remove();
       stepTrackBannerTagEl.remove();
       finishersPodiumTagEl.remove();
       stepChaserTokens.forEach((tk) => {
@@ -6495,7 +7762,24 @@ export default function Arena3DPage() {
       renderer.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playersLoadedOnce, sceneSignature, pairedActivities, currentUserId, qualityMode, festival.definition?.id, islandHousesSignature]);
+  }, [playersLoadedOnce, qualityMode, festival.definition?.id, villageRowCount]);
+
+  // Incremental Player & Top-7 Track Token Sync (updates DOM/scalars in-place or rebuilds only changed character)
+  useEffect(() => {
+    if (!playersLoadedOnce) return;
+    sceneIncrementalSyncRef.current?.syncPlayers(
+      playersRef.current,
+      rankedPlayersRef.current,
+      pairedActivitiesRef.current,
+      currentUserId
+    );
+  }, [playersLoadedOnce, sceneSignature, rankedPlayers, pairedActivities, currentUserId]);
+
+  // Incremental North Village House Sync (updates village meshes & obstacles without tearing down main THREE.Scene)
+  useEffect(() => {
+    if (!playersLoadedOnce) return;
+    sceneIncrementalSyncRef.current?.syncHouses(islandHousesRef.current);
+  }, [playersLoadedOnce, islandHousesSignature]);
 
   const loadFeedbackItems = useCallback(async () => {
     setLoadingFeedback(true);
@@ -7341,9 +8625,8 @@ export default function Arena3DPage() {
       } else if (data.exists && data.user) {
         const claimed = claimBrowserSession(data.user.id, data.sessionToken);
         currentUserIdRef.current = data.user.id;
-        const shouldWalk = Boolean(data.user.isRoaming || data.user.role === 'spectator');
 
-        if (realtimeSubscribedRef.current && realtimeChannelRef.current) {
+        if (realtimeSubscribedRef.current && arenaSyncRef.current?.isSubscribed()) {
           broadcastRealtimeEvent('session_kick', {
             userId: data.user.id,
             sessionToken: claimed.sessionToken,
@@ -7354,18 +8637,10 @@ export default function Arena3DPage() {
             sessionToken: claimed.sessionToken,
           };
         }
-        try {
-          localBroadcastRef.current?.postMessage({
-            event: 'tab_takeover',
-            payload: {
-              userId: data.user.id,
-              instanceId: claimed.instanceId,
-              _senderInstance: claimed.instanceId,
-            },
-          });
-        } catch {
-          // ignore
-        }
+        arenaSyncRef.current?.sendLocalOnly('tab_takeover', {
+          userId: data.user.id,
+          instanceId: claimed.instanceId,
+        });
 
         // โหลดข้อมูลล่าสุดของผู้เล่นก่อนปิดหน้า Login เพื่อให้ข้อมูลส่วนตัวและตำแหน่งตัวละครพร้อมทันที
         await fetchArenaData({ force: true, viewerId: data.user.id });
@@ -7377,7 +8652,7 @@ export default function Arena3DPage() {
 
         setCurrentUserId(data.user.id);
         setBoardSenderId(String(data.user.id));
-        setWalkingSpectatorId(shouldWalk ? data.user.id : null);
+        setWalkingSpectatorId(data.user.id);
         setSelectedPlayerId(data.user.id);
         setSignInUsername('');
         setSignInError('');
@@ -7385,9 +8660,7 @@ export default function Arena3DPage() {
         showToast(
           '👋',
           'เข้าสู่ระบบสำเร็จ!',
-          shouldWalk
-            ? `ยินดีต้อนรับ ${data.user.emoji} ${data.user.name} — ป้ายยังปักจองลู่อยู่ เดินเล่นต่อได้เลย!`
-            : `ยินดีต้อนรับกลับมา ${data.user.emoji} ${data.user.name}`
+          `ยินดีต้อนรับ ${data.user.emoji} ${data.user.name} — เดินเล่นรอบเกาะได้เลย!`
         );
         setTimeout(() => focusOnCharacter(data.user.id), 250);
       } else {
@@ -7432,26 +8705,22 @@ export default function Arena3DPage() {
     if (!currentUserId || currentUserId <= 0 || togglingRoam) return;
     const me = playersRef.current.find((pl) => pl.id === currentUserId);
     if (!me) return;
-    const nextRoam = !Boolean(me.isRoaming);
+    if (!top7ChaserIdSet.has(me.id) || resolvePlayerPetType(me) === 'none') {
+      showToast(
+        '🐾',
+        'สัตว์เลี้ยงเดินตามอยู่แล้ว!',
+        resolvePlayerPetType(me) === 'none'
+          ? 'ยังไม่มีสัตว์เลี้ยง เลือกสวมใส่หรือซื้อได้ในหน้าต่างแต่งตัว/ร้านค้า'
+          : 'สัตว์เลี้ยงของคุณเดินเล่นอยู่ข้างตัวตลอดเวลาแล้ว!'
+      );
+      return;
+    }
+    const nextPetWalk = !Boolean(me.isRoaming);
     setTogglingRoam(true);
 
-    if (!nextRoam) {
-      delete savedSpectatorPosRef.current[me.id];
-      delete remoteSpectatorStateRef.current[me.id];
-      try {
-        localStorage.setItem(
-          'waist_spectator_positions',
-          JSON.stringify(savedSpectatorPosRef.current)
-        );
-      } catch {
-        // ignore
-      }
-    }
-
     setPlayers((prev) =>
-      prev.map((pl) => (pl.id === me.id ? { ...pl, isRoaming: nextRoam } : pl))
+      prev.map((pl) => (pl.id === me.id ? { ...pl, isRoaming: nextPetWalk } : pl))
     );
-    setWalkingSpectatorId(nextRoam ? me.id : null);
 
     try {
       const res = await sessionFetch('/api/users', {
@@ -7461,7 +8730,7 @@ export default function Arena3DPage() {
           userId: me.id,
           isSelf: true,
           roamOnly: true,
-          isRoaming: nextRoam,
+          isRoaming: nextPetWalk,
         }),
       });
       if (!res.ok) {
@@ -7472,21 +8741,20 @@ export default function Arena3DPage() {
         actorId: me.id,
         actorName: me.name,
         actorEmoji: me.emoji,
-        detail: nextRoam
-          ? 'ปักป้ายจองที่ในลู่ แล้วออกมาเดินเล่นริมหาด!'
-          : 'เก็บป้ายกลับเข้าลู่วิ่งแล้ว!',
+        detail: nextPetWalk
+          ? 'ปักป้ายไว้ในลู่ แล้วพาสัตว์เลี้ยงออกมาเดินเล่น!'
+          : 'เก็บป้ายในลู่ แล้วส่งสัตว์เลี้ยงกลับลงวิ่งแข่ง!',
       });
       showToast(
-        nextRoam ? '🚩' : '🏃',
-        nextRoam ? 'ปักป้ายจองที่ในลู่แล้ว!' : 'เก็บป้ายกลับเข้าลู่แล้ว!',
-        nextRoam
-          ? 'ใช้ปุ่ม WASD / ลูกศร หรือแตะพื้นหาดทรายเพื่อเดินเล่น ชวนเพื่อน หรือเก็บเหรียญเที่ยงได้เลย! (อัปเกรดป้ายสวยๆ ได้ในร้านค้า)'
-          : 'ตัวละครกลับเข้าไปวิ่งประจำตำแหน่งในลู่เรียบร้อย!'
+        nextPetWalk ? '🐾' : '🏁',
+        nextPetWalk ? 'พาสัตว์เลี้ยงเดินเล่นแล้ว!' : 'ส่งสัตว์เลี้ยงกลับเข้าลู่แล้ว!',
+        nextPetWalk
+          ? 'ปักป้ายประจำตัวไว้ในลู่วิ่งแทนแล้ว พาน้องเดินเที่ยวรอบเกาะได้เลย! (อัปเกรดป้ายสวยๆ ได้ในร้านค้า)'
+          : 'เก็บป้ายออกแล้ว น้องสัตว์เลี้ยงกลับลงลู่วิ่งแข่งต่อเรียบร้อย!'
       );
-      setTimeout(() => focusOnCharacter(me.id), 140);
     } catch {
       await fetchArenaData({ force: true });
-      showToast('❌', 'สลับโหมดเดินเล่นไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง');
+      showToast('❌', 'สลับโหมดสัตว์เลี้ยงไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง');
     } finally {
       setTogglingRoam(false);
     }
@@ -7562,23 +8830,14 @@ export default function Arena3DPage() {
           const newUid = Number(data.id);
           const claimed = claimBrowserSession(newUid, data.sessionToken);
           currentUserIdRef.current = newUid;
-          walkingSpectatorIdRef.current = null;
           setCurrentUserId(newUid);
-          setWalkingSpectatorId(null);
+          setWalkingSpectatorId(newUid);
           setBoardSenderId(String(newUid));
           setSelectedPlayerId(newUid);
-          try {
-            localBroadcastRef.current?.postMessage({
-              event: 'tab_takeover',
-              payload: {
-                userId: newUid,
-                instanceId: claimed.instanceId,
-                _senderInstance: claimed.instanceId,
-              },
-            });
-          } catch {
-            // ignore
-          }
+          arenaSyncRef.current?.sendLocalOnly('tab_takeover', {
+            userId: newUid,
+            instanceId: claimed.instanceId,
+          });
         }
         confetti({ particleCount: isEdit ? 45 : 70, spread: 60, origin: { y: 0.6 } });
         showToast(
@@ -7743,9 +9002,11 @@ export default function Arena3DPage() {
   const handleQuickStatusChange = (val: string) => {
     setQuickStatusInput(val);
     const trimmed = val.trim();
-    const myMesh = charMeshesRef.current.find((m) => m.id === currentUserId);
-    const bubbleEl = myMesh?.tagEl?.querySelector('[data-speech-bubble]') as HTMLElement | null;
+    const myMesh = currentUserId ? charMeshMapRef.current.get(currentUserId) : undefined;
+    const bubbleEl = (myMesh?.speechBubbleEl ??
+      myMesh?.tagEl?.querySelector('[data-speech-bubble]')) as HTMLElement | null;
     if (bubbleEl) {
+      if (myMesh) myMesh.lastStatusText = trimmed;
       if (trimmed) {
         bubbleEl.textContent = `💬 ${trimmed}`;
         bubbleEl.classList.remove('hidden');
@@ -7781,16 +9042,23 @@ export default function Arena3DPage() {
   };
 
   const selectedPlayerObj = players.find((p) => p.id === selectedPlayerId);
-  const isArenaModalOrGameOpen = Boolean(
-    isJoinOpen ||
-      isLogOpen ||
-      isPetCafeOpen ||
-      isQuestBoardOpen ||
-      isFortuneOpen ||
-      isHouseModalOpen ||
-      games.isAnyGameOpen ||
-      festival.isModalOpen
-  );
+
+  const openCurrentUserStepsLog = (targetUser: Player) => {
+    setIsMobileMenuOpen(false);
+    const gMeta = getGoalTypeMeta(targetUser.goalType);
+    setSelectedPlayerId(targetUser.id);
+    const curVal = targetUser.currentVal ?? targetUser.currentWeight;
+    setNewWeightInput(
+      gMeta.isCumulative || curVal === undefined ? '' : String(curVal)
+    );
+    setStepInput('');
+    setStepInputMode('daily_sync');
+    setStepSyncSource('web_daily_sync');
+    setTodaySyncedSteps(targetUser.todaySyncedSteps ?? 0);
+    setLogTab('steps');
+    setModalError('');
+    setIsLogOpen(true);
+  };
 
   return (
     <div className={`w-full h-dvh overflow-hidden relative ${shakeScreen ? 'shake-active' : ''}`}>
@@ -7800,356 +9068,576 @@ export default function Arena3DPage() {
         shouldIgnoreKeyboard={() => pauseArenaRenderRef.current || isEditingQuickStatusRef.current}
       />
 
-      <header ref={headerRef} className="fixed top-2 sm:top-3 left-2 sm:left-3 right-2 sm:right-3 pt-safe z-30 pointer-events-none flex flex-nowrap md:flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-        <div className="rpg-banner rounded-xl sm:rounded-2xl px-2.5 sm:px-3.5 py-1.5 sm:py-2 pointer-events-auto flex items-center gap-2 sm:gap-2.5 min-w-0">
-          <div className="w-7 h-7 sm:w-9 sm:h-9 bg-amber-400 border-2 border-amber-100 rounded-lg sm:rounded-xl flex items-center justify-center text-sm sm:text-lg shadow-[0_2px_0_#422006] shrink-0">
-            ⚔️
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap sm:flex-wrap">
-              <h1 className="font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-base text-amber-300 leading-none drop-shadow truncate">
-                ศึกชิงบัลลังก์เอวเอส 3D
-              </h1>
-              <span className="hidden sm:inline bg-emerald-500 text-black text-[9px] font-extrabold px-1.5 py-0.5 rounded">
-                MMO ARENA
-              </span>
-              <FestivalHeaderBadge festival={festival} />
-              {bkkWeather && !festival.isWorldActive && (
-                <span
-                  className="bg-sky-950/80 border border-sky-300/70 text-sky-100 text-[9.5px] sm:text-[10px] font-extrabold px-1.5 sm:px-2 py-0.5 rounded-md flex items-center gap-0.5 sm:gap-1 shrink-0 shadow-[0_0_8px_rgba(125,211,252,0.3)]"
-                  title={`สภาพอากาศซัปโปโร ฮอกไกโดสด (เวลาไทย): ${bkkWeather.label} ${bkkWeather.temp}°C • ลม ${bkkWeather.windKmh ?? 0} km/h`}
-                >
-                  <span>{bkkWeather.emoji}</span>
-                  <span className="hidden sm:inline text-sky-300">ฮอกไกโด</span>
-                  <span>{bkkWeather.temp}°C</span>
-                </span>
-              )}
-            </div>
-            <p className="hidden xl:block text-[10.5px] font-semibold text-amber-100/80 mt-0.5">
-              ทุก +1% รับ +15 💰 Gacha แลกเสื้อผ้า สัตว์ขี่ &amp; ป้ายจองลู่!
-            </p>
-          </div>
+      {/* Top Safe-Zone HUD Flow Container (under locked single-row Header, zero hardcoded top-[58px]/[62px]) */}
+      <div
+        className="fixed inset-x-0 pointer-events-none z-30 px-2 md:px-3 pt-2 flex flex-col sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-start gap-1.5 md:gap-2"
+        style={{ top: 'calc(var(--header-h, 48px) + env(safe-area-inset-top, 0px))' }}
+      >
+        {/* Left Column: Camera Controls (Compact Pill+Popover < xl, Full Bar xl+) */}
+        <div className="flex items-start justify-start pointer-events-none min-w-0">
+          <CameraToggleHud
+            visible={!isJoinOpen && !games.isAnyGameOpen}
+            cameraMode={cameraModeUi}
+            cameraPreset={cameraPresetUi}
+            pointerLocked={cameraPointerLockedUi}
+            onSelectMode={(mode) => handleSwitchCameraMode(mode)}
+            onSelectPreset={(preset) => handleSwitchCameraPreset(preset)}
+            onTriggerActionZoom={() => cameraCtrlRef.current?.triggerActionZoom(1.2, 480)}
+            onTogglePointerLock={() => cameraCtrlRef.current?.togglePointerLock()}
+          />
         </div>
 
-        {/* Desktop & iPad (md+) Action Buttons + Control Bar (คงหน้าตาเดิม 100%) */}
-        <div className="hidden md:flex flex-wrap items-center gap-1.5 pointer-events-auto">
-          {isLunchRush && (
-            <div
-              className="bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 text-stone-950 border-2 border-white rounded-xl px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 shadow-[0_2px_0_#000] animate-pulse"
-              title="เปิดเฉพาะวันจันทร์–ศุกร์ เวลา 12:00–13:00 น. คลิกหรือเดินชนเหรียญทองบนหาดทราย แย่งกันรับเหรียญละ +1 💰!"
-            >
-              <span>💰</span>
-              <span>แย่งเหรียญเที่ยง LIVE!</span>
-            </div>
-          )}
-
+        {/* Center Column: TopHudStack (Quest Betting Banner + GameFloatingBanners + ToastStack) */}
+        <div className="w-full sm:w-[min(92vw,420px)] max-w-[min(92vw,420px)] mx-auto flex flex-col items-center gap-1.5 pointer-events-none">
           {(() => {
-            const currentUser = players.find((pl) => pl.id === currentUserId);
-            if (!currentUser) {
-              return (
-                <button
-                  onClick={openCreateModal}
-                  className="neo-btn rpg-btn-gold font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4 stroke-[2.5]" />
-                  <span>+ สร้างผู้กล้า / เข้าร่วม</span>
-                </button>
-              );
-            }
-            const gMeta = getGoalTypeMeta(currentUser.goalType);
+            const activeBetting = quests.filter((q) => q.isBettingOpen);
+            if (activeBetting.length === 0 || betBannerDismissed || isQuestBoardOpen) return null;
+            const featured = activeBetting[0];
             return (
-              <>
-                {currentUser.role !== 'spectator' && (
+              <div className="w-full flex justify-center pointer-events-auto">
+                <div className="flex items-center gap-1.5 sm:gap-2 bg-gradient-to-r from-[#5a2e0f] via-[#8b4d1d] to-[#5a2e0f] border-2 border-[#ffd86b] text-[#fff6dc] rounded-full pl-2.5 sm:pl-3 pr-1.5 sm:pr-2 py-1 sm:py-1.5 shadow-[0_4px_16px_rgba(0,0,0,0.6)] max-w-full">
                   <button
-                    onClick={() => {
-                      setSelectedPlayerId(currentUser.id);
-                      const curVal = currentUser.currentVal ?? currentUser.currentWeight;
-                      setNewWeightInput(
-                        gMeta.isCumulative || curVal === undefined ? '' : String(curVal)
-                      );
-                      setStepInput('');
-                      setStepInputMode('daily_sync');
-                      setStepSyncSource('web_daily_sync');
-                      setTodaySyncedSteps(currentUser.todaySyncedSteps ?? 0);
-                      setLogTab('steps');
-                      setModalError('');
-                      setIsLogOpen(true);
-                    }}
-                    className="neo-btn rpg-btn-green font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                    title="บันทึกก้าวเดิน Step Challenge"
+                    type="button"
+                    onClick={() => openQuestBoard(featured.id)}
+                    className="flex items-center gap-1.5 sm:gap-2 text-left cursor-pointer hover:brightness-110 transition min-w-0"
                   >
-                    <Scale className="w-4 h-4 stroke-[2.5]" />
-                    <span>+ ส่งก้าวเดิน</span>
+                    <span className="text-sm sm:text-base shrink-0 animate-bounce">🎲</span>
+                    <span className="text-[11px] sm:text-xs font-extrabold truncate min-w-0">
+                      <span className="text-amber-300">เดิมพันเปิดแล้ว!</span> &ldquo;{featured.title}&rdquo;
+                      {activeBetting.length > 1 ? ` (+${activeBetting.length - 1})` : ''} •{' '}
+                      {formatCountdownTh(featured.bettingMsRemaining)}
+                    </span>
+                    <span className="hidden sm:inline-block bg-amber-300 text-amber-950 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap">
+                      เดิมพัน →
+                    </span>
                   </button>
-                )}
-                <button
-                  onClick={() => openWardrobeModal(currentUser, 'gacha')}
-                  className="neo-btn bg-gradient-to-r from-fuchsia-600 via-amber-400 to-cyan-400 text-black border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-3 py-2 rounded-xl flex items-center gap-1 cursor-pointer shadow-[0_3px_0_#000]"
-                  title="เปิดตู้สุ่มGachaลุ้นชุด สัตว์ขี่ และออร่าลิมิเต็ด!"
-                >
-                  <span>🎰</span>
-                  <span className="hidden sm:inline">Gacha</span>
-                </button>
-                <button
-                  onClick={() => openWardrobeModal(currentUser, 'armor')}
-                  className="neo-btn rpg-btn-blue font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                  title="เปิดหน้าต่างแต่งตัว 3D & ร้านค้า Gacha"
-                >
-                  <span>{currentUser.name}</span>
-                  <span className="text-[10px] bg-black/50 text-amber-300 px-1.5 py-0.5 rounded border border-amber-400">
-                    💰 {currentUser.points ?? 100} GP
-                  </span>
-                </button>
-              </>
+                  <button
+                    type="button"
+                    onClick={() => setBetBannerDismissed(true)}
+                    className="w-5 h-5 rounded-full bg-black/35 hover:bg-black/60 text-amber-200 text-[10px] font-bold flex items-center justify-center cursor-pointer shrink-0"
+                    title="ซ่อนแถบแจ้งเตือนชั่วคราว"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
             );
           })()}
 
-          <div className="rpg-panel rounded-xl p-1 flex items-center gap-0.5 relative">
-            <button
-              onClick={() => setIsDrawerOpen((v) => !v)}
-              className={`px-2 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1 ${isDrawerOpen
-                ? 'bg-amber-400/25 text-amber-200'
-                : 'text-amber-100 hover:bg-amber-400 hover:text-black'
-                }`}
-              title="เปิด/ปิดกระดานอันดับ"
-            >
-              <Trophy className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden md:inline">อันดับ</span>
-            </button>
-            {currentUserId && currentUserId > 0 && (
-              <button
-                onClick={() => setIsHouseModalOpen(true)}
-                className="px-2 py-1.5 rounded-lg text-xs font-extrabold text-emerald-200 hover:bg-emerald-400 hover:text-black transition cursor-pointer flex items-center gap-1"
-                title={
-                  islandHouses.some((h) => h.userId === currentUserId)
-                    ? 'เข้าบ้านส่วนตัว 3D ของฉัน'
-                    : 'สะสมแต้มซื้อบ้าน 3D (เริ่มต้น 500 🪙)'
-                }
-              >
-                <span>🏡</span>
-                <span className="hidden md:inline">
-                  {islandHouses.some((h) => h.userId === currentUserId) ? 'บ้านของฉัน' : 'ซื้อบ้าน'}
-                </span>
-              </button>
-            )}
-            <button
-              onClick={openFeedbackModal}
-              className="px-2 py-1.5 rounded-lg text-xs font-extrabold text-cyan-200 hover:bg-cyan-400 hover:text-black transition cursor-pointer flex items-center gap-1"
-              title="แจ้งบั๊ก / เสนอไอเดียปรับปรุงเกม (Beta Feedback)"
-            >
-              <span>💬</span>
-              <span className="hidden lg:inline">Feedback</span>
-            </button>
-            <button
-              onClick={() => {
-                const idx = QUALITY_MODE_OPTIONS.findIndex((o) => o.id === qualityMode);
-                const next = QUALITY_MODE_OPTIONS[(idx + 1) % QUALITY_MODE_OPTIONS.length];
-                handleChangeQualityMode(next.id);
-                showToast('⚡', `โหมดกราฟิก: ${next.label}`, 'ปรับความละเอียดและเอฟเฟกต์ 3D เรียบร้อยแล้ว');
-              }}
-              className="px-2 py-1.5 rounded-lg text-xs font-extrabold text-amber-200 hover:bg-amber-400 hover:text-black transition cursor-pointer flex items-center gap-1"
-              title={`สลับโหมดกราฟิก 3D (ปัจจุบัน: ${QUALITY_MODE_OPTIONS.find((o) => o.id === qualityMode)?.label || 'อัตโนมัติ'})`}
-            >
-              <span>⚡</span>
-              <span className="text-[10px]">
-                {QUALITY_MODE_OPTIONS.find((o) => o.id === qualityMode)?.short || 'Auto'}
-              </span>
-            </button>
-            <button
-              onClick={toggleMusic}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1 ${isMusicOn
-                ? 'bg-amber-400 text-black'
-                : 'text-amber-100 hover:bg-amber-400 hover:text-black'
-                }`}
-              title={
-                festival.isWorldActive && festival.definition
-                  ? festival.definition.bgm.buttonTitle
-                  : 'เปิด/ปิดเพลงประกอบฉาก'
-              }
-            >
-              <span>{isMusicOn ? '🔊' : '🔇'}</span>
-              <span className="hidden lg:inline">
-                {festival.isWorldActive && festival.definition
-                  ? festival.definition.bgm.buttonLabel
-                  : 'เพลง'}
-              </span>
-            </button>
-            {players.some((pl) => pl.id === currentUserId) && (
-              <button
-                onClick={handleSignOut}
-                className="px-2 py-1.5 rounded-lg text-xs font-extrabold text-amber-200 hover:bg-rose-500 hover:text-white transition cursor-pointer flex items-center justify-center"
-                title="ออกจากตัวละคร / สลับบัญชี"
-                aria-label="ออกจากตัวละคร / สลับบัญชี"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+          <GameFloatingBanners
+            games={games}
+            isJoinOpen={isJoinOpen}
+            currentPlayerName={players.find((pl) => pl.id === currentUserId)?.name ?? null}
+          />
+          <ToastStack items={toastQueue} />
         </div>
 
-        {/* Mobile (< md) Compact 1-Row Right Controls */}
-        <div className="flex md:hidden items-center gap-1 pointer-events-auto shrink-0 relative">
-          <button
-            type="button"
-            onClick={() => {
-              setIsMobileMenuOpen(false);
-              setIsDrawerOpen((v) => !v);
-            }}
-            className={`rpg-panel rounded-xl px-2.5 py-2 text-xs font-extrabold flex items-center gap-1 cursor-pointer ${isDrawerOpen ? 'ring-2 ring-amber-300 text-amber-300' : 'text-amber-100'
-              }`}
-            aria-label="เปิด/ปิดกระดานอันดับ"
-          >
-            <Trophy className="w-4 h-4 text-amber-400" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsMobileMenuOpen((v) => !v)}
-            className={`rpg-panel rounded-xl px-2.5 py-2 text-xs font-extrabold flex items-center cursor-pointer ${isMobileMenuOpen ? 'ring-2 ring-amber-300 text-amber-300' : 'text-amber-100'
-              }`}
-            aria-label="เมนูเพิ่มเติม"
-          >
-            <Menu className="w-4 h-4" />
-          </button>
+        {/* Right Spacer Column */}
+        <div className="hidden sm:block pointer-events-none" />
+      </div>
 
-          {isMobileMenuOpen && (
-            <div className="absolute right-0 top-12 w-56 rpg-panel rounded-2xl p-2.5 space-y-1.5 shadow-2xl z-40">
+      {/* Locked Single-Row Header across Mobile (<768), iPad (768–1023), and Desktop (lg+/xl+) */}
+      <header
+        ref={headerRef}
+        className="fixed top-0 inset-x-0 pt-safe z-30 pointer-events-none px-2 md:px-3"
+      >
+        <div
+          ref={headerRowRef}
+          className="h-12 md:h-14 shrink-0 flex flex-nowrap items-center justify-between gap-1.5 md:gap-2"
+        >
+          {/* Left: Game Brand + Festival / Live Hokkaido Weather */}
+          <div className="rpg-banner rounded-xl md:rounded-2xl px-2 md:px-3 py-1 md:py-1.5 pointer-events-auto flex items-center gap-1.5 md:gap-2 min-w-0 shrink">
+            <div className="w-7 h-7 md:w-8 md:h-8 bg-amber-400 border-2 border-amber-100 rounded-lg md:rounded-xl flex items-center justify-center text-sm md:text-base shadow-[0_2px_0_#422006] shrink-0">
+              ⚔️
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1 md:gap-1.5 flex-nowrap">
+                <h1 className="font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm lg:text-base text-amber-300 leading-none drop-shadow truncate">
+                  ศึกชิงบัลลังก์เอวเอส 3D
+                </h1>
+                <span className="hidden xl:inline bg-emerald-500 text-black text-[9px] font-extrabold px-1.5 py-0.5 rounded shrink-0">
+                  MMO ARENA
+                </span>
+                <FestivalHeaderBadge festival={festival} />
+                {!festival.isWorldActive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = LIGHTING_OVERRIDE_OPTIONS.findIndex((o) => o.id === lightingOverride);
+                      const next = LIGHTING_OVERRIDE_OPTIONS[(idx + 1) % LIGHTING_OVERRIDE_OPTIONS.length];
+                      handleChangeLightingOverride(next.id);
+                      showToast(
+                        next.emoji,
+                        `แสงบรรยากาศ: ${next.label}`,
+                        next.id === 'auto'
+                          ? `ปรับแสงอัตโนมัติตามเวลาฮอกไกโด (${getHokkaidoTimeLabelJst()} JST)`
+                          : 'สลับโหมดแสงแบบนุ่มนวลเรียบร้อย (คลิกป้ายอากาศซ้ำเพื่อเปลี่ยนโหมด)'
+                      );
+                    }}
+                    className={`border text-[9.5px] md:text-[10px] font-extrabold px-1.5 md:px-2 py-0.5 rounded-md flex items-center gap-0.5 md:gap-1 shrink-0 cursor-pointer transition ${lightingOverride === 'auto'
+                      ? 'bg-sky-950/80 border-sky-300/70 text-sky-100 hover:bg-sky-900/90 shadow-[0_0_8px_rgba(125,211,252,0.3)]'
+                      : 'bg-amber-950/85 border-amber-300/80 text-amber-100 hover:bg-amber-900/90 shadow-[0_0_8px_rgba(251,191,36,0.35)]'
+                      }`}
+                    title={
+                      bkkWeather
+                        ? `สภาพอากาศซัปโปโร ฮอกไกโด${hokkaidoTimeJst ? ` (${hokkaidoTimeJst} JST)` : ''}: ${bkkWeather.label} ${bkkWeather.temp}°C • ลม ${bkkWeather.windKmh ?? 0} km/h | โหมดแสง: ${LIGHTING_OVERRIDE_OPTIONS.find((o) => o.id === lightingOverride)?.label ?? 'Auto'} (คลิกเพื่อสลับ)`
+                        : `บรรยากาศแสงฮอกไกโด${hokkaidoTimeJst ? ` (${hokkaidoTimeJst} JST)` : ''} • โหมด: ${LIGHTING_OVERRIDE_OPTIONS.find((o) => o.id === lightingOverride)?.label ?? 'Auto'} (คลิกเพื่อสลับ)`
+                    }
+                  >
+                    <span>{bkkWeather ? bkkWeather.emoji : '❄️'}</span>
+                    <span className="hidden lg:inline text-sky-300">ฮอกไกโด</span>
+                    {bkkWeather && <span>{bkkWeather.temp}°C</span>}
+                    {lightingOverride !== 'auto' && (
+                      <span className="text-amber-300">
+                        {LIGHTING_OVERRIDE_OPTIONS.find((o) => o.id === lightingOverride)?.emoji}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+              <p className="hidden xl:block text-[10px] font-semibold text-amber-100/80 leading-tight mt-0.5 truncate">
+                ทุก +1% รับ +15 💰 Gacha แลกเสื้อผ้า สัตว์ขี่ &amp; ป้ายจองลู่!
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Responsive Single-Row Controls + Unified ☰ Popover */}
+          <div
+            ref={headerMenuRef}
+            className="flex flex-nowrap items-center gap-1 md:gap-1.5 pointer-events-auto shrink-0 relative"
+          >
+            {isLunchRush && (
+              <div
+                className="hidden xl:flex bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 text-stone-950 border-2 border-white rounded-xl px-2.5 py-1.5 text-xs font-extrabold items-center gap-1 shadow-[0_2px_0_#000] animate-pulse shrink-0"
+                title="เปิดเฉพาะวันจันทร์–ศุกร์ เวลา 12:00–13:00 น. คลิกหรือเดินชนเหรียญทองบนหาดทราย แย่งกันรับเหรียญละ +1 💰!"
+              >
+                <span>💰</span>
+                <span>แย่งเหรียญเที่ยง LIVE!</span>
+              </div>
+            )}
+
+            {!currentUserProfile ? (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="hidden md:flex neo-btn rpg-btn-gold font-[family-name:var(--font-kanit)] font-extrabold text-xs lg:text-sm px-3 py-1.5 rounded-xl items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-4 h-4 stroke-[2.5]" />
+                <span>+ สร้างผู้กล้า</span>
+              </button>
+            ) : (
+              <>
+                {/* Main Action 1: +ส่งก้าว (All screens when competitor) */}
+                {currentUserProfile.role !== 'spectator' && (
+                  <button
+                    type="button"
+                    onClick={() => openCurrentUserStepsLog(currentUserProfile)}
+                    className="neo-btn rpg-btn-green font-[family-name:var(--font-kanit)] font-extrabold text-xs lg:text-sm px-2.5 md:px-3 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    aria-label="ส่งก้าวเดิน"
+                    title="บันทึกก้าวเดิน Step Challenge"
+                  >
+                    <span className="md:hidden leading-none">👟</span>
+                    <Scale className="hidden md:block w-3.5 h-3.5 lg:w-4 lg:h-4 stroke-[2.5]" />
+                    <span className="hidden md:inline">+ ส่งก้าว</span>
+                  </button>
+                )}
+
+                {/* Desktop-only (lg+): Gacha Button (in ☰ menu on Mobile & iPad) */}
+                <button
+                  type="button"
+                  onClick={() => openWardrobeModal(currentUserProfile, 'gacha')}
+                  className="hidden lg:flex neo-btn bg-gradient-to-r from-fuchsia-600 via-amber-400 to-cyan-400 text-black border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs lg:text-sm px-2.5 xl:px-3 py-1.5 rounded-xl items-center gap-1 cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap shrink-0"
+                  title="เปิดตู้สุ่มGachaลุ้นชุด สัตว์ขี่ และออร่าลิมิเต็ด!"
+                >
+                  <span>🎰</span>
+                  <span>Gacha</span>
+                </button>
+
+                {/* Main Action 2: 👤 ชื่อ + GP (iPad md+ & Desktop) */}
+                <button
+                  type="button"
+                  onClick={() => openWardrobeModal(currentUserProfile, 'armor')}
+                  className="hidden md:flex neo-btn rpg-btn-blue font-[family-name:var(--font-kanit)] font-extrabold text-xs lg:text-sm px-2.5 lg:px-3 py-1.5 rounded-xl items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 max-w-[180px] lg:max-w-[220px]"
+                  title="เปิดหน้าต่างแต่งตัว 3D & ร้านค้า Gacha"
+                >
+                  <span className="truncate">
+                    {currentUserProfile.emoji} {currentUserProfile.name}
+                  </span>
+                  <span className="text-[10px] bg-black/50 text-amber-300 px-1.5 py-0.5 rounded border border-amber-400 shrink-0">
+                    💰 {currentUserProfile.points ?? 100}
+                  </span>
+                </button>
+              </>
+            )}
+
+            {/* Desktop Full Utility Bar (lg+) */}
+            <div className="hidden lg:flex rpg-panel rounded-xl p-1 items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  setIsDrawerOpen((v) => !v);
+                }}
+                className={`px-2 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${isDrawerOpen
+                  ? 'bg-amber-400/25 text-amber-200'
+                  : 'text-amber-100 hover:bg-amber-400 hover:text-black'
+                  }`}
+                title="เปิด/ปิดกระดานอันดับ"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden xl:inline">อันดับ</span>
+              </button>
               {currentUserId && currentUserId > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
+                    setSelectedHousePlotIndex(null);
                     setIsHouseModalOpen(true);
                   }}
-                  className="w-full py-2 px-3 rounded-xl bg-emerald-700/85 hover:bg-emerald-600 text-white border border-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="px-2 py-1 rounded-lg text-xs font-extrabold text-emerald-200 hover:bg-emerald-400 hover:text-black transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                  title={
+                    islandHouses.some((h) => h.userId === currentUserId)
+                      ? 'เข้าบ้านส่วนตัว 3D ของฉัน'
+                      : 'สะสมแต้มซื้อบ้าน 3D (เริ่มต้น 1,500 🪙)'
+                  }
                 >
                   <span>🏡</span>
-                  <span>
-                    {islandHouses.some((h) => h.userId === currentUserId)
-                      ? 'เข้าบ้านส่วนตัว 3D'
-                      : 'ซื้อบ้าน 3D (500 🪙)'}
+                  <span className="hidden xl:inline">
+                    {islandHouses.some((h) => h.userId === currentUserId) ? 'บ้านของฉัน' : 'ซื้อบ้าน'}
                   </span>
                 </button>
               )}
-              <div className="text-[10px] font-extrabold text-amber-300/90 px-1.5 pb-1 border-b border-amber-500/30">
-                ⚡ โหมดกราฟิก 3D
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {QUALITY_MODE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      handleChangeQualityMode(opt.id);
-                      showToast('⚡', `โหมดกราฟิก: ${opt.label}`, 'ปรับความละเอียดและเอฟเฟกต์ 3D เรียบร้อย');
-                    }}
-                    className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${qualityMode === opt.id
-                      ? 'bg-amber-400 text-black border-white'
-                      : 'bg-slate-900/90 text-amber-100 border-slate-700'
-                      }`}
-                  >
-                    {opt.short}
-                  </button>
-                ))}
-              </div>
-              <a
-                href="/steps"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="w-full text-left px-2.5 py-2 rounded-xl bg-emerald-950/90 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
-              >
-                <span>⚡</span>
-                <span>หน้ากรอกก้าวด่วน (ไร้ 3D)</span>
-              </a>
               <button
                 type="button"
                 onClick={() => {
                   setIsMobileMenuOpen(false);
                   openFeedbackModal();
                 }}
-                className="w-full text-left px-2.5 py-2 rounded-xl bg-slate-900/80 text-cyan-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                className="px-2 py-1 rounded-lg text-xs font-extrabold text-cyan-200 hover:bg-cyan-400 hover:text-black transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                title="แจ้งบั๊ก / เสนอไอเดียปรับปรุงเกม (Beta Feedback)"
               >
                 <span>💬</span>
-                <span>แจ้งบั๊ก / Feedback</span>
+                <span className="hidden xl:inline">Feedback</span>
               </button>
-              <FestivalMobileMenuItem
-                festival={festival}
-                onAfterToggle={() => setIsMobileMenuOpen(false)}
-              />
               <button
                 type="button"
                 onClick={() => {
-                  toggleMusic();
-                  setIsMobileMenuOpen(false);
+                  const idx = QUALITY_MODE_OPTIONS.findIndex((o) => o.id === qualityMode);
+                  const next = QUALITY_MODE_OPTIONS[(idx + 1) % QUALITY_MODE_OPTIONS.length];
+                  handleChangeQualityMode(next.id);
+                  showToast('⚡', `โหมดกราฟิก: ${next.label}`, 'ปรับความละเอียดและเอฟเฟกต์ 3D เรียบร้อยแล้ว');
                 }}
-                className="w-full text-left px-2.5 py-2 rounded-xl bg-slate-900/80 text-amber-100 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                className="px-2 py-1 rounded-lg text-xs font-extrabold text-amber-200 hover:bg-amber-400 hover:text-black transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                title={`สลับโหมดกราฟิก 3D (ปัจจุบัน: ${QUALITY_MODE_OPTIONS.find((o) => o.id === qualityMode)?.label || 'อัตโนมัติ'})`}
+              >
+                <span>⚡</span>
+                <span className="text-[10px]">
+                  {QUALITY_MODE_OPTIONS.find((o) => o.id === qualityMode)?.short || 'Auto'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleMusic}
+                className={`px-2 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${isMusicOn
+                  ? 'bg-amber-400 text-black'
+                  : 'text-amber-100 hover:bg-amber-400 hover:text-black'
+                  }`}
+                title={
+                  festival.isWorldActive && festival.definition
+                    ? festival.definition.bgm.buttonTitle
+                    : 'เปิด/ปิดเพลงประกอบฉาก'
+                }
               >
                 <span>{isMusicOn ? '🔊' : '🔇'}</span>
-                <span>
-                  {isMusicOn
-                    ? festival.isWorldActive && festival.definition
-                      ? festival.definition.bgm.mobileOnLabel
-                      : 'ปิดเพลงประกอบ'
-                    : festival.isWorldActive && festival.definition
-                      ? festival.definition.bgm.mobileOffLabel
-                      : 'เปิดเพลงประกอบ'}
+                <span className="hidden xl:inline">
+                  {festival.isWorldActive && festival.definition
+                    ? festival.definition.bgm.buttonLabel
+                    : 'เพลง'}
                 </span>
               </button>
               {players.some((pl) => pl.id === currentUserId) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsMobileMenuOpen(false);
-                    handleSignOut();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-xl bg-rose-950/80 text-rose-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                  onClick={handleSignOut}
+                  className="px-2 py-1 rounded-lg text-xs font-extrabold text-amber-200 hover:bg-rose-500 hover:text-white transition cursor-pointer flex items-center justify-center"
+                  title="ออกจากตัวละคร / สลับบัญชี"
+                  aria-label="ออกจากตัวละคร / สลับบัญชี"
                 >
-                  <LogOut className="w-3.5 h-3.5 shrink-0" />
-                  <span>ออกจากตัวละคร / สลับบัญชี</span>
+                  <LogOut className="w-3.5 h-3.5" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setIsMobileMenuOpen((v) => !v)}
+                className={`px-2 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center justify-center ${isMobileMenuOpen
+                  ? 'bg-amber-400 text-black'
+                  : 'text-amber-100 hover:bg-amber-400/20 hover:text-amber-200'
+                  }`}
+                aria-label="ตั้งค่าเพิ่มเติมและจอยสัมผัส"
+                title="เมนูเพิ่มเติม & สวิตช์จอยสัมผัส"
+              >
+                <Menu className="w-3.5 h-3.5" />
+              </button>
             </div>
-          )}
+
+            {/* Mobile (<768) & iPad Portrait/Tablet (768–1023): Compact [🏆] [☰] */}
+            <div className="flex lg:hidden items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  setIsDrawerOpen((v) => !v);
+                }}
+                className={`rpg-panel rounded-xl px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap ${isDrawerOpen ? 'ring-2 ring-amber-300 text-amber-300' : 'text-amber-100'
+                  }`}
+                aria-label="เปิด/ปิดกระดานอันดับ"
+                title="เปิด/ปิดกระดานอันดับ"
+              >
+                <Trophy className="w-4 h-4 text-amber-400" />
+                <span className="hidden md:inline">อันดับ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsMobileMenuOpen((v) => !v)}
+                aria-expanded={isMobileMenuOpen}
+                className={`rpg-panel rounded-xl px-2.5 py-1.5 text-xs font-extrabold flex items-center cursor-pointer ${isMobileMenuOpen ? 'ring-2 ring-amber-300 text-amber-300' : 'text-amber-100'
+                  }`}
+                aria-label="เมนูเพิ่มเติม"
+                title="เมนูเพิ่มเติม"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Unified ☰ Dropdown Popover (Secondary Controls on Mobile/iPad + Touch Gamepad Toggle on ALL Devices) */}
+            {isMobileMenuOpen && (
+              <div className="absolute right-0 top-[calc(100%+6px)] w-60 max-h-[calc(100dvh-var(--header-h,56px)-24px)] overflow-y-auto rpg-panel rounded-2xl p-2.5 space-y-1.5 shadow-2xl z-40">
+                {currentUserProfile && (
+                  <div className="grid grid-cols-2 gap-1.5 pb-1.5 border-b border-amber-500/30 lg:hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMenuOpen(false);
+                        openWardrobeModal(currentUserProfile, 'gacha');
+                      }}
+                      className="py-2 px-2 rounded-xl bg-gradient-to-r from-fuchsia-600 via-amber-400 to-cyan-400 text-black border border-white text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <span>🎰</span>
+                      <span>Gacha</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMenuOpen(false);
+                        openWardrobeModal(currentUserProfile, 'armor');
+                      }}
+                      className="py-2 px-2 rounded-xl rpg-btn-blue text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <span>👕</span>
+                      <span>แต่งตัว</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Touch Virtual Gamepad Switch (Works on Mobile, iPad, iPad Pro 12.9", & PC!) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOn = !showTouchGamepad;
+                    handleToggleVirtualGamepad();
+                    showToast(
+                      '🕹️',
+                      nextOn ? 'เปิดจอยสัมผัสแล้ว' : 'ปิดจอยสัมผัสแล้ว',
+                      nextOn
+                        ? 'แสดงจอยอนาล็อกและปุ่มโต้ตอบบนหน้าจอเมื่อเดินเล่น'
+                        : 'ซ่อนจอยสัมผัส (ใช้คีย์บอร์ด WASD หรือแตะพื้นเพื่อเดินได้)'
+                    );
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl bg-slate-900/90 border border-amber-400/40 text-amber-100 text-xs font-extrabold flex items-center justify-between gap-2 cursor-pointer hover:border-amber-300 transition"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span>🕹️</span>
+                    <span>จอยสัมผัส</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${showTouchGamepad
+                      ? 'bg-emerald-400 text-slate-950 border-white'
+                      : 'bg-slate-800 text-slate-300 border-slate-600'
+                      }`}
+                  >
+                    {showTouchGamepad ? 'เปิด' : 'ปิด'}
+                  </span>
+                </button>
+
+                {canTogglePetWalk && (
+                  <button
+                    type="button"
+                    disabled={togglingRoam}
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      void handleToggleRoam();
+                    }}
+                    className={`w-full py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer border disabled:opacity-55 ${isCurrentUserWalkingPet
+                      ? 'bg-emerald-500 text-black border-white'
+                      : 'bg-amber-300 text-black border-white'
+                      }`}
+                  >
+                    <span>{isCurrentUserWalkingPet ? '🏁' : '🐾'}</span>
+                    <span>
+                      {isCurrentUserWalkingPet ? 'ส่งสัตว์เลี้ยงกลับลู่' : 'พาสัตว์เลี้ยงเดินเล่น'}
+                    </span>
+                  </button>
+                )}
+
+                {currentUserId && currentUserId > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      setSelectedHousePlotIndex(null);
+                      setIsHouseModalOpen(true);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-700/85 hover:bg-emerald-600 text-white border border-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer lg:hidden"
+                  >
+                    <span>🏡</span>
+                    <span>
+                      {islandHouses.some((h) => h.userId === currentUserId)
+                        ? 'เข้าบ้านส่วนตัว 3D'
+                        : 'ซื้อบ้าน 3D (1,500 🪙)'}
+                    </span>
+                  </button>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-extrabold text-sky-300/95 px-1.5 pb-1 border-b border-sky-400/30 flex items-center justify-between">
+                    <span>🌤️ บรรยากาศแสงเกาะ</span>
+                    {hokkaidoTimeJst && (
+                      <span className="text-[9px] text-sky-200/75 font-bold">
+                        {hokkaidoTimeJst} JST
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {LIGHTING_OVERRIDE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          handleChangeLightingOverride(opt.id);
+                          showToast(
+                            opt.emoji,
+                            `แสงบรรยากาศ: ${opt.label}`,
+                            opt.id === 'auto'
+                              ? 'ปรับแสงอัตโนมัติตามเวลาและอากาศฮอกไกโด'
+                              : 'สลับบรรยากาศเกาะแบบนุ่มนวลเรียบร้อย'
+                          );
+                        }}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold border cursor-pointer transition flex items-center justify-center gap-1 ${lightingOverride === opt.id
+                          ? 'bg-sky-400 text-slate-950 border-white'
+                          : 'bg-slate-900/90 text-sky-100 border-slate-700 hover:border-sky-400/60'
+                          }`}
+                      >
+                        <span>{opt.emoji}</span>
+                        <span>{opt.short}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="lg:hidden space-y-1.5">
+                  <div className="text-[10px] font-extrabold text-amber-300/90 px-1.5 pb-1 border-b border-amber-500/30">
+                    ⚡ โหมดกราฟิก 3D
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {QUALITY_MODE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          handleChangeQualityMode(opt.id);
+                          showToast('⚡', `โหมดกราฟิก: ${opt.label}`, 'ปรับความละเอียดและเอฟเฟกต์ 3D เรียบร้อย');
+                        }}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold border cursor-pointer transition ${qualityMode === opt.id
+                          ? 'bg-amber-400 text-black border-white'
+                          : 'bg-slate-900/90 text-amber-100 border-slate-700'
+                          }`}
+                      >
+                        {opt.short}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <a
+                  href="/steps"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="w-full text-left px-2.5 py-2 rounded-xl bg-emerald-950/90 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                >
+                  <span>⚡</span>
+                  <span>หน้ากรอกก้าวด่วน (ไร้ 3D)</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    openFeedbackModal();
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-xl bg-slate-900/80 text-cyan-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer lg:hidden"
+                >
+                  <span>💬</span>
+                  <span>แจ้งบั๊ก / Feedback</span>
+                </button>
+
+                <FestivalMobileMenuItem
+                  festival={festival}
+                  onAfterToggle={() => setIsMobileMenuOpen(false)}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleMusic();
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-xl bg-slate-900/80 text-amber-100 text-xs font-extrabold flex items-center gap-2 cursor-pointer lg:hidden"
+                >
+                  <span>{isMusicOn ? '🔊' : '🔇'}</span>
+                  <span>
+                    {isMusicOn
+                      ? festival.isWorldActive && festival.definition
+                        ? festival.definition.bgm.mobileOnLabel
+                        : 'ปิดเพลงประกอบ'
+                      : festival.isWorldActive && festival.definition
+                        ? festival.definition.bgm.mobileOffLabel
+                        : 'เปิดเพลงประกอบ'}
+                  </span>
+                </button>
+
+                {players.some((pl) => pl.id === currentUserId) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      handleSignOut();
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-xl bg-rose-950/80 text-rose-200 text-xs font-extrabold flex items-center gap-2 cursor-pointer lg:hidden"
+                  >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span>ออกจากตัวละคร / สลับบัญชี</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </header>
-
-      {/* Main Screen Alert Banner: 7-Day Quest Betting Window */}
-      {(() => {
-        const activeBetting = quests.filter((q) => q.isBettingOpen);
-        if (activeBetting.length === 0 || betBannerDismissed || isQuestBoardOpen) return null;
-        const featured = activeBetting[0];
-        return (
-          <div className="fixed top-[62px] md:top-[76px] left-1/2 -translate-x-1/2 z-20 max-w-[94vw] pointer-events-auto">
-            <div className="flex items-center gap-2 bg-gradient-to-r from-[#5a2e0f] via-[#8b4d1d] to-[#5a2e0f] border-2 border-[#ffd86b] text-[#fff6dc] rounded-full pl-3 pr-2 py-1.5 shadow-[0_4px_16px_rgba(0,0,0,0.6)]">
-              <button
-                type="button"
-                onClick={() => openQuestBoard(featured.id)}
-                className="flex items-center gap-2 text-left cursor-pointer hover:brightness-110 transition min-w-0"
-              >
-                <span className="text-base shrink-0 animate-bounce">🎲</span>
-                <span className="text-[11px] sm:text-xs font-extrabold truncate max-w-[58vw] sm:max-w-[440px]">
-                  <span className="text-amber-300">ช่วงวางเดิมพันเปิดแล้ว!</span> เควส &ldquo;{featured.title}&rdquo;
-                  {activeBetting.length > 1 ? ` (+${activeBetting.length - 1} เควส)` : ''} • เหลือ{' '}
-                  {formatCountdownTh(featured.bettingMsRemaining)}
-                </span>
-                <span className="hidden sm:inline-block bg-amber-300 text-amber-950 text-[10.5px] font-black px-2.5 py-0.5 rounded-full shrink-0">
-                  วางเดิมพันเลย →
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setBetBannerDismissed(true)}
-                className="w-5 h-5 rounded-full bg-black/35 hover:bg-black/60 text-amber-200 text-[10px] font-bold flex items-center justify-center cursor-pointer shrink-0"
-                title="ซ่อนแถบแจ้งเตือนชั่วคราว"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        );
-      })()}
 
       <IslandScoreboardDrawer
         isOpen={isDrawerOpen}
         rankedPlayers={rankedPlayers}
+        petWalkingUserIds={petWalkingUserIds}
         activeSeason={activeSeason}
         activeQuestTagByUserId={activeQuestTagByUserId}
         onOpenStepAdmin={() => {
@@ -8160,23 +9648,6 @@ export default function Arena3DPage() {
         }}
         onFocusPlayer={focusOnCharacter}
         onCloseMobileDrawer={() => setIsDrawerOpen(false)}
-      />
-
-      <CameraToggleHud
-        visible={!isJoinOpen && !games.isAnyGameOpen}
-        cameraMode={cameraModeUi}
-        cameraPreset={cameraPresetUi}
-        pointerLocked={cameraPointerLockedUi}
-        canStartFreeWalk={
-          walkingSpectatorId === null &&
-          Boolean(players.find((pl) => pl.id === currentUserId && pl.role !== 'spectator'))
-        }
-        togglingRoam={togglingRoam}
-        onSelectMode={(mode) => handleSwitchCameraMode(mode)}
-        onSelectPreset={(preset) => handleSwitchCameraPreset(preset)}
-        onTriggerActionZoom={() => cameraCtrlRef.current?.triggerActionZoom(1.2, 480)}
-        onTogglePointerLock={() => cameraCtrlRef.current?.togglePointerLock()}
-        onStartFreeWalk={handleToggleRoam}
       />
 
       {walkingSpectatorId === null && (
@@ -8197,6 +9668,7 @@ export default function Arena3DPage() {
         me={rankedPlayers.find((pl) => pl.id === currentUserId)}
         defaultStepTarget={activeSeason?.stepTarget ?? 300000}
         isWalkingFree={walkingSpectatorId !== null}
+        hideForTouchGamepad={showTouchGamepad}
         questTag={currentUserId !== null ? activeQuestTagByUserId[currentUserId] : undefined}
         onInspectPlayer={(pl) => setActionTargetPlayer(pl as Player)}
       />
@@ -8546,8 +10018,8 @@ export default function Arena3DPage() {
                                   setModalError('');
                                 }}
                                 className={`rounded-lg py-2 px-2 text-xs font-extrabold transition cursor-pointer ${stepEntryView === 'manual'
-                                    ? 'bg-emerald-400 text-slate-950 shadow-[0_2px_0_#000]'
-                                    : 'text-amber-100/75 hover:text-white'
+                                  ? 'bg-emerald-400 text-slate-950 shadow-[0_2px_0_#000]'
+                                  : 'text-amber-100/75 hover:text-white'
                                   }`}
                               >
                                 ✍️ กรอกเอง / แนบรูป
@@ -8559,8 +10031,8 @@ export default function Arena3DPage() {
                                   setModalError('');
                                 }}
                                 className={`rounded-lg py-2 px-2 text-xs font-extrabold transition cursor-pointer ${stepEntryView === 'ios_auto'
-                                    ? 'bg-sky-400 text-slate-950 shadow-[0_2px_0_#000]'
-                                    : 'text-sky-200/80 hover:text-white'
+                                  ? 'bg-sky-400 text-slate-950 shadow-[0_2px_0_#000]'
+                                  : 'text-sky-200/80 hover:text-white'
                                   }`}
                               >
                                 ⚡ ซิงก์อัตโนมัติ (iOS/Android)
@@ -8660,8 +10132,8 @@ export default function Arena3DPage() {
                                         type="button"
                                         onClick={() => setStepInputMode('daily_sync')}
                                         className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${stepInputMode === 'daily_sync'
-                                            ? 'bg-amber-300 text-black border-white'
-                                            : 'bg-slate-900 text-amber-100/75 border-slate-700'
+                                          ? 'bg-amber-300 text-black border-white'
+                                          : 'bg-slate-900 text-amber-100/75 border-slate-700'
                                           }`}
                                       >
                                         ยอดวันนี้ (แนะนำ)
@@ -8670,8 +10142,8 @@ export default function Arena3DPage() {
                                         type="button"
                                         onClick={() => setStepInputMode('add')}
                                         className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${stepInputMode === 'add'
-                                            ? 'bg-emerald-400 text-black border-white'
-                                            : 'bg-slate-900 text-amber-100/75 border-slate-700'
+                                          ? 'bg-emerald-400 text-black border-white'
+                                          : 'bg-slate-900 text-amber-100/75 border-slate-700'
                                           }`}
                                       >
                                         + บวกเพิ่มเอง
@@ -8680,8 +10152,8 @@ export default function Arena3DPage() {
                                         type="button"
                                         onClick={() => setStepInputMode('set')}
                                         className={`rounded-lg py-1.5 px-1 text-[10.5px] font-extrabold border cursor-pointer transition ${stepInputMode === 'set'
-                                            ? 'bg-sky-400 text-black border-white'
-                                            : 'bg-slate-900 text-amber-100/75 border-slate-700'
+                                          ? 'bg-sky-400 text-black border-white'
+                                          : 'bg-slate-900 text-amber-100/75 border-slate-700'
                                           }`}
                                       >
                                         แก้ยอดรวมซีซั่น
@@ -8747,8 +10219,8 @@ export default function Arena3DPage() {
                                     type="button"
                                     onClick={() => setAutoSyncOsTab('android')}
                                     className={`rounded-lg py-1.5 px-2 text-xs font-extrabold cursor-pointer transition ${autoSyncOsTab === 'android'
-                                        ? 'bg-emerald-400 text-slate-950 shadow-[0_2px_0_#000]'
-                                        : 'text-emerald-200/80 hover:text-white'
+                                      ? 'bg-emerald-400 text-slate-950 shadow-[0_2px_0_#000]'
+                                      : 'text-emerald-200/80 hover:text-white'
                                       }`}
                                   >
                                     🤖 Android
@@ -8757,8 +10229,8 @@ export default function Arena3DPage() {
                                     type="button"
                                     onClick={() => setAutoSyncOsTab('ios')}
                                     className={`rounded-lg py-1.5 px-2 text-xs font-extrabold cursor-pointer transition ${autoSyncOsTab === 'ios'
-                                        ? 'bg-sky-400 text-slate-950 shadow-[0_2px_0_#000]'
-                                        : 'text-sky-200/80 hover:text-white'
+                                      ? 'bg-sky-400 text-slate-950 shadow-[0_2px_0_#000]'
+                                      : 'text-sky-200/80 hover:text-white'
                                       }`}
                                   >
                                     🍎 iPhone (iOS)
@@ -8952,8 +10424,8 @@ export default function Arena3DPage() {
                                           disabled={!syncKey || rotatingSyncKey}
                                           onClick={handleRotateSyncKey}
                                           className={`rounded-lg py-1 text-[10px] font-bold border cursor-pointer ${confirmRotateKey
-                                              ? 'bg-rose-600 text-white border-amber-300'
-                                              : 'bg-slate-800 hover:bg-slate-700 text-rose-300 border-rose-500/40'
+                                            ? 'bg-rose-600 text-white border-amber-300'
+                                            : 'bg-slate-800 hover:bg-slate-700 text-rose-300 border-rose-500/40'
                                             }`}
                                         >
                                           {rotatingSyncKey
@@ -9309,29 +10781,8 @@ export default function Arena3DPage() {
               </div>
 
               {liveTarget.id === currentUserId ? (
-                <div className="space-y-2.5">
-                  <div className="rounded-xl border-2 border-black bg-amber-100/90 px-3 py-2 text-[11px] font-bold text-stone-800 text-center leading-snug">
-                    💡 ไม่สามารถเติมไฟหรือแกล้งตัวเองได้ — คลิกที่ป้ายชื่อบนหัวเพื่อนในสนามเพื่อส่งไฟเชียร์ (+1) หรือแกล้งเพื่อน (-1) และรับโบนัสเหรียญ!
-                  </div>
-                  {liveTarget.role !== 'spectator' && (
-                    <button
-                      type="button"
-                      disabled={togglingRoam}
-                      onClick={() => {
-                        setActionTargetPlayer(null);
-                        void handleToggleRoam();
-                      }}
-                      className={`w-full neo-btn border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm py-2 rounded-xl cursor-pointer shadow-[0_3px_0_#000] disabled:opacity-60 ${
-                        liveTarget.isRoaming
-                          ? 'bg-emerald-400 text-slate-950'
-                          : 'bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950'
-                      }`}
-                    >
-                      {liveTarget.isRoaming
-                        ? '🏃 เก็บป้ายแล้วกลับเข้าลู่'
-                        : '🚩 ปักป้ายในลู่แล้วออกมาเดินเล่น'}
-                    </button>
-                  )}
+                <div className="rounded-xl border-2 border-black bg-amber-100/90 px-3 py-2 text-[11px] font-bold text-stone-800 text-center leading-snug">
+                  💡 ไม่สามารถเติมไฟหรือแกล้งตัวเองได้ — คลิกที่ป้ายชื่อบนหัวเพื่อนในสนามเพื่อส่งไฟเชียร์ (+1) หรือแกล้งเพื่อน (-1) และรับโบนัสเหรียญ!
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -9437,6 +10888,7 @@ export default function Arena3DPage() {
         const recipientOwned = new Set<string>([
           ...Array.from(FREE_DEFAULT_ITEMS),
           ...(liveRecipient.unlockedItems || []),
+          ...giftRecipientUnlocked,
         ]);
         const giftableItems = SHOP_ITEMS.filter(
           (it) =>
@@ -9576,7 +11028,9 @@ export default function Arena3DPage() {
       <LoginGateModal
         isOpen={Boolean(authChecked && currentUserId === null && !isJoinOpen)}
         qualityMode={qualityMode}
-        isLoadingPlayers={!playersLoadedOnce}
+        isLoadingPlayers={playersLoadState === 'loading'}
+        playersLoadError={playersLoadState === 'error'}
+        onRetryLoadPlayers={() => void fetchArenaData({ force: true, viewerId: 0 })}
         players={players}
         champion={rankedPlayers[0] ?? competitors[0] ?? null}
         signInUsername={signInUsername}
@@ -9586,16 +11040,21 @@ export default function Arena3DPage() {
         signingIn={signingIn}
         onSubmitSignIn={handleSignInSubmit}
         onOpenCreate={() => openCreateModal()}
-        onSpectateGuest={() => {
-          setCurrentUserId(-1);
-          showToast('👀', 'เข้าชมโหมดผู้ชม', 'รับชมการแข่งขันในสนามได้ทันที (กดเข้าสู่ระบบได้ตลอดเวลา)');
-        }}
       />
 
       {/* Island Tycoon Board Overlay (Dice Roller + Title Deeds + Sabotage Cards — ซ่อนเมื่อปิด TYCOON_FEATURE_ENABLED) */}
       {TYCOON_FEATURE_ENABLED && (
         <IslandTycoonOverlay
-          visible={Boolean(currentUserId && currentUserId > 0) && !isArenaModalOrGameOpen}
+          visible={
+            Boolean(currentUserId && currentUserId > 0) &&
+            !isJoinOpen &&
+            !isLogOpen &&
+            !isPetCafeOpen &&
+            !isQuestBoardOpen &&
+            !isFortuneOpen &&
+            !games.isAnyGameOpen &&
+            !festival.isModalOpen
+          }
           isRoaming={walkingSpectatorId !== null}
           players={tycoonPlayers}
           tiles={tycoonTiles}
@@ -9635,33 +11094,8 @@ export default function Arena3DPage() {
         />
       )}
 
-      {/* Desktop/iPad Roam Pill (md+) when Tycoon overlay is hidden */}
-      {!TYCOON_FEATURE_ENABLED &&
-        walkingSpectatorId === null &&
-        !isArenaModalOrGameOpen &&
-        (() => {
-          const currentUser = players.find((pl) => pl.id === currentUserId);
-          if (!currentUser || currentUser.role === 'spectator') return null;
-          return (
-            <div className="hidden md:flex fixed bottom-4 left-1/2 -translate-x-1/2 z-30 items-center gap-2 pointer-events-auto">
-              <button
-                type="button"
-                onClick={handleToggleRoam}
-                disabled={togglingRoam}
-                className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm px-4 py-2 rounded-full flex items-center gap-1.5 cursor-pointer shadow-[0_3px_0_#000] disabled:opacity-60"
-                title="ปักป้ายจองตำแหน่งไว้ในลู่ แล้วเดินออกมาเล่นริมหาดทรายและรอบเกาะ!"
-              >
-                <span>🚩</span>
-                <span>ปักป้ายเดินเล่นริมหาด</span>
-              </button>
-            </div>
-          );
-        })()}
-
       {/* Mobile (< md) Thumb-Friendly Bottom Action Bar */}
-      {walkingSpectatorId === null &&
-        !isArenaModalOrGameOpen &&
-        (() => {
+      {walkingSpectatorId === null && !isJoinOpen && (() => {
         const currentUser = players.find((pl) => pl.id === currentUserId);
         return (
           <div className="flex md:hidden fixed bottom-2 inset-x-2 pb-safe z-30 flex-col items-center gap-1.5 pointer-events-none">
@@ -9671,18 +11105,6 @@ export default function Arena3DPage() {
                   <span>💰</span>
                   <span>แย่งเหรียญเที่ยง LIVE!</span>
                 </div>
-              )}
-              {currentUser && currentUser.role !== 'spectator' && (
-                <button
-                  type="button"
-                  onClick={handleToggleRoam}
-                  disabled={togglingRoam}
-                  title="ปักป้ายจองตำแหน่งไว้ในลู่ แล้วเดินออกมาเล่นริมหาดทรายและรอบเกาะ!"
-                  className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                >
-                  <span>🚩</span>
-                  <span>ปักป้ายเดินเล่น</span>
-                </button>
               )}
             </div>
 
@@ -9758,156 +11180,244 @@ export default function Arena3DPage() {
         );
       })()}
 
-      <VirtualGamepad
-        visible={walkingSpectatorId !== null && !isArenaModalOrGameOpen}
-        mode="island"
-        showPortraitHint={false}
-        onEmotePress={() =>
-          openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
-        }
-        onInteractPress={() => {
-          if (fishingPhase === 'waiting' || fishingPhase === 'bite') {
-            reelInFish();
-          } else if (isNearOcean && fishingPhase === 'idle') {
-            startFishing();
-          } else if (isNearCafe) {
-            setIsPetCafeOpen(true);
-          } else if (isNearFortune) {
-            setIsFortuneOpen(true);
-          } else if (isNearQuestBoard) {
-            openQuestBoard(null);
-          } else if (isNearGuard) {
-            openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2);
-          } else if (nearbySpectator) {
-            setIsPairMenuOpen((v) => !v);
-          }
-        }}
-      />
+      {(() => {
+        const currentUserOwnsHouse = Boolean(
+          currentUserId && islandHouses.some((h) => h.userId === currentUserId)
+        );
+        const contextActions =
+          walkingSpectatorId !== null
+            ? buildIslandContextActions({
+              nearbySpectator,
+              isPairMenuOpen,
+              isNearGuard,
+              isNearFoodStall,
+              isNearCafe,
+              isNearFortune,
+              isNearQuestBoard,
+              isNearRealEstate,
+              isNearOcean,
+              nearbyHouse,
+              currentUserOwnsHouse,
+              fishingPhase,
+              games,
+              festival,
+              onTogglePairMenu: () => setIsPairMenuOpen((v) => !v),
+              onOpenGuardPrankMenu: () =>
+                openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2),
+              onOpenPetCafe: () => setIsPetCafeOpen(true),
+              onOpenFortune: () => setIsFortuneOpen(true),
+              onOpenQuestBoard: () => openQuestBoard(null),
+              onOpenRealEstateBooth: () => {
+                setSelectedHousePlotIndex(null);
+                setIsHouseModalOpen(true);
+              },
+              onEnterOwnHouse: () => {
+                setSelectedHousePlotIndex(null);
+                setIsHouseModalOpen(true);
+              },
+              onVisitFriendHouse: (house) => {
+                showToast(
+                  '🏡',
+                  `บ้านของ ${house.ownerName}`,
+                  'ฉากภายในบ้าน 3D สำหรับเยี่ยมเพื่อนจะเปิดให้เข้าใน Phase 2!'
+                );
+              },
+              onBuyVacantPlot: (plotIndex) => {
+                setSelectedHousePlotIndex(plotIndex);
+                setIsHouseModalOpen(true);
+              },
+              onStartFishing: startFishing,
+              onReelInFish: reelInFish,
+              onCancelFishing: cancelFishing,
+            })
+            : [];
 
-      <IslandProximityHud
-        walkingSpectatorId={walkingSpectatorId}
-        currentUserId={currentUserId}
-        players={players}
-        nearbySpectator={nearbySpectator}
-        nearbyMeshWorkout={(() => {
-          if (!nearbySpectator) return null;
-          const nearMesh = charMeshesRef.current.find((m) => m.id === nearbySpectator.id);
-          return nearMesh
-            ? { animType: nearMesh.workoutType, label: nearMesh.activityLabel }
-            : null;
-        })()}
-        isPairMenuOpen={isPairMenuOpen}
-        isNearGuard={isNearGuard}
-        isNearFoodStall={isNearFoodStall}
-        isNearCafe={isNearCafe}
-        isNearFortune={isNearFortune}
-        isNearQuestBoard={isNearQuestBoard}
-        isNearOcean={isNearOcean}
-        nearbyHouse={nearbyHouse}
-        fishingPhase={fishingPhase}
-        fishingResult={fishingResult}
-        quickStatusInput={quickStatusInput}
-        togglingRoam={togglingRoam}
-        games={games}
-        festival={festival}
-        onTogglePairMenu={() => setIsPairMenuOpen((v) => !v)}
-        onCopyNearbyActivity={(animType, label) => {
-          if (walkingSpectatorId === null || !nearbySpectator) return;
-          const walker = players.find((pl) => pl.id === walkingSpectatorId);
-          setPairedActivities((prev) => {
-            const next = {
-              ...prev,
-              [walkingSpectatorId]: { animType, label },
-            };
-            try {
-              localStorage.setItem(
-                `waist_paired_activities_${getBangkok7AmDayKey()}`,
-                JSON.stringify(next)
-              );
-            } catch {
-              // ignore
-            }
-            return next;
-          });
-          setIsPairMenuOpen(false);
-          broadcastRealtimeEvent('activity', {
-            userId: walkingSpectatorId,
-            animType,
-            label,
-          });
-          confetti({ particleCount: 40, spread: 55, origin: { y: 0.7 } });
-          showToast(
-            '👯',
-            'ก๊อปปี้ท่าเพื่อนสำเร็จ!',
-            `${walker?.name || ''} ทำ ${label} ตาม ${nearbySpectator.name} แล้ว!`
-          );
-        }}
-        onSelectGroupPairActivity={(animType, label) => {
-          if (walkingSpectatorId === null || !nearbySpectator) return;
-          if (games.handlePairActivityClick(animType, nearbySpectator.name)) {
-            setIsPairMenuOpen(false);
-            return;
-          }
-          const walker = players.find((pl) => pl.id === walkingSpectatorId);
-          setPairedActivities((prev) => {
-            const next = {
-              ...prev,
-              [walkingSpectatorId]: { animType, label },
-              [nearbySpectator.id]: { animType, label },
-            };
-            try {
-              localStorage.setItem(
-                `waist_paired_activities_${getBangkok7AmDayKey()}`,
-                JSON.stringify(next)
-              );
-            } catch {
-              // ignore
-            }
-            return next;
-          });
-          setIsPairMenuOpen(false);
-          broadcastRealtimeEvent('activity', {
-            updates: {
-              [walkingSpectatorId]: { animType, label },
-              [nearbySpectator.id]: { animType, label },
-            },
-          });
-          confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
-          showToast(
-            '🤝',
-            'ตั้งวงทำกิจกรรมคู่!',
-            `${walker?.name || ''} ชวน ${nearbySpectator.name} มา${label}`
-          );
-        }}
-        onOpenGuardPrankMenu={() =>
-          openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2)
-        }
-        onOpenPetCafe={() => setIsPetCafeOpen(true)}
-        onOpenFortune={() => setIsFortuneOpen(true)}
-        onOpenQuestBoard={() => openQuestBoard(null)}
-        onEnterOwnHouse={() => setIsHouseModalOpen(true)}
-        onStartFishing={startFishing}
-        onReelInFish={reelInFish}
-        onCancelFishing={cancelFishing}
-        onClearFishingResult={() => setFishingResult(null)}
-        onQuickStatusFocusChange={(focused) => {
-          isEditingQuickStatusRef.current = focused;
-        }}
-        onQuickStatusChange={handleQuickStatusChange}
-        onOpenRadialMenu={() =>
-          openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
-        }
-        onToggleRoam={handleToggleRoam}
-      />
+        const primaryContextAction = contextActions[0] ?? null;
+        const secondaryContextActions = contextActions.slice(1);
+        const isIslandGamepadVisible =
+          showTouchGamepad &&
+          walkingSpectatorId !== null &&
+          !games.isAnyGameOpen &&
+          !isJoinOpen &&
+          !isHouseModalOpen &&
+          !isPetCafeOpen &&
+          !isQuestBoardOpen &&
+          !isFortuneOpen &&
+          !festival.isModalOpen;
+
+        return (
+          <>
+            <VirtualGamepad
+              visible={isIslandGamepadVisible}
+              mode="island"
+              showPortraitHint={false}
+              primaryAction={primaryContextAction}
+              secondaryActions={secondaryContextActions}
+              onEmotePress={() =>
+                openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
+              }
+              onInteractPress={() => {
+                if (primaryContextAction) {
+                  primaryContextAction.onClick();
+                }
+              }}
+            />
+
+            <IslandProximityHud
+              walkingSpectatorId={walkingSpectatorId}
+              currentUserId={currentUserId}
+              players={players}
+              nearbySpectator={nearbySpectator}
+              nearbyMeshWorkout={(() => {
+                if (!nearbySpectator) return null;
+                const nearMesh = charMeshMapRef.current.get(nearbySpectator.id);
+                return nearMesh
+                  ? { animType: nearMesh.workoutType, label: nearMesh.activityLabel }
+                  : null;
+              })()}
+              isPairMenuOpen={isPairMenuOpen}
+              isNearGuard={isNearGuard}
+              isNearFoodStall={isNearFoodStall}
+              isNearCafe={isNearCafe}
+              isNearFortune={isNearFortune}
+              isNearQuestBoard={isNearQuestBoard}
+              isNearRealEstate={isNearRealEstate}
+              isNearOcean={isNearOcean}
+              nearbyHouse={nearbyHouse}
+              currentUserOwnsHouse={currentUserOwnsHouse}
+              fishingPhase={fishingPhase}
+              fishingResult={fishingResult}
+              quickStatusInput={quickStatusInput}
+              togglingRoam={togglingRoam}
+              canTogglePetWalk={canTogglePetWalk}
+              isWalkingPet={isCurrentUserWalkingPet}
+              useTouchGamepadLayout={isIslandGamepadVisible}
+              games={games}
+              festival={festival}
+              onTogglePairMenu={() => setIsPairMenuOpen((v) => !v)}
+              onCopyNearbyActivity={(animType, label) => {
+                if (walkingSpectatorId === null || !nearbySpectator) return;
+                const walker = players.find((pl) => pl.id === walkingSpectatorId);
+                setPairedActivities((prev) => {
+                  const next = {
+                    ...prev,
+                    [walkingSpectatorId]: { animType, label },
+                  };
+                  try {
+                    localStorage.setItem(
+                      `waist_paired_activities_${getBangkok7AmDayKey()}`,
+                      JSON.stringify(next)
+                    );
+                  } catch {
+                    // ignore
+                  }
+                  return next;
+                });
+                setIsPairMenuOpen(false);
+                broadcastRealtimeEvent('activity', {
+                  userId: walkingSpectatorId,
+                  animType,
+                  label,
+                });
+                confetti({ particleCount: 40, spread: 55, origin: { y: 0.7 } });
+                showToast(
+                  '👯',
+                  'ก๊อปปี้ท่าเพื่อนสำเร็จ!',
+                  `${walker?.name || ''} ทำ ${label} ตาม ${nearbySpectator.name} แล้ว!`
+                );
+              }}
+              onSelectGroupPairActivity={(animType, label) => {
+                if (walkingSpectatorId === null || !nearbySpectator) return;
+                if (games.handlePairActivityClick(animType, nearbySpectator.name)) {
+                  setIsPairMenuOpen(false);
+                  return;
+                }
+                const walker = players.find((pl) => pl.id === walkingSpectatorId);
+                setPairedActivities((prev) => {
+                  const next = {
+                    ...prev,
+                    [walkingSpectatorId]: { animType, label },
+                    [nearbySpectator.id]: { animType, label },
+                  };
+                  try {
+                    localStorage.setItem(
+                      `waist_paired_activities_${getBangkok7AmDayKey()}`,
+                      JSON.stringify(next)
+                    );
+                  } catch {
+                    // ignore
+                  }
+                  return next;
+                });
+                setIsPairMenuOpen(false);
+                broadcastRealtimeEvent('activity', {
+                  updates: {
+                    [walkingSpectatorId]: { animType, label },
+                    [nearbySpectator.id]: { animType, label },
+                  },
+                });
+                confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
+                showToast(
+                  '🤝',
+                  'ตั้งวงทำกิจกรรมคู่!',
+                  `${walker?.name || ''} ชวน ${nearbySpectator.name} มา${label}`
+                );
+              }}
+              onOpenGuardPrankMenu={() =>
+                openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2)
+              }
+              onOpenPetCafe={() => setIsPetCafeOpen(true)}
+              onOpenFortune={() => setIsFortuneOpen(true)}
+              onOpenQuestBoard={() => openQuestBoard(null)}
+              onOpenRealEstateBooth={() => {
+                setSelectedHousePlotIndex(null);
+                setIsHouseModalOpen(true);
+              }}
+              onEnterOwnHouse={() => {
+                setSelectedHousePlotIndex(null);
+                setIsHouseModalOpen(true);
+              }}
+              onVisitFriendHouse={(house) => {
+                showToast(
+                  '🏡',
+                  `บ้านของ ${house.ownerName}`,
+                  'ฉากภายในบ้าน 3D สำหรับเยี่ยมเพื่อนจะเปิดให้เข้าใน Phase 2!'
+                );
+              }}
+              onBuyVacantPlot={(plotIndex) => {
+                setSelectedHousePlotIndex(plotIndex);
+                setIsHouseModalOpen(true);
+              }}
+              onStartFishing={startFishing}
+              onReelInFish={reelInFish}
+              onCancelFishing={cancelFishing}
+              onClearFishingResult={() => setFishingResult(null)}
+              onQuickStatusFocusChange={(focused) => {
+                isEditingQuickStatusRef.current = focused;
+              }}
+              onQuickStatusChange={handleQuickStatusChange}
+              onOpenRadialMenu={() =>
+                openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
+              }
+              onToggleRoam={handleToggleRoam}
+            />
+          </>
+        );
+      })()}
 
       {/* Owner-Only 3D Private House Interior & Real-Estate Shop Modal */}
       <HouseInteriorModal
         isOpen={isHouseModalOpen}
-        onClose={() => setIsHouseModalOpen(false)}
+        onClose={() => {
+          setIsHouseModalOpen(false);
+          setSelectedHousePlotIndex(null);
+        }}
         owner={players.find((pl) => pl.id === currentUserId) ?? null}
+        targetPlotIndex={selectedHousePlotIndex}
         qualityMode={qualityMode}
         onHousesUpdated={(nextHouses, nextPoints) => {
           setIslandHouses(nextHouses);
+          setSelectedHousePlotIndex(null);
           if (typeof nextPoints === 'number' && currentUserId && currentUserId > 0) {
             setPlayers((prev) =>
               prev.map((pl) => (pl.id === currentUserId ? { ...pl, points: nextPoints } : pl))
@@ -10023,12 +11533,6 @@ export default function Arena3DPage() {
       {legendaryFlash && (
         <div className="fixed inset-0 z-50 pointer-events-none bg-gradient-to-b from-amber-300/45 via-yellow-200/25 to-transparent animate-pulse" />
       )}
-
-      <GameFloatingBanners
-        games={games}
-        isJoinOpen={isJoinOpen}
-        currentPlayerName={players.find((pl) => pl.id === currentUserId)?.name ?? null}
-      />
 
       <GameModalHost
         games={games}

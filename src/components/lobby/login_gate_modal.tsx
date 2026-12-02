@@ -47,6 +47,8 @@ export interface LoginGateModalProps {
   isOpen: boolean;
   qualityMode?: QualityMode;
   isLoadingPlayers?: boolean;
+  playersLoadError?: boolean;
+  onRetryLoadPlayers?: () => void;
   players: LoginGatePlayerSummary[];
   champion: LoginGatePlayerSummary | null;
   signInUsername: string;
@@ -56,7 +58,6 @@ export interface LoginGateModalProps {
   signingIn: boolean;
   onSubmitSignIn: (e: React.FormEvent) => void;
   onOpenCreate: () => void;
-  onSpectateGuest: () => void;
 }
 
 function LoginStoneCorners() {
@@ -125,6 +126,8 @@ export function LoginGateModal({
   isOpen,
   qualityMode = 'auto',
   isLoadingPlayers = false,
+  playersLoadError = false,
+  onRetryLoadPlayers,
   players,
   champion,
   signInUsername,
@@ -134,7 +137,6 @@ export function LoginGateModal({
   signingIn,
   onSubmitSignIn,
   onOpenCreate,
-  onSpectateGuest,
 }: LoginGateModalProps) {
   const champContainerRef = useRef<HTMLDivElement | null>(null);
   const rigRef = useRef<ChampionSceneRig | null>(null);
@@ -501,19 +503,39 @@ export function LoginGateModal({
             {/* Existing Players 2-Column RPG Grid (fixed min height avoids layout jumps) */}
             <div className="min-h-[140px]">
               {isLoadingPlayers && players.length === 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {[0, 1, 2, 3].map((sk) => (
-                    <div
-                      key={sk}
-                      className="h-[58px] rounded-xl border border-amber-700/35 bg-slate-900/65 animate-pulse flex items-center gap-2.5 px-2.5"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-slate-800/90 shrink-0" />
-                      <div className="flex-1 space-y-1.5">
-                        <div className="h-3 w-24 rounded bg-slate-800/90" />
-                        <div className="h-2.5 w-32 rounded bg-slate-800/70" />
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[0, 1, 2, 3].map((sk) => (
+                      <div
+                        key={sk}
+                        className="h-[58px] rounded-xl border border-amber-700/35 bg-slate-900/65 animate-pulse flex items-center gap-2.5 px-2.5"
+                      >
+                        <div className="w-10 h-10 rounded-xl bg-slate-800/90 shrink-0" />
+                        <div className="flex-1 space-y-1.5">
+                          <div className="h-3 w-24 rounded bg-slate-800/90" />
+                          <div className="h-2.5 w-32 rounded bg-slate-800/70" />
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                  <div className="text-center text-[11px] font-bold text-amber-200/75">
+                    ⏳ กำลังโหลดรายชื่อผู้กล้า...
+                  </div>
+                </div>
+              ) : playersLoadError && players.length === 0 ? (
+                <div className="rounded-xl border border-rose-500/45 bg-slate-950/70 py-6 px-4 text-center space-y-2.5">
+                  <div className="text-xs font-bold text-rose-200">
+                    ⚠️ โหลดรายชื่อผู้กล้าไม่สำเร็จ กรุณาลองใหม่อีกครั้ง
+                  </div>
+                  {onRetryLoadPlayers && (
+                    <button
+                      type="button"
+                      onClick={onRetryLoadPlayers}
+                      className="px-4 py-1.5 rounded-xl text-xs font-extrabold border-2 border-amber-400 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 cursor-pointer transition"
+                    >
+                      🔄 โหลดรายชื่อใหม่
+                    </button>
+                  )}
                 </div>
               ) : players.length === 0 ? (
                 <div className="rounded-xl border border-amber-700/40 bg-slate-950/60 py-8 px-4 text-center text-xs font-bold text-amber-200/85">
@@ -614,15 +636,6 @@ export function LoginGateModal({
               )}
             </form>
           </div>
-
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={onSpectateGuest}
-            className="mt-3 rpg-ribbon-header px-5 py-2 rounded-full text-xs font-extrabold cursor-pointer hover:brightness-110 transition disabled:opacity-55"
-          >
-            👀 เข้าชมในโหมดผู้ชม (Spectator Mode)
-          </button>
         </div>
       </div>
     </div>

@@ -16,6 +16,23 @@ import {
 } from '@/engine/entities/prop_entity';
 import { resolveBreedOption, SHOP_ITEMS, type PropColorMap, type SpeciesOption } from '@/lib/rpg_catalog';
 import { resolvePowerBoostMeta, type PowerFormType } from '@/lib/power_boost';
+import type { IslandObstacle } from '@/engine/physics/island_collision';
+import {
+  CONTACT_SHADOW_DEFAULT_Y,
+  convertGroupToStylizedToon,
+  createOrganicRock,
+  createPaintedWoodTexture,
+  createRoundedShoreFoamGeometry,
+  createScallopedSnowPine,
+  createSnowRoofOverhang,
+  createSoftContactShadowMesh,
+  createStylizedToonMaterial,
+  getCachedToonMaterial,
+  ISLAND_SNOW_GROUND_HEX,
+  ROOF_SNOW_WHITE_HEX,
+  setMaterialOutline,
+} from '@/engine/scene/toon_art_system';
+import { createRoundedBoxGeometry } from '@/engine/scene/procedural_art';
 
 export type CharacterAnimMode = 'idle' | 'run' | 'cheer' | 'spectator';
 
@@ -3089,6 +3106,9 @@ export function buildCharacterMesh({
           : colorHex;
 
   const rootGroup = new THREE.Group();
+  rootGroup.add(
+    createSoftContactShadowMesh(0.88, 0.88, { y: CONTACT_SHADOW_DEFAULT_Y, opacity: 0.28 })
+  );
   const bounceGroup = new THREE.Group();
   bounceGroup.scale.set(powerMeta.widthScale, powerMeta.heightScale, powerMeta.widthScale);
   const riderGroup = new THREE.Group();
@@ -6414,6 +6434,16 @@ function recolorGlbGroup(root: THREE.Object3D, hex: string) {
 }
 
 export function buildPetMesh(petType: string, customHex?: string): PetMeshParts | null {
+  const built = buildPetMeshInternal(petType, customHex);
+  if (built) {
+    built.petGroup.add(
+      createSoftContactShadowMesh(0.54, 0.54, { y: CONTACT_SHADOW_DEFAULT_Y, opacity: 0.28 })
+    );
+  }
+  return built;
+}
+
+function buildPetMeshInternal(petType: string, customHex?: string): PetMeshParts | null {
   if (!petType || petType === 'none' || petType === 'pet_none' || !PET_COLORS[petType]) return null;
 
   // 🌸🐱 Handcrafted Legendary Gacha Calico Cat (แมวสามสีนำโชคซากุระ + เอฟเฟคกลีบซากุระและประกายดาว!)
@@ -8442,6 +8472,9 @@ export function buildCustomGuardCharacter(faceImageUrl = '/images/guard_face_tex
   angryFace: THREE.Group;
 } {
   const rootGroup = new THREE.Group();
+  rootGroup.add(
+    createSoftContactShadowMesh(0.88, 0.88, { y: CONTACT_SHADOW_DEFAULT_Y, opacity: 0.28 })
+  );
   const bounceGroup = new THREE.Group();
   rootGroup.add(bounceGroup);
 
@@ -8897,7 +8930,7 @@ export function buildCustomGuardCharacter(faceImageUrl = '/images/guard_face_tex
 
 export interface OtaruLampLightRef {
   glowSprite: THREE.Sprite;
-  bulbMat: THREE.MeshStandardMaterial;
+  bulbMat: THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
   isSnowCandle?: boolean;
 }
 
@@ -8927,8 +8960,14 @@ export function buildFantasyArenaDecor(
   finishTan: THREE.Vector3,
   arenaBounds?: {
     islandCenterX: number;
+    islandCenterZ?: number;
     islandW: number;
     islandD: number;
+    islandCornerRadius?: number;
+    ringRoadLayout?: boolean;
+    lighthousePos?: { x: number; z: number };
+    northPineZ?: number;
+    northGazeboZ?: number;
     specRows?: number;
     oceanSegments?: number;
     trackStartX?: number;
@@ -8946,6 +8985,7 @@ export function buildFantasyArenaDecor(
   palmCrowns: THREE.Group[];
   otaruLamps: OtaruLampLightRef[];
   onsenSteamPuffs: OnsenSteamPuffRef[];
+  decorObstacles: IslandObstacle[];
 } {
   const decorGroup = new THREE.Group();
   const balloons: THREE.Group[] = [];
@@ -8954,17 +8994,21 @@ export function buildFantasyArenaDecor(
   const palmCrowns: THREE.Group[] = [];
   const otaruLamps: OtaruLampLightRef[] = [];
   const onsenSteamPuffs: OnsenSteamPuffRef[] = [];
+  const decorObstacles: IslandObstacle[] = [];
 
   const islandCenterX = arenaBounds?.islandCenterX ?? -4.0;
+  const islandCenterZ = arenaBounds?.islandCenterZ ?? 0;
   const islandW = arenaBounds?.islandW ?? halfLen * 2 + 36;
   const islandD = arenaBounds?.islandD ?? Math.max(54, trackWidth + 32);
+  const isRingRoad = Boolean(arenaBounds?.ringRoadLayout);
+  const islandCornerR = arenaBounds?.islandCornerRadius ?? (isRingRoad ? 24 : 0);
   const specRows = arenaBounds?.specRows ?? 1;
 
   const snowCapMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
+    color: ROOF_SNOW_WHITE_HEX,
     roughness: 0.72,
-    emissive: 0xe0f2fe,
-    emissiveIntensity: 0.08,
+    emissive: 0xf4faff,
+    emissiveIntensity: 0.1,
   });
   const frostIceMat = new THREE.MeshStandardMaterial({
     color: 0xbae6fd,
@@ -8991,124 +9035,116 @@ export function buildFantasyArenaDecor(
   const sharedRadialGlowTex = new THREE.CanvasTexture(fxGlowCanvas);
   sharedRadialGlowTex.colorSpace = THREE.SRGBColorSpace;
 
-  // 1. Hokkaido Frosted Snowbank Shelf, Glacial Ice Rim & Cold Okhotsk Sea
-  const snowShoreShelf = new THREE.Mesh(
-    new THREE.BoxGeometry(islandW + 3.4, 0.76, islandD + 3.4),
-    new THREE.MeshStandardMaterial({ color: 0xe0f2fe, roughness: 0.76 })
-  );
-  snowShoreShelf.position.set(islandCenterX, -0.52, 0);
-  snowShoreShelf.receiveShadow = true;
-  decorGroup.add(snowShoreShelf);
-
-  const glacialShelf = new THREE.Mesh(
-    new THREE.BoxGeometry(islandW + 11.2, 0.35, islandD + 11.2),
-    frostIceMat
-  );
-  glacialShelf.position.set(islandCenterX, -0.78, 0);
-  decorGroup.add(glacialShelf);
-
-  // Concentric icy sea-frost rings lapping against the snowy shore
-  [2.2, 5.1].forEach((expand, fi) => {
-    const foamMat = new THREE.MeshBasicMaterial({
-      color: fi === 0 ? 0xf8fafc : 0xbae6fd,
-      transparent: true,
-      opacity: fi === 0 ? 0.76 : 0.44,
-    });
-    const foamPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(islandW + expand * 2, islandD + expand * 2),
-      foamMat
+  // 1. Hand-Painted Toon / Ni no Kuni Bright Winter Shoreline, White Wave Foam & Vivid Turquoise Sea (#4cb7e8)
+  if (!isRingRoad) {
+    const snowShoreShelf = new THREE.Mesh(
+      new THREE.BoxGeometry(islandW + 3.4, 0.76, islandD + 3.4),
+      createStylizedToonMaterial({ color: ISLAND_SNOW_GROUND_HEX, outline: false })
     );
-    foamPlane.rotation.x = -Math.PI / 2;
-    foamPlane.position.set(islandCenterX, -0.34 - fi * 0.03, 0);
+    snowShoreShelf.position.set(islandCenterX, -0.52, islandCenterZ);
+    snowShoreShelf.receiveShadow = true;
+    decorGroup.add(snowShoreShelf);
+
+    const glacialShelf = new THREE.Mesh(
+      new THREE.BoxGeometry(islandW + 9.2, 0.32, islandD + 9.2),
+      createStylizedToonMaterial({
+        color: 0xe3f6ff,
+        emissive: 0xbae6fd,
+        emissiveIntensity: 0.14,
+        outline: false,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    glacialShelf.position.set(islandCenterX, -0.72, islandCenterZ);
+    decorGroup.add(glacialShelf);
+  }
+
+  // Soft white snow-foam shoreline wave rings (#f4f9ff) hugging the coast (organic curved contour in Ring-Road mode, no outline)
+  const foamExpands = isRingRoad ? [2.2, 5.2, 8.8] : [1.9, 4.4, 7.2];
+  foamExpands.forEach((expand, fi) => {
+    const foamMat = new THREE.MeshBasicMaterial({
+      color: fi === 0 ? 0xffffff : fi === 1 ? 0xe8f7ff : 0xc4ecff,
+      transparent: true,
+      opacity: fi === 0 ? 0.92 : fi === 1 ? 0.65 : 0.38,
+      depthWrite: false,
+    });
+    setMaterialOutline(foamMat, false);
+    const foamGeo = isRingRoad
+      ? createRoundedShoreFoamGeometry(islandW, islandD, islandCornerR, expand)
+      : new THREE.PlaneGeometry(islandW + expand * 2, islandD + expand * 2);
+    const foamPlane = new THREE.Mesh(foamGeo, foamMat);
+    if (!isRingRoad) {
+      foamPlane.rotation.x = -Math.PI / 2;
+    }
+    foamPlane.position.set(islandCenterX, -0.34 - fi * 0.025, islandCenterZ);
     decorGroup.add(foamPlane);
     foamRings.push(foamPlane);
   });
 
-  // Vast animated cold Hokkaido ocean surface surrounding the snowy island
+  // Vast vivid turquoise winter ocean (#4cb7e8): 680x680 in Ring-Road mode, outline disabled for clean horizon & mobile 60 FPS
   const oceanSegs = arenaBounds?.oceanSegments ?? 58;
-  const oceanGeo = new THREE.PlaneGeometry(540, 540, oceanSegs, oceanSegs);
-  const oceanMat = new THREE.MeshStandardMaterial({
-    color: 0x0369a1,
-    emissive: 0x075985,
-    emissiveIntensity: 0.22,
-    roughness: 0.18,
-    metalness: 0.14,
+  const oceanSpan = isRingRoad ? 680 : 540;
+  const oceanGeo = new THREE.PlaneGeometry(oceanSpan, oceanSpan, oceanSegs, oceanSegs);
+  let oceanTex: THREE.CanvasTexture | undefined;
+  if (typeof document !== 'undefined') {
+    const ocCanvas = document.createElement('canvas');
+    ocCanvas.width = 512;
+    ocCanvas.height = 512;
+    const ocCtx = ocCanvas.getContext('2d');
+    if (ocCtx) {
+      const grad = ocCtx.createRadialGradient(256, 256, 36, 256, 256, 256);
+      grad.addColorStop(0.0, '#67d0f5');
+      grad.addColorStop(0.28, '#4cb7e8');
+      grad.addColorStop(0.68, '#39a3d9');
+      grad.addColorStop(1.0, '#2d8ec4');
+      ocCtx.fillStyle = grad;
+      ocCtx.fillRect(0, 0, 512, 512);
+      // Soft painterly turquoise wave streaks & white seafoam highlights
+      for (let i = 0; i < 650; i++) {
+        const sx = (i * 97) % 512;
+        const sy = (i * 151) % 512;
+        ocCtx.fillStyle = 'rgba(244, 249, 255, 0.2)';
+        ocCtx.fillRect(sx, sy, 7, 2);
+      }
+    }
+    oceanTex = new THREE.CanvasTexture(ocCanvas);
+    oceanTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  const oceanMat = createStylizedToonMaterial({
+    color: oceanTex ? 0xffffff : 0x4cb7e8,
+    map: oceanTex ?? null,
+    emissive: 0x359fd6,
+    emissiveIntensity: 0.16,
+    outline: false,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.95,
   });
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.set(0, -0.42, 0);
+  oceanMesh.position.set(islandCenterX, -0.42, islandCenterZ);
   oceanMesh.receiveShadow = true;
   decorGroup.add(oceanMesh);
 
-  // Helper: Build a swaying Snow-Laden Hokkaido Ezo Spruce Pine Tree (ต้นสนฮอกไกโดคลุมหิมะ)
-  const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.88 });
-  const pineDarkMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.72 });
-  const pineMidMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.68 });
+  // Helper: Organic Scalloped Snow Pine Tree (sin(angle * 7) wavy spruce tiers, pastel #4f8f7b / #62a38d, shared cached geometry)
+  const pineTrunkMat = getCachedToonMaterial('pine_trunk_warm', { color: '#7d5030', outline: true });
+  let pineSeedCounter = 1;
   const buildHokkaidoPineTree = (leanX: number, leanZ: number, sc = 1) => {
-    const tree = new THREE.Group();
-
-    const baseSnowDrift = new THREE.Mesh(
-      new THREE.SphereGeometry(0.95 * sc, 10, 8),
-      snowCapMat
-    );
-    baseSnowDrift.scale.set(1.2, 0.32, 1.2);
-    baseSnowDrift.position.y = 0.05;
-    tree.add(baseSnowDrift);
-
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18 * sc, 0.32 * sc, 1.55 * sc, 8),
-      pineTrunkMat
-    );
-    trunk.position.y = 0.76 * sc;
-    trunk.castShadow = true;
-    tree.add(trunk);
-
-    const crown = new THREE.Group();
-    crown.position.set(0, 1.15 * sc, 0);
-    crown.rotation.z = -leanX * 0.04;
-    crown.rotation.x = leanZ * 0.04;
-
-    const tiers: [number, number, number][] = [
-      [1.75, 1.48, 0.55],
-      [1.42, 1.36, 1.55],
-      [1.06, 1.24, 2.48],
-      [0.68, 1.12, 3.32],
-    ];
-    tiers.forEach(([radius, height, yOff], ti) => {
-      const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(radius * sc, height * sc, 9),
-        ti % 2 === 0 ? pineDarkMat : pineMidMat
-      );
-      cone.position.y = yOff * sc;
-      cone.rotation.y = ti * 0.35;
-      cone.castShadow = true;
-      cone.receiveShadow = true;
-      crown.add(cone);
-
-      // Fluffy Hokkaido snow blanket resting on each pine tier
-      const snowLayer = new THREE.Mesh(
-        new THREE.ConeGeometry(radius * 0.94 * sc, height * 0.44 * sc, 9),
-        snowCapMat
-      );
-      snowLayer.position.y = (yOff + height * 0.27) * sc;
-      snowLayer.rotation.y = ti * 0.35 + 0.12;
-      crown.add(snowLayer);
-    });
-
-    const tipSnow = new THREE.Mesh(new THREE.SphereGeometry(0.18 * sc, 8, 8), snowCapMat);
-    tipSnow.position.y = 3.92 * sc;
-    crown.add(tipSnow);
-
-    tree.add(crown);
-    palmCrowns.push(crown);
+    const seed = pineSeedCounter++;
+    const tree = createScallopedSnowPine(5.1 * sc, seed);
+    const crown = tree.userData.crown as THREE.Group | undefined;
+    if (crown) {
+      crown.rotation.z = -leanX * 0.04;
+      crown.rotation.x = leanZ * 0.04;
+      palmCrowns.push(crown);
+    }
     return tree;
   };
 
   // Helper: Cute Guard Yuki-Daruma Snowman (ตุ๊กตาหิมะพี่ยามผูกผ้าพันคอแดง)
   const buildGuardSnowman = (sc = 1) => {
     const sm = new THREE.Group();
+    sm.add(createSoftContactShadowMesh(0.95 * sc, 0.95 * sc, { y: 0.02 }));
     const bodyBot = new THREE.Mesh(new THREE.SphereGeometry(0.68 * sc, 14, 12), snowCapMat);
     bodyBot.scale.set(1.06, 0.92, 1.06);
     bodyBot.position.y = 0.58 * sc;
@@ -9201,11 +9237,11 @@ export function buildFantasyArenaDecor(
     collar.rotation.x = Math.PI / 2;
     collar.position.y = 3.28 * sc;
 
-    const bulbMat = new THREE.MeshStandardMaterial({
+    const bulbMat = createStylizedToonMaterial({
       color: 0xfef3c7,
       emissive: 0xf59e0b,
       emissiveIntensity: 0.35,
-      roughness: 0.2,
+      outline: true,
     });
     const glassHousing = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28 * sc, 0.2 * sc, 0.52 * sc, 6),
@@ -9244,11 +9280,11 @@ export function buildFantasyArenaDecor(
       snowCapMat
     );
     igloo.position.y = 0.02;
-    const bulbMat = new THREE.MeshStandardMaterial({
+    const bulbMat = createStylizedToonMaterial({
       color: 0xfde68a,
       emissive: 0xf97316,
       emissiveIntensity: 0.45,
-      roughness: 0.25,
+      outline: true,
     });
     const innerFlame = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), bulbMat);
     innerFlame.position.set(0, 0.18, 0.22);
@@ -9272,8 +9308,142 @@ export function buildFantasyArenaDecor(
     otaruLamps.push({ glowSprite, bulbMat, isSnowCandle: true });
   };
 
-  // 2A. Distant Snowy Cape Lighthouse (แหลมหิมะฮอกไกโด) & Snowy Pine Islet on the Horizon
-  {
+  // 2A. NW Lighthouse Cape Hill (on-island at (-64, -40) Y=+2.6 r=9.0 w/ wooden snow stairs in Ring-Road mode) & NE Snow Pine Islet (+94, -52)
+  const lhWhiteMat = getCachedToonMaterial('lighthouse_white', { color: '#f8fafc', outline: true });
+  const lhRedMat = getCachedToonMaterial('lighthouse_red', { color: '#d9483b', outline: true });
+  const lhLanternMat = getCachedToonMaterial('lighthouse_lantern_glow', {
+    color: '#ffe08a',
+    emissive: '#ff9d3b',
+    emissiveIntensity: 1.15,
+    outline: true,
+    outlineThickness: 0.0028,
+    warmEmissiveRole: 'lantern',
+  });
+  const lhHillSnowMat = getCachedToonMaterial('lighthouse_hill_snow', {
+    color: ISLAND_SNOW_GROUND_HEX,
+    emissive: '#dcebf8',
+    emissiveIntensity: 0.06,
+    outline: false,
+  });
+  const lhWoodTex = createPaintedWoodTexture();
+  const lhStairWoodMat = getCachedToonMaterial('lighthouse_stair_wood', {
+    color: lhWoodTex ? '#ffffff' : '#b97c4c',
+    map: lhWoodTex,
+    outline: true,
+    outlineThickness: 0.0032,
+  });
+  const lhRailMat = getCachedToonMaterial('lighthouse_rail_oak', {
+    color: '#56351e',
+    outline: true,
+    outlineThickness: 0.003,
+  });
+
+  if (isRingRoad) {
+    const lhPos = arenaBounds?.lighthousePos ?? { x: -65.5, z: -39.5 };
+    const lhHill = new THREE.Group();
+    lhHill.position.set(lhPos.x, 0, lhPos.z);
+
+    // Sculpted 2-tier rounded snowy hill (base r=10.0, summit plateau at Y=+3.2) + grounded shadow
+    lhHill.add(
+      createSoftContactShadowMesh(10.8, 10.8, { y: CONTACT_SHADOW_DEFAULT_Y, opacity: 0.32 })
+    );
+    const hillLower = new THREE.Mesh(new THREE.CylinderGeometry(8.1, 10.0, 1.75, 22), lhHillSnowMat);
+    hillLower.position.y = 0.88;
+    hillLower.receiveShadow = true;
+    const hillUpper = new THREE.Mesh(new THREE.CylinderGeometry(6.0, 8.2, 1.5, 22), lhHillSnowMat);
+    hillUpper.position.y = 2.46;
+    hillUpper.receiveShadow = true;
+    lhHill.add(hillLower, hillUpper);
+
+    // Organic snow-capped coastal boulders ringing the NW/N/W rim of the lighthouse hill (leaving SE clear for stairs!)
+    for (let bi = 0; bi < 12; bi++) {
+      const ang = Math.PI * 0.48 + (bi / 11) * Math.PI * 1.45;
+      const rad = 8.4 + (bi % 3) * 0.72;
+      const boulder = createOrganicRock(1.25 + (bi % 3) * 0.3, 210 + bi * 7, {
+        snowCap: true,
+        contactShadow: true,
+      });
+      boulder.position.set(Math.cos(ang) * rad, (bi % 2) * 0.32, Math.sin(ang) * rad);
+      lhHill.add(boulder);
+    }
+
+    // Hero Red-and-White Hokkaido Lighthouse Tower (~1.45x scale, H ~21.5u) sitting atop summit plateau (Y=+3.2)
+    const lhBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.2, 3.65, 0.78, 16),
+      getCachedToonMaterial('lh_stone_base', { color: '#8a95a8', outline: false })
+    );
+    lhBase.position.y = 3.58;
+    lhBase.castShadow = true;
+    lhHill.add(lhBase);
+
+    for (let b = 0; b < 5; b++) {
+      const rTop = 2.38 - b * 0.22;
+      const rBot = 2.6 - b * 0.22;
+      const band = new THREE.Mesh(
+        new THREE.CylinderGeometry(rTop, rBot, 2.68, 16),
+        b % 2 === 0 ? lhWhiteMat : lhRedMat
+      );
+      band.position.y = 5.2 + b * 2.64;
+      band.castShadow = true;
+      lhHill.add(band);
+    }
+    const gallery = new THREE.Mesh(new THREE.CylinderGeometry(1.98, 1.76, 0.48, 16), lhRedMat);
+    gallery.position.y = 17.2;
+    const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(1.32, 1.32, 1.8, 14), lhLanternMat);
+    lanternGlass.position.y = 18.35;
+    const lhCapRoof = new THREE.Mesh(new THREE.ConeGeometry(1.92, 2.05, 14), lhRedMat);
+    lhCapRoof.position.y = 20.22;
+    const lhFinial = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), lhLanternMat);
+    lhFinial.position.y = 21.38;
+    lhHill.add(gallery, lanternGlass, lhCapRoof, lhFinial);
+
+    // 2 Tall Hero Scalloped snow pine trees flanking the lighthouse summit (10.5 - 11.8u)
+    const lhPineA = createScallopedSnowPine(11.6, 401);
+    lhPineA.position.set(-4.6, 3.12, -2.9);
+    const lhPineB = createScallopedSnowPine(10.2, 407);
+    lhPineB.position.set(2.8, 3.12, -4.6);
+    lhHill.add(lhPineA, lhPineB);
+    decorObstacles.push(
+      { id: 'decor_lh_pine_a', kind: 'circle', cx: lhPos.x - 4.6, cz: lhPos.z - 2.9, radius: 0.85, label: 'ต้นสนเนินประภาคาร' },
+      { id: 'decor_lh_pine_b', kind: 'circle', cx: lhPos.x + 2.8, cz: lhPos.z - 4.6, radius: 0.85, label: 'ต้นสนเนินประภาคาร' }
+    );
+
+    // Broad 11-step Wooden Snow Stairs sloping diagonally SE down from summit plateau toward NW Ring Road branch
+    const stairGroup = new THREE.Group();
+    const stairDirAngle = Math.atan2(12.2, 10.0); // points SE (+X, +Z) -> (0.773, 0.634)
+    stairGroup.rotation.y = stairDirAngle;
+    const stepCount = 11;
+    for (let s = 0; s < stepCount; s++) {
+      const frac = s / (stepCount - 1);
+      const distOut = 5.8 + frac * 7.6;
+      const sy = 3.08 - frac * 2.96;
+      const tread = new THREE.Mesh(createRoundedBoxGeometry(3.8, 0.28, 0.96, 2, 0.05), lhStairWoodMat);
+      tread.position.set(0, sy, distOut);
+      tread.castShadow = true;
+      tread.receiveShadow = true;
+      stairGroup.add(tread);
+
+      if (s % 2 === 0 || s === stepCount - 1) {
+        [-1.95, 1.95].forEach((px) => {
+          const rPost = new THREE.Mesh(createRoundedBoxGeometry(0.18, 1.28, 0.18, 2, 0.04), lhRailMat);
+          rPost.position.set(px, sy + 0.62, distOut);
+          rPost.castShadow = true;
+          const rCap = new THREE.Mesh(new THREE.SphereGeometry(0.13, 7, 6), snowCapMat);
+          rCap.scale.set(1.05, 0.55, 1.05);
+          rCap.position.set(px, sy + 1.28, distOut);
+          stairGroup.add(rPost, rCap);
+        });
+      }
+    }
+    [-1.95, 1.95].forEach((px) => {
+      const rail = new THREE.Mesh(createRoundedBoxGeometry(0.14, 0.14, 8.2, 2, 0.03), lhRailMat);
+      rail.position.set(px, 2.68, 9.6);
+      rail.rotation.x = Math.atan2(2.96, 7.6);
+      stairGroup.add(rail);
+    });
+    lhHill.add(stairGroup);
+    decorGroup.add(lhHill);
+  } else {
     const lhIsland = new THREE.Group();
     const snowMound = new THREE.Mesh(
       new THREE.CylinderGeometry(5.6, 7.4, 1.5, 14),
@@ -9282,8 +9452,6 @@ export function buildFantasyArenaDecor(
     snowMound.position.y = 0.35;
     lhIsland.add(snowMound);
 
-    const lhWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
-    const lhRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
     for (let b = 0; b < 4; b++) {
       const band = new THREE.Mesh(
         new THREE.CylinderGeometry(1.05 - b * 0.12, 1.18 - b * 0.12, 1.45, 12),
@@ -9292,10 +9460,7 @@ export function buildFantasyArenaDecor(
       band.position.set(-1.2, 1.4 + b * 1.42, 0);
       lhIsland.add(band);
     }
-    const lantern = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.62, 0.62, 0.9, 10),
-      new THREE.MeshBasicMaterial({ color: 0xfef08a })
-    );
+    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.9, 10), lhLanternMat);
     lantern.position.set(-1.2, 7.2, 0);
     const lhRoof = new THREE.Mesh(new THREE.ConeGeometry(0.92, 1.1, 10), lhRedMat);
     lhRoof.position.set(-1.2, 8.15, 0);
@@ -9310,20 +9475,44 @@ export function buildFantasyArenaDecor(
     decorGroup.add(lhIsland);
   }
 
+  // Offshore NE Snow Pine Islet (+94, -52 in Ring-Road mode)
   {
     const snowAtoll = new THREE.Group();
     const atollBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(4.8, 6.5, 1.25, 14),
-      snowCapMat
+      new THREE.CylinderGeometry(isRingRoad ? 7.8 : 4.8, isRingRoad ? 10.6 : 6.5, isRingRoad ? 1.85 : 1.25, 16),
+      lhHillSnowMat
     );
-    atollBase.position.y = 0.25;
+    atollBase.position.y = isRingRoad ? 0.45 : 0.25;
     snowAtoll.add(atollBase);
-    const p1 = buildHokkaidoPineTree(-0.2, 0.15, 0.95);
-    p1.position.set(-1.5, 0.72, 0.4);
-    const p2 = buildHokkaidoPineTree(0.25, -0.15, 0.8);
-    p2.position.set(1.6, 0.72, -0.6);
-    snowAtoll.add(p1, p2);
-    snowAtoll.position.set(islandCenterX + islandW / 2 + 12, -0.4, -(islandD / 2 + 17));
+
+    if (isRingRoad) {
+      for (let ri = 0; ri < 7; ri++) {
+        const a = (ri / 7) * Math.PI * 2;
+        const rRock = createOrganicRock(1.1 + (ri % 3) * 0.3, 510 + ri * 9, { snowCap: true });
+        rRock.position.set(Math.cos(a) * 8.6, 0.1, Math.sin(a) * 8.2);
+        snowAtoll.add(rRock);
+      }
+      [
+        [-2.8, 1.2, 7.8, 601],
+        [1.8, -2.4, 6.8, 602],
+        [3.6, 2.0, 6.0, 603],
+        [-0.4, 0.2, 8.4, 604],
+      ].forEach(([px, pz, ph, pSeed]) => {
+        const p = createScallopedSnowPine(ph, pSeed);
+        p.position.set(px, 1.25, pz);
+        const cr = p.userData.crown as THREE.Group | undefined;
+        if (cr) palmCrowns.push(cr);
+        snowAtoll.add(p);
+      });
+      snowAtoll.position.set(94.0, -0.42, -52.0);
+    } else {
+      const p1 = buildHokkaidoPineTree(-0.2, 0.15, 0.95);
+      p1.position.set(-1.5, 0.72, 0.4);
+      const p2 = buildHokkaidoPineTree(0.25, -0.15, 0.8);
+      p2.position.set(1.6, 0.72, -0.6);
+      snowAtoll.add(p1, p2);
+      snowAtoll.position.set(islandCenterX + islandW / 2 + 12, -0.4, -(islandD / 2 + 17));
+    }
     decorGroup.add(snowAtoll);
   }
 
@@ -9439,7 +9628,7 @@ export function buildFantasyArenaDecor(
     balloons.push(bGroup);
   });
 
-  // 4. Snow-Laden Hokkaido Pine Forest Perimeter & Guard Snowmen + Otaru Snow Light Path
+  // 4. Natural Clustered Snow-Pine Groves (5.5-8.5 height in Ring-Road mode) & Guard Snowmen + Otaru Snow Light Path
   const isPlazaLayout = Boolean(arenaBounds?.foodZoneCenter);
   const tStartX = arenaBounds?.trackStartX ?? -halfLen;
   const tEndX = arenaBounds?.trackEndX ?? halfLen;
@@ -9450,48 +9639,190 @@ export function buildFantasyArenaDecor(
   };
   const sportsCourtyardX = arenaBounds?.sportsCourtyardX ?? halfLen + 21.4;
 
-  const edgeZ = islandD / 2 - (isPlazaLayout ? 2.6 : 3.0);
+  const southEdgeZ = islandCenterZ + islandD / 2 - (isPlazaLayout ? 2.6 : 3.0);
+  const northEdgeZ =
+    arenaBounds?.northPineZ !== undefined
+      ? arenaBounds.northPineZ
+      : islandCenterZ - islandD / 2 + (isPlazaLayout ? 2.6 : 3.0);
   const leftEdgeX = islandCenterX - islandW / 2 + (isPlazaLayout ? 2.8 : 3.2);
   const rightEdgeX = islandCenterX + islandW / 2 - (isPlazaLayout ? 2.8 : 3.2);
   const spanHalfW = Math.max(18, islandW / 2 - 6.5);
-  const pinePlacements: [number, number, number, number, number][] = [
-    [leftEdgeX, -edgeZ + 1.0, 0.2, 0.15, 1.15],
-    [leftEdgeX, -edgeZ * 0.45, 0.18, 0.08, 1.1],
-    [leftEdgeX, edgeZ * 0.45, 0.18, -0.08, 1.12],
-    [leftEdgeX, edgeZ - 1.0, 0.2, -0.15, 1.1],
-    [islandCenterX - spanHalfW * 0.78, -edgeZ, 0.1, 0.2, 1.2],
-    [islandCenterX - spanHalfW * 0.48, -edgeZ, -0.08, 0.15, 1.08],
-    [islandCenterX - spanHalfW * 0.16, -edgeZ, 0.08, 0.18, 1.16],
-    [islandCenterX + spanHalfW * 0.16, -edgeZ, -0.12, 0.2, 1.12],
-    [islandCenterX + spanHalfW * 0.48, -edgeZ, 0.12, 0.18, 1.14],
-    [islandCenterX + spanHalfW * 0.78, -edgeZ, -0.1, 0.2, 1.18],
-    [rightEdgeX, -edgeZ + 1.0, -0.2, 0.15, 1.15],
-    [rightEdgeX, -edgeZ * 0.45, -0.18, 0.08, 1.08],
-    [rightEdgeX, edgeZ * 0.45, -0.18, -0.08, 1.12],
-    [rightEdgeX, edgeZ - 1.0, -0.2, -0.15, 1.08],
-    [islandCenterX - spanHalfW * 0.78, edgeZ, 0.12, -0.2, 1.1],
-    [islandCenterX - spanHalfW * 0.48, edgeZ, -0.05, -0.18, 1.14],
-    [islandCenterX - spanHalfW * 0.16, edgeZ, -0.12, -0.18, 1.08],
-    [islandCenterX + spanHalfW * 0.16, edgeZ, -0.15, -0.2, 1.12],
-    [islandCenterX + spanHalfW * 0.48, edgeZ, 0.1, -0.18, 1.1],
-    [islandCenterX + spanHalfW * 0.78, edgeZ, -0.08, -0.2, 1.16],
-  ];
-  pinePlacements.forEach(([px, pz, lx, lz, sc]) => {
-    const pine = buildHokkaidoPineTree(lx, lz, sc);
-    pine.position.set(px, 0, pz);
-    decorGroup.add(pine);
-  });
+
+  if (isRingRoad) {
+    // Dense 3-Size Hero Forest Clusters (9.0–14.5u tall snow pines) framing the village, Onsen, Market & island perimeter
+    const ringPineGroves: ReadonlyArray<[number, number, number]> = [
+      // West backdrop forest wall behind Sapporo Food Market (-74..-78)
+      [-74.5, -12.5, 13.8],
+      [-77.5, -6.0, 11.4],
+      [-75.0, 0.5, 14.2],
+      [-77.2, 6.8, 10.6],
+      [-74.2, 12.2, 12.8],
+      [-72.0, -16.5, 9.8],
+      // NW forest cluster between Food Market & Lighthouse Hill
+      [-67.0, -17.5, 11.8],
+      [-73.5, -23.0, 13.6],
+      [-62.5, -16.0, 9.4],
+      [-68.5, -24.5, 10.8],
+      [-58.0, -20.5, 12.2],
+      // North-West dense woodland between Lighthouse Hill (-65.5,-39.5) & 2-Tier Onsen (-33,-37.5)
+      [-51.5, -46.5, 14.4],
+      [-47.5, -42.5, 11.6],
+      [-52.5, -37.5, 10.2],
+      [-46.0, -48.5, 13.2],
+      [-44.5, -35.0, 9.6],
+      [-48.5, -32.5, 12.0],
+      // Onsen north & east forest wrap
+      [-39.5, -49.5, 13.8],
+      [-33.0, -50.2, 11.4],
+      [-26.5, -49.2, 14.0],
+      [-21.5, -46.5, 10.6],
+      [-23.0, -41.5, 9.2],
+      // Dynamic dense forest curtain directly behind the North Village row (hugging northEdgeZ)
+      [-15.5, northEdgeZ, 13.6],
+      [-11.0, northEdgeZ + 2.4, 10.4],
+      [-5.5, northEdgeZ - 0.5, 14.4],
+      [2.5, northEdgeZ + 2.0, 11.2],
+      [9.5, northEdgeZ - 0.6, 13.8],
+      [16.0, northEdgeZ + 2.2, 9.8],
+      [23.0, northEdgeZ - 0.4, 14.2],
+      [30.5, northEdgeZ + 2.1, 11.6],
+      [37.5, northEdgeZ - 0.5, 13.5],
+      [44.5, northEdgeZ + 2.0, 10.2],
+      [51.5, northEdgeZ - 0.4, 14.0],
+      [58.5, northEdgeZ + 2.2, 11.8],
+      // NE corner forest cluster wrapping behind NE Honey-Mustard Alpine Chalet (+69, -32.5)
+      [64.0, -43.5, 13.8],
+      [71.5, -42.0, 11.8],
+      [76.5, -35.5, 12.6],
+      [77.0, -27.5, 10.4],
+      [62.0, -24.0, 9.6],
+      // SW forest cluster wrapping behind Pet Café (-50.5, +30.5) & Food Market
+      [-64.0, 14.5, 13.2],
+      [-60.5, 22.5, 11.2],
+      [-66.0, 24.5, 14.0],
+      [-55.5, 41.5, 10.4],
+      [-47.5, 42.5, 12.2],
+      [-59.0, 44.5, 12.8],
+      // South coastal woodland backdrop behind Fortune, Quest, Fountain & 4 South Luxury Houses (+6.5..+47.0, +35.5)
+      [-41.5, 44.5, 13.4],
+      [-31.0, 45.8, 10.6],
+      [-21.0, 45.2, 11.8],
+      [-13.5, 47.8, 9.8],
+      [11.5, 45.8, 12.2],
+      [21.5, 47.2, 10.4],
+      [45.5, 45.2, 13.6],
+      [52.5, 45.2, 10.8],
+      // SE forest cluster east of 4 South Luxury Houses & SE edge behind Taekwondo
+      [56.5, 28.0, 12.4],
+      [41.0, 46.5, 11.4],
+      [54.5, 41.8, 10.2],
+      [70.0, 29.0, 14.0],
+      [65.0, 33.5, 11.0],
+      [74.5, 24.5, 9.6],
+    ];
+    ringPineGroves.forEach(([px, pz, pHeight], pineIdx) => {
+      const pine = createScallopedSnowPine(pHeight, 100 + pineIdx * 3);
+      pine.position.set(px, 0, pz);
+      const crown = pine.userData.crown as THREE.Group | undefined;
+      if (crown) palmCrowns.push(crown);
+      decorGroup.add(pine);
+      decorObstacles.push({
+        id: `decor_pine_${pineIdx}`,
+        kind: 'circle',
+        cx: px,
+        cz: pz,
+        radius: 0.95,
+        label: 'ต้นสนฮอกไกโด',
+      });
+    });
+
+    // Subtle low rolling snow-drift swells in open perimeter meadows for sculptural winter topography
+    const driftMoundMat = getCachedToonMaterial('island_snow_drift_mound', {
+      color: ISLAND_SNOW_GROUND_HEX,
+      emissive: '#f0f7ff',
+      emissiveIntensity: 0.05,
+      outline: false,
+    });
+    const driftSpecs: ReadonlyArray<[number, number, number, number, number]> = [
+      [-60.0, -21.0, 7.5, 0.42, 5.2],
+      [-49.0, -43.0, 6.8, 0.38, 5.0],
+      [-55.0, 24.0, 8.2, 0.42, 6.0],
+      [-26.0, 45.5, 7.4, 0.36, 4.5],
+      [15.0, 46.0, 8.0, 0.38, 4.6],
+      [44.0, 35.5, 7.2, 0.4, 5.4],
+      [68.0, -34.0, 7.0, 0.38, 5.2],
+      [70.0, 28.5, 6.8, 0.36, 5.0],
+    ];
+    driftSpecs.forEach(([dx, dz, rx, ry, rz]) => {
+      const mound = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), driftMoundMat);
+      mound.scale.set(rx, ry, rz);
+      mound.position.set(dx, -ry * 0.25, dz);
+      mound.receiveShadow = true;
+      decorGroup.add(mound);
+    });
+  } else {
+    const pinePlacements: [number, number, number, number, number][] = [
+      [leftEdgeX, northEdgeZ + 1.0, 0.2, 0.15, 1.15],
+      [leftEdgeX, northEdgeZ * 0.45, 0.18, 0.08, 1.1],
+      [leftEdgeX, southEdgeZ * 0.45, 0.18, -0.08, 1.12],
+      [leftEdgeX, southEdgeZ - 1.0, 0.2, -0.15, 1.1],
+      [islandCenterX - spanHalfW * 0.78, northEdgeZ, 0.1, 0.2, 1.2],
+      [islandCenterX - spanHalfW * 0.48, northEdgeZ, -0.08, 0.15, 1.08],
+      [islandCenterX - spanHalfW * 0.16, northEdgeZ, 0.08, 0.18, 1.16],
+      [islandCenterX + spanHalfW * 0.16, northEdgeZ, -0.12, 0.2, 1.12],
+      [islandCenterX + spanHalfW * 0.48, northEdgeZ, 0.12, 0.18, 1.14],
+      [islandCenterX + spanHalfW * 0.78, northEdgeZ, -0.1, 0.2, 1.18],
+      [rightEdgeX, northEdgeZ + 1.0, -0.2, 0.15, 1.15],
+      [rightEdgeX, northEdgeZ * 0.45, -0.18, 0.08, 1.08],
+      [rightEdgeX, southEdgeZ * 0.45, -0.18, -0.08, 1.12],
+      [rightEdgeX, southEdgeZ - 1.0, -0.2, -0.15, 1.08],
+      [islandCenterX - spanHalfW * 0.78, southEdgeZ, 0.12, -0.2, 1.1],
+      [islandCenterX - spanHalfW * 0.48, southEdgeZ, -0.05, -0.18, 1.14],
+      [islandCenterX - spanHalfW * 0.16, southEdgeZ, -0.12, -0.18, 1.08],
+      [islandCenterX + spanHalfW * 0.16, southEdgeZ, -0.15, -0.2, 1.12],
+      [islandCenterX + spanHalfW * 0.48, southEdgeZ, 0.1, -0.18, 1.1],
+      [islandCenterX + spanHalfW * 0.78, southEdgeZ, -0.08, -0.2, 1.16],
+    ];
+    pinePlacements.forEach(([px, pz, lx, lz, sc], pineIdx) => {
+      const pine = buildHokkaidoPineTree(lx, lz, sc);
+      pine.position.set(px, 0, pz);
+      decorGroup.add(pine);
+      decorObstacles.push({
+        id: `decor_pine_${pineIdx}`,
+        kind: 'circle',
+        cx: px,
+        cz: pz,
+        radius: 0.65,
+        label: 'ต้นสนฮอกไกโด',
+      });
+    });
+  }
 
   // Guard Snowmen (Yuki-Daruma พี่ยาม) greeting runners & spectators
-  [
-    [tStartX - (isPlazaLayout ? 1.4 : 2.6), -(trackWidth / 2 + (isPlazaLayout ? 2.2 : 2.8)), 0.45, 1.05],
-    [tEndX - (isPlazaLayout ? 2.2 : 3.4), -(trackWidth / 2 + (isPlazaLayout ? 2.5 : 3.6)), -0.35, 1.0],
-    [0, isPlazaLayout ? 18.6 : edgeZ - 1.8, Math.PI, 0.95],
-  ].forEach(([sx, sz, rotY, sc]) => {
+  const snowmanSpecs: Array<[number, number, number, number]> = isRingRoad
+    ? [
+        [-27.5, -12.0, 0.45, 1.15],
+        [27.0, -12.5, -0.35, 1.15],
+        [-3.5, 24.5, Math.PI, 1.05],
+      ]
+    : [
+        [tStartX - (isPlazaLayout ? 1.4 : 2.6), -(trackWidth / 2 + (isPlazaLayout ? 2.2 : 2.8)), 0.45, 1.05],
+        [tEndX - (isPlazaLayout ? 2.2 : 3.4), -(trackWidth / 2 + (isPlazaLayout ? 2.5 : 3.6)), -0.35, 1.0],
+        [0, isPlazaLayout ? 18.0 : southEdgeZ - 1.8, Math.PI, 0.95],
+      ];
+  snowmanSpecs.forEach(([sx, sz, rotY, sc], smIdx) => {
     const snowman = buildGuardSnowman(sc);
     snowman.position.set(sx, 0.02, sz);
     snowman.rotation.y = rotY;
     decorGroup.add(snowman);
+    decorObstacles.push({
+      id: `decor_snowman_${smIdx}`,
+      kind: 'circle',
+      cx: sx,
+      cz: sz,
+      radius: 0.7,
+      label: 'ตุ๊กตาหิมะพี่ยาม',
+    });
   });
 
   // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม)
@@ -9510,28 +9841,46 @@ export function buildFantasyArenaDecor(
     });
   });
 
-  // 5. ตลาดซัปโปโร & ตรอกราเม็งสายตบะแตก
+  // 5. ตลาดซัปโปโร & ตรอกราเม็งสายตบะแตก (Hero Scale 24.0 x 19.0, rotY: +0.12 ในโหมด Ring-Road)
   const foodZoneGroup = new THREE.Group();
   foodZoneGroup.position.set(foodCenter.x, 0, foodCenter.z);
-  foodZoneGroup.rotation.y = isPlazaLayout ? -0.26 : 0;
+  foodZoneGroup.rotation.y = isRingRoad ? 0.12 : isPlazaLayout ? -0.26 : 0;
   const cedarDarkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 });
   const cedarWarmMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.78 });
   const deckTrimMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.82 });
 
-  const foodDeckW = isPlazaLayout ? 13.6 : 14.8;
-  const foodDeckD = isPlazaLayout ? 8.8 : trackWidth + 11.5;
-  const foodDeck = new THREE.Mesh(new THREE.BoxGeometry(foodDeckW, 0.1, foodDeckD), cedarWarmMat);
-  foodDeck.position.set(0, 0.04, 0);
+  const foodDeckW = isRingRoad ? 24.0 : isPlazaLayout ? 13.6 : 14.8;
+  const foodDeckD = isRingRoad ? 19.0 : isPlazaLayout ? 8.8 : trackWidth + 11.5;
+  const foodDeckMat = isRingRoad
+    ? getCachedToonMaterial('food_market_wood_deck', {
+        color: lhWoodTex ? '#e8c49a' : '#b97c4c',
+        map: lhWoodTex,
+        outline: false,
+      })
+    : cedarWarmMat;
+  const foodDeck = new THREE.Mesh(
+    createRoundedBoxGeometry(foodDeckW, 0.16, foodDeckD, 2, 0.05),
+    foodDeckMat
+  );
+  foodDeck.position.set(0, 0.07, 0);
   foodDeck.receiveShadow = true;
+  foodZoneGroup.add(
+    createSoftContactShadowMesh(foodDeckW * 0.56, foodDeckD * 0.56, {
+      y: CONTACT_SHADOW_DEFAULT_Y,
+      opacity: 0.34,
+    })
+  );
   foodZoneGroup.add(foodDeck);
 
-  for (let p = -5; p <= 5; p++) {
-    const groove = new THREE.Mesh(
-      new THREE.BoxGeometry(0.06, 0.11, foodDeckD - 0.3),
-      deckTrimMat
-    );
-    groove.position.set(p * 1.15, 0.045, 0);
-    foodZoneGroup.add(groove);
+  if (!isRingRoad) {
+    for (let p = -5; p <= 5; p++) {
+      const groove = new THREE.Mesh(
+        new THREE.BoxGeometry(0.06, 0.11, foodDeckD - 0.3),
+        deckTrimMat
+      );
+      groove.position.set(p * 1.15, 0.045, 0);
+      foodZoneGroup.add(groove);
+    }
   }
 
   // Cozy Winter Kotatsu / Wool Picnic Mats on the Sapporo Food Deck
@@ -9702,7 +10051,10 @@ export function buildFantasyArenaDecor(
   foodSignBoard.rotation.y = -0.38;
   mainStall.add(foodSignBoard);
 
-  mainStall.position.set(-5.4, 0.08, 0);
+  mainStall.position.set(isRingRoad ? -7.2 : -5.4, 0.08, 0);
+  if (isRingRoad) {
+    mainStall.scale.set(1.56, 1.62, 1.85);
+  }
   foodZoneGroup.add(mainStall);
 
   // Side Sizzling Sapporo Jingisukan BBQ Grill & Yaki-imo Roasted Sweet Potatoes
@@ -9756,6 +10108,7 @@ export function buildFantasyArenaDecor(
     emissive: 0xf59e0b,
     emissiveIntensity: 0.7,
   });
+  bulbMat.userData = { ...(bulbMat.userData || {}), warmEmissiveRole: 'lantern' };
   [-1, 1].forEach((zSide) => {
     const zPos = zSide * 4.45;
     const poleFront = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 3.4, 7), cedarDarkMat);
@@ -9796,128 +10149,288 @@ export function buildFantasyArenaDecor(
   signSnow.position.y = 2.46;
   signPost.add(sPost, sBoard, signSnow);
   signPost.position.set(
-    tStartX - (isPlazaLayout ? 0.8 : 1.4),
+    isRingRoad ? -25.5 : tStartX - (isPlazaLayout ? 0.8 : 1.4),
     0.05,
-    trackWidth / 2 + (isPlazaLayout ? 1.85 : 2.2)
+    isRingRoad ? 11.0 : trackWidth / 2 + (isPlazaLayout ? 1.85 : 2.2)
   );
   signPost.rotation.y = -0.45;
   decorGroup.add(signPost);
 
   // 6. Outdoor Rotenburo Onsen Zone (บ่อออนเซ็นหินกลางแจ้งควันกรุ่น) + Outer Shore Winter Chalet Shelters
-  const beachOuterZ = isPlazaLayout
-    ? edgeZ - 1.4
+  const southGazeboZ = isPlazaLayout
+    ? southEdgeZ - 1.4
     : trackWidth / 2 + 8.5 + Math.max(0, specRows - 1) * 3.4;
+  const northGazeboZ =
+    arenaBounds?.northGazeboZ !== undefined
+      ? arenaBounds.northGazeboZ
+      : -(isPlazaLayout
+          ? Math.abs(northEdgeZ) - 1.4
+          : trackWidth / 2 + 8.5 + Math.max(0, specRows - 1) * 3.4);
 
-  // 6A. Steaming Volcanic-Rock Rotenburo Hot Spring Bath with Yuzu Capybaras!
+  // 6A. Hero 2-Tier Cascading Volcanic-Rock Rotenburo Onsen (r = 9.5 in Ring-Road mode, upper & lower linked steaming pools, giant boulders & Capybaras!)
   {
     const onsenX = onsenCenter.x;
     const onsenZ = onsenCenter.z;
+    const onsenScale = isRingRoad ? 2.2 : 1.0;
     const onsenGroup = new THREE.Group();
-    onsenGroup.position.set(onsenX, 0.02, onsenZ);
-    onsenGroup.rotation.y = isPlazaLayout ? 0.14 : 0;
+    onsenGroup.position.set(onsenX, 0.0, onsenZ);
+    onsenGroup.rotation.y = isRingRoad ? 0.1 : isPlazaLayout ? 0.14 : 0;
 
-    const rockDarkMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.88 });
-    const rockMidMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.84 });
-
-    // Milky-cyan glowing hot spring mineral water (scaled elliptically to match boulder ring rx=2.95, rz=2.55)
-    const waterPool = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.85, 2.75, 0.24, 24),
-      new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        emissive: 0x0ea5e9,
-        emissiveIntensity: 0.42,
-        roughness: 0.16,
-        transparent: true,
-        opacity: 0.9,
+    // Grounded soft contact shadow beneath the entire Onsen rock complex
+    onsenGroup.add(
+      createSoftContactShadowMesh(isRingRoad ? 10.6 : 4.2, isRingRoad ? 9.8 : 3.8, {
+        y: CONTACT_SHADOW_DEFAULT_Y,
+        opacity: 0.34,
       })
     );
-    waterPool.scale.set(0.98, 1, 0.85);
-    waterPool.position.y = 0.18;
+
+    const onsenWaterMat = getCachedToonMaterial('onsen_water_8be0e8', {
+      color: '#8be0e8',
+      emissive: '#4ec5d6',
+      emissiveIntensity: 0.28,
+      outline: false,
+      transparent: true,
+      opacity: 0.92,
+    });
+
+    // Lower Wide Turquoise Mineral Pool (r = 8.4 in Ring-Road mode)
+    const waterRad = isRingRoad ? 8.4 : 2.9;
+    const waterPool = new THREE.Mesh(
+      new THREE.CylinderGeometry(waterRad, waterRad * 0.96, 0.32, 34),
+      onsenWaterMat
+    );
+    waterPool.scale.set(1.0, 1, isRingRoad ? 0.92 : 0.85);
+    waterPool.position.y = 0.2;
     onsenGroup.add(waterPool);
 
-    // Ring of snow-dusted volcanic boulders around the Rotenburo pool
-    const rockCount = 18;
-    for (let r = 0; r < rockCount; r++) {
-      const a = (r / rockCount) * Math.PI * 2;
-      const rx = Math.cos(a) * 2.95;
-      const rz = Math.sin(a) * 2.55;
-      const rSize = 0.48 + (r % 3) * 0.14;
-      const boulder = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(rSize, 0),
-        r % 2 === 0 ? rockDarkMat : rockMidMat
+    // Upper Elevated Cascading Terrace Pool + Waterfall Cascade (Ring-Road Hero Onsen 2-Tier feature!)
+    if (isRingRoad) {
+      const upperTerraceRock = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.5, 5.2, 0.86, 20),
+        getCachedToonMaterial('onsen_upper_terrace_stone', { color: '#6b7588', outline: false })
       );
-      boulder.scale.set(1.15, 0.75, 1.1);
-      boulder.position.set(rx, 0.28, rz);
-      boulder.rotation.y = a;
-      boulder.castShadow = true;
-      onsenGroup.add(boulder);
+      upperTerraceRock.position.set(-2.4, 0.45, -2.5);
+      upperTerraceRock.receiveShadow = true;
+      upperTerraceRock.castShadow = true;
 
-      const rockSnow = new THREE.Mesh(new THREE.SphereGeometry(rSize * 0.78, 8, 6), snowCapMat);
-      rockSnow.scale.set(1.1, 0.35, 1.05);
-      rockSnow.position.set(rx, 0.56, rz);
-      onsenGroup.add(rockSnow);
+      const upperPool = new THREE.Mesh(new THREE.CylinderGeometry(3.85, 3.85, 0.24, 24), onsenWaterMat);
+      upperPool.position.set(-2.4, 0.88, -2.5);
+
+      // Glowing turquoise waterfall sheet cascading from upper pool down into lower soaking pool
+      const cascadeMat = getCachedToonMaterial('onsen_waterfall_sheet', {
+        color: '#b8f3fa',
+        emissive: '#6ad8e8',
+        emissiveIntensity: 0.42,
+        outline: false,
+        transparent: true,
+        opacity: 0.86,
+      });
+      const cascade = new THREE.Mesh(createRoundedBoxGeometry(1.75, 0.86, 0.48, 2, 0.14), cascadeMat);
+      cascade.position.set(-0.2, 0.56, -0.35);
+      cascade.rotation.y = 0.72;
+      cascade.rotation.x = 0.32;
+      onsenGroup.add(upperTerraceRock, upperPool, cascade);
+
+      // Snow-capped giant terrace boulders crowning the upper spring pool
+      for (let ur = 0; ur < 8; ur++) {
+        const ua = Math.PI * 0.72 + (ur / 7) * Math.PI * 1.38;
+        const ux = -2.4 + Math.cos(ua) * 4.35;
+        const uz = -2.5 + Math.sin(ua) * 4.25;
+        const uRock = createOrganicRock(1.15 + (ur % 3) * 0.28, 170 + ur * 7, {
+          rockColorHex: ur % 2 === 0 ? '#697487' : '#7c879b',
+          snowCap: true,
+        });
+        uRock.position.set(ux, 0.62 + (ur % 2) * 0.12, uz);
+        onsenGroup.add(uRock);
+      }
     }
 
-    // Traditional Bamboo/Hinoki Privacy Fence & Onsen Sign behind the pool
-    const bambooFence = new THREE.Mesh(
-      new THREE.BoxGeometry(4.4, 1.65, 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.8 })
-    );
-    bambooFence.position.set(0, 0.92, -2.85);
-    bambooFence.castShadow = true;
-    const fenceSnow = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.12, 0.24), snowCapMat);
-    fenceSnow.position.set(0, 1.78, -2.85);
+    // Delicate soft-white surface water ripples floating inside the pool (outline: false)
+    const rippleRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf4fcff,
+      transparent: true,
+      opacity: 0.56,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    setMaterialOutline(rippleRingMat, false);
+    [
+      { rx: -0.75 * onsenScale, rz: -0.15 * onsenScale, inner: 0.52 * onsenScale, outer: 0.6 * onsenScale },
+      { rx: 0.65 * onsenScale, rz: -0.35 * onsenScale, inner: 0.55 * onsenScale, outer: 0.64 * onsenScale },
+      { rx: 0.15 * onsenScale, rz: 0.85 * onsenScale, inner: 0.88 * onsenScale, outer: 0.96 * onsenScale },
+    ].forEach(({ rx, rz, inner, outer }) => {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 24), rippleRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(rx, 0.37, rz);
+      onsenGroup.add(ring);
+    });
+
+    // Oversized Organic snow-capped boulders encircling outer perimeter (r ≈ 9.5 in Ring-Road mode) w/ grounded shadows
+    const rockCount = isRingRoad ? 18 : 14;
+    const ringRx = isRingRoad ? 8.85 : 2.92;
+    const ringRz = isRingRoad ? 8.15 : 2.52;
+    for (let r = 0; r < rockCount; r++) {
+      const a = (r / rockCount) * Math.PI * 2 + (r % 2 === 0 ? 0.04 : -0.05);
+      const radJitter = 0.94 + (r % 3) * 0.05;
+      const rx = Math.cos(a) * ringRx * radJitter;
+      const rz = Math.sin(a) * ringRz * radJitter;
+      const rSize = (isRingRoad ? 1.32 : 0.48) + ((r * 5) % 4) * (isRingRoad ? 0.22 : 0.095);
+      const rockCol = r % 3 === 0 ? '#697487' : r % 3 === 1 ? '#7c879b' : '#5e687a';
+      const rockObj = createOrganicRock(rSize, 50 + r * 3, {
+        rockColorHex: rockCol,
+        snowCap: true,
+        contactShadow: isRingRoad,
+      });
+      rockObj.position.set(rx, (r % 3) * 0.1 - 0.03, rz);
+      rockObj.rotation.y = a + r * 0.4;
+      onsenGroup.add(rockObj);
+    }
+
+    // Traditional Bamboo Privacy Fence built from rounded vertical bamboo poles + rope ties + pure-white snow top
+    const bambooGroup = new THREE.Group();
+    bambooGroup.position.set(0, 0, isRingRoad ? -8.6 : -2.92);
+    if (isRingRoad) bambooGroup.scale.set(2.15, 1.72, 1.35);
+    const bambooMatA = getCachedToonMaterial('onsen_bamboo_a', { color: '#b48a4e', outline: true, outlineThickness: 0.0032 });
+    const bambooMatB = getCachedToonMaterial('onsen_bamboo_b', { color: '#9f763d', outline: true, outlineThickness: 0.0032 });
+    const bambooTieMat = getCachedToonMaterial('onsen_bamboo_tie', { color: '#3b2516', outline: false });
+    const fenceSnowMat = getCachedToonMaterial('onsen_fence_snow', { color: '#f3f8fd', outline: true, outlineThickness: 0.003 });
+
+    const poleCount = 15;
+    for (let p = 0; p < poleCount; p++) {
+      const px = -2.1 + (p / (poleCount - 1)) * 4.2;
+      const ph = 1.62 + (p % 3) * 0.06;
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.115, 0.125, ph, 8),
+        p % 2 === 0 ? bambooMatA : bambooMatB
+      );
+      pole.position.set(px, ph * 0.5, (p % 2) * 0.02);
+      pole.castShadow = true;
+      bambooGroup.add(pole);
+    }
+    // Horizontal split-bamboo cross rails & black hemp rope lashings
+    [0.52, 1.28].forEach((ry) => {
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 4.42, 8), bambooMatB);
+      rail.rotation.z = Math.PI / 2;
+      rail.position.set(0, ry, 0.11);
+      bambooGroup.add(rail);
+      [-1.55, 0, 1.55].forEach((tx) => {
+        const tie = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.025, 6, 10), bambooTieMat);
+        tie.position.set(tx, ry, 0.08);
+        bambooGroup.add(tie);
+      });
+    });
+    const fenceSnow = new THREE.Mesh(createRoundedBoxGeometry(4.48, 0.16, 0.34, 2, 0.06), fenceSnowMat);
+    fenceSnow.position.set(0, 1.74, 0.02);
     const onsenSignTex = makeArenaSignTexture('♨️ บ่อออนเซ็นฮอกไกโด', 'Rotenburo Onsen', '#7c2d12', '#fde68a', '#fffbeb');
     const onsenSign = new THREE.Mesh(
-      new THREE.BoxGeometry(2.6, 0.72, 0.12),
-      new THREE.MeshStandardMaterial({ map: onsenSignTex, roughness: 0.5 })
+      createRoundedBoxGeometry(2.65, 0.72, 0.14, 2, 0.03),
+      createStylizedToonMaterial({ map: onsenSignTex, outline: true })
     );
-    onsenSign.position.set(0, 2.22, -2.85);
-    onsenGroup.add(bambooFence, fenceSnow, onsenSign);
+    onsenSign.position.set(0, 2.24, 0.04);
+    bambooGroup.add(fenceSnow, onsenSign);
+    onsenGroup.add(bambooGroup);
 
-    // Floating Yuzu Citrus Fruits & Hinoki Wooden Bucket
-    const yuzuMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.2, roughness: 0.4 });
+    // Floating Yuzu Citrus Fruits (with tiny green leaf, outline: false on tiny leaf) & Hinoki Wooden Bucket
+    const yuzuMat = getCachedToonMaterial('onsen_yuzu_orange', {
+      color: '#fb923c',
+      emissive: '#ea580c',
+      emissiveIntensity: 0.18,
+      outline: true,
+      outlineThickness: 0.0028,
+    });
+    const yuzuLeafMat = getCachedToonMaterial('onsen_yuzu_leaf', { color: '#4d9b5f', outline: false });
     [
-      [-1.1, 0.6],
-      [0.95, 0.85],
-      [1.35, -0.45],
-      [-0.45, -0.95],
+      [-1.2 * onsenScale, 0.65 * onsenScale],
+      [1.05 * onsenScale, 0.88 * onsenScale],
+      [1.42 * onsenScale, -0.45 * onsenScale],
+      [-0.45 * onsenScale, -1.05 * onsenScale],
+      [0.15 * onsenScale, 0.92 * onsenScale],
     ].forEach(([yx, yz]) => {
-      const yuzu = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 8), yuzuMat);
-      yuzu.position.set(yx, 0.31, yz);
-      onsenGroup.add(yuzu);
+      const yuzu = new THREE.Mesh(new THREE.SphereGeometry(0.135 * (isRingRoad ? 1.3 : 1), 10, 8), yuzuMat);
+      yuzu.scale.set(1.05, 0.88, 1.05);
+      yuzu.position.set(yx, 0.32, yz);
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.045 * (isRingRoad ? 1.3 : 1), 6, 5), yuzuLeafMat);
+      leaf.scale.set(1.4, 0.35, 0.7);
+      leaf.position.set(yx + 0.06, 0.44, yz);
+      onsenGroup.add(yuzu, leaf);
     });
 
     const hinokiBucket = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.24, 0.26, 12),
-      hinokiCounterMat
+      new THREE.CylinderGeometry(0.28, 0.24, 0.28, 14),
+      getCachedToonMaterial('onsen_hinoki_bucket', { color: '#d8a66b', outline: true })
     );
-    hinokiBucket.position.set(1.65, 0.34, 0.55);
+    hinokiBucket.scale.setScalar(isRingRoad ? 1.45 : 1);
+    hinokiBucket.position.set(1.65 * onsenScale, 0.36, 0.55 * onsenScale);
     onsenGroup.add(hinokiBucket);
 
-    // Two Chill Capybaras soaking in the Onsen with folded white towels & yuzu on their heads!
-    const capyMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.78 });
-    const snoutMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.8 });
-    [
-      [-0.75, -0.15, 0.35],
-      [0.55, -0.35, -0.45],
-    ].forEach(([cx, cz, crot], ci) => {
+    // Chill Sculpted Rounded Capybaras soaking in warm water (rounded head + orange nose/yuzu + towel!)
+    const capyFurMat = getCachedToonMaterial('capybara_fur_warm', { color: '#a1673c', outline: true, outlineThickness: 0.0032 });
+    const capyMuzzleMat = getCachedToonMaterial('capybara_muzzle', { color: '#824f2a', outline: true, outlineThickness: 0.0028 });
+    const capyNoseMat = getCachedToonMaterial('capybara_nose_warm', { color: '#d97736', outline: false });
+    const capyEyeMat = getCachedToonMaterial('capybara_eye_line', { color: '#2b1810', outline: false });
+    const capyTowelMat = getCachedToonMaterial('capybara_towel_white', { color: '#fffdf7', outline: true, outlineThickness: 0.0024 });
+
+    const capyCoords: ReadonlyArray<[number, number, number]> = isRingRoad
+      ? [
+          [-2.2, -0.4, 0.38],
+          [1.8, -0.9, -0.42],
+          [-0.2, 1.9, 0.12],
+        ]
+      : [
+          [-0.78, -0.12, 0.38],
+          [0.58, -0.32, -0.42],
+        ];
+
+    capyCoords.forEach(([cx, cz, crot], ci) => {
       const capy = new THREE.Group();
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.58), capyMat);
-      head.position.y = 0.44;
-      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.26), snoutMat);
-      snout.position.set(0, 0.4, 0.34);
-      const towel = new THREE.Mesh(
-        new THREE.BoxGeometry(0.36, 0.08, 0.28),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 })
-      );
-      towel.position.set(0, 0.68, -0.02);
-      if (ci === 0) {
-        const headYuzu = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), yuzuMat);
-        headYuzu.position.set(0, 0.78, -0.02);
-        capy.add(headYuzu);
-      }
-      capy.add(head, snout, towel);
+      if (isRingRoad) capy.scale.setScalar(1.38);
+
+      // Submerged rounded shoulders poking gently above water
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), capyFurMat);
+      body.scale.set(1.08, 0.65, 1.25);
+      body.position.set(0, 0.26, -0.14);
+      capy.add(body);
+
+      // Smooth rounded oblong capybara head
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 10), capyFurMat);
+      head.scale.set(0.95, 0.88, 1.24);
+      head.position.set(0, 0.48, 0.04);
+      capy.add(head);
+
+      // Soft rounded muzzle + warm orange-terracotta nose + relaxed closed squint eyes
+      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), capyMuzzleMat);
+      muzzle.scale.set(0.95, 0.82, 0.92);
+      muzzle.position.set(0, 0.44, 0.3);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), capyNoseMat);
+      nose.scale.set(1.25, 0.8, 0.72);
+      nose.position.set(0, 0.48, 0.44);
+      capy.add(muzzle, nose);
+
+      // Cute rounded ears + sleepy bliss eye arcs
+      [-1, 1].forEach((side) => {
+        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), capyMuzzleMat);
+        ear.scale.set(0.75, 1.05, 0.65);
+        ear.position.set(side * 0.2, 0.66, -0.06);
+        const eye = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.012, 5, 8, Math.PI), capyEyeMat);
+        eye.position.set(side * 0.14, 0.54, 0.23);
+        eye.rotation.z = Math.PI;
+        eye.rotation.y = side * 0.35;
+        capy.add(ear, eye);
+      });
+
+      // Folded soft-white bath towel & golden-orange Yuzu perched on top!
+      const towel = new THREE.Mesh(createRoundedBoxGeometry(0.32, 0.08, 0.26, 2, 0.03), capyTowelMat);
+      towel.position.set(0, 0.73, -0.01);
+      capy.add(towel);
+
+      const headYuzu = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), yuzuMat);
+      headYuzu.scale.set(1.06, 0.88, 1.06);
+      headYuzu.position.set(ci === 0 ? 0 : 0.03, 0.84, -0.01);
+      const headLeaf = new THREE.Mesh(new THREE.SphereGeometry(0.035, 6, 5), yuzuLeafMat);
+      headLeaf.scale.set(1.4, 0.35, 0.7);
+      headLeaf.position.set(ci === 0 ? 0.04 : 0.07, 0.93, -0.01);
+      capy.add(headYuzu, headLeaf);
+
       capy.position.set(cx, 0, cz);
       capy.rotation.y = crot;
       onsenGroup.add(capy);
@@ -9926,7 +10439,8 @@ export function buildFantasyArenaDecor(
     decorGroup.add(onsenGroup);
 
     // Rising Onsen Steam Puffs (animated continuously in frame loop; denser when freezing!)
-    for (let sp = 0; sp < 10; sp++) {
+    const steamCount = isRingRoad ? 14 : 10;
+    for (let sp = 0; sp < steamCount; sp++) {
       const steamSprite = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map: sharedRadialGlowTex,
@@ -9936,26 +10450,26 @@ export function buildFantasyArenaDecor(
           depthWrite: false,
         })
       );
-      const angle = (sp / 10) * Math.PI * 2;
-      const rad = 0.5 + (sp % 3) * 0.65;
+      const angle = (sp / steamCount) * Math.PI * 2;
+      const rad = (0.5 + (sp % 3) * 0.65) * (isRingRoad ? 2.2 : 1);
       const bx = onsenX + Math.cos(angle) * rad;
-      const bz = onsenZ + Math.sin(angle) * (rad * 0.85);
+      const bz = onsenZ + Math.sin(angle) * (rad * 0.88);
       steamSprite.position.set(bx, 0.6, bz);
-      steamSprite.scale.set(1.8, 1.8, 1);
+      steamSprite.scale.set(isRingRoad ? 2.6 : 1.8, isRingRoad ? 2.6 : 1.8, 1);
       decorGroup.add(steamSprite);
       onsenSteamPuffs.push({
         sprite: steamSprite,
         baseX: bx,
-        baseY: 0.42,
+        baseY: 0.45,
         baseZ: bz,
         phase: sp * 0.63,
         speed: 0.42 + (sp % 3) * 0.11,
-        radius: 1.7 + (sp % 3) * 0.45,
+        radius: (1.7 + (sp % 3) * 0.45) * (isRingRoad ? 1.45 : 1),
       });
     }
   }
 
-  // 6B. Cozy Snow-Roofed Winter Rest Gazebos, Ski/Snowboard Racks & Snow Bunnies
+    // 6B. Cozy Snow-Roofed Winter Rest Gazebos (6 coastal shelters along South & SW curved shore in Ring-Road mode), Ski Racks & Snow Bunnies
   const skiPalette: [number, number][] = [
     [0x0284c7, 0x38bdf8],
     [0xe11d48, 0xfda4af],
@@ -9963,102 +10477,140 @@ export function buildFantasyArenaDecor(
     [0x059669, 0x6ee7b7],
   ];
 
-  [-1, 1].forEach((zSign, sideIdx) => {
-    [islandCenterX - spanHalfW * 0.62, islandCenterX, islandCenterX + spanHalfW * 0.62].forEach((ux, uIdx) => {
-      const chaletSet = new THREE.Group();
-      const [colA, colB] = skiPalette[(uIdx + sideIdx) % skiPalette.length];
+  const buildRestGazeboSet = (
+    ux: number,
+    uz: number,
+    rotY: number,
+    colA: number,
+    colB: number,
+    id: string
+  ) => {
+    const chaletSet = new THREE.Group();
+    chaletSet.add(createSoftContactShadowMesh(2.8, 2.0, { y: 0.02 }));
+    const shelter = new THREE.Group();
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 3.15, 8), cedarDarkMat);
+    post.position.y = 1.58;
+    post.castShadow = true;
+    const woodRoof = new THREE.Mesh(new THREE.ConeGeometry(2.2, 0.98, 6), cedarWarmMat);
+    woodRoof.position.y = 3.15;
+    woodRoof.castShadow = true;
+    const snowRoof = new THREE.Mesh(new THREE.ConeGeometry(2.14, 0.62, 6), snowCapMat);
+    snowRoof.position.y = 3.42;
+    shelter.add(post, woodRoof, snowRoof);
+    chaletSet.add(shelter);
 
-      // Snow-topped Wooden Winter Shelter Canopy
-      const shelter = new THREE.Group();
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.85, 8), cedarDarkMat);
-      post.position.y = 1.42;
-      post.castShadow = true;
-      const woodRoof = new THREE.Mesh(new THREE.ConeGeometry(1.95, 0.88, 6), cedarWarmMat);
-      woodRoof.position.y = 2.88;
-      woodRoof.castShadow = true;
-      const snowRoof = new THREE.Mesh(new THREE.ConeGeometry(1.9, 0.55, 6), snowCapMat);
-      snowRoof.position.y = 3.12;
-      shelter.add(post, woodRoof, snowRoof);
-      chaletSet.add(shelter);
+    [-1.42, 1.42].forEach((cx) => {
+      const bench = new THREE.Group();
+      const seat = new THREE.Mesh(createRoundedBoxGeometry(1.0, 0.26, 1.85, 2, 0.05), cedarWarmMat);
+      seat.position.y = 0.3;
+      seat.castShadow = true;
+      const blanket = new THREE.Mesh(
+        createRoundedBoxGeometry(0.88, 0.08, 1.56, 2, 0.03),
+        new THREE.MeshStandardMaterial({ color: colA, roughness: 0.78 })
+      );
+      blanket.position.y = 0.45;
+      const pillow = new THREE.Mesh(
+        createRoundedBoxGeometry(0.78, 0.16, 0.44, 2, 0.05),
+        new THREE.MeshStandardMaterial({ color: colB, roughness: 0.72 })
+      );
+      pillow.position.set(0, 0.54, -0.54);
+      bench.add(seat, blanket, pillow);
+      bench.position.set(cx, 0, 0);
+      chaletSet.add(bench);
+    });
 
-      // Pair of Warm Cedar Winter Benches with Wool Blankets
-      [-1.32, 1.32].forEach((cx) => {
-        const bench = new THREE.Group();
-        const seat = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.24, 1.75), cedarWarmMat);
-        seat.position.y = 0.28;
-        seat.castShadow = true;
-        const blanket = new THREE.Mesh(
-          new THREE.BoxGeometry(0.84, 0.07, 1.5),
-          new THREE.MeshStandardMaterial({ color: colA, roughness: 0.78 })
-        );
-        blanket.position.y = 0.42;
-        const pillow = new THREE.Mesh(
-          new THREE.BoxGeometry(0.76, 0.14, 0.42),
-          new THREE.MeshStandardMaterial({ color: colB, roughness: 0.72 })
-        );
-        pillow.position.set(0, 0.5, -zSign * 0.52);
-        bench.add(seat, blanket, pillow);
-        bench.position.set(cx, 0, 0);
-        chaletSet.add(bench);
+    chaletSet.position.set(ux, 0, uz);
+    chaletSet.rotation.y = rotY;
+    decorGroup.add(chaletSet);
+    decorObstacles.push({
+      id,
+      kind: 'box',
+      cx: ux,
+      cz: uz,
+      halfW: 2.15,
+      halfD: 1.45,
+      rotY,
+      label: 'ศาลาพักริมหาด',
+    });
+  };
+
+  if (isRingRoad) {
+    // 6 Coastal Rest Gazebos distributed along South & SW curved shore (clear of Hero Plazas & Forest Clusters)
+    const coastalGazebos: ReadonlyArray<[number, number, number]> = [
+      [-69.0, 17.5, 1.15],
+      [-62.5, 35.0, 0.72],
+      [-38.0, 48.5, 0.24],
+      [-4.0, 49.5, 0.0],
+      [36.5, 48.5, -0.22],
+      [58.5, 37.5, -0.62],
+    ];
+    coastalGazebos.forEach(([gx, gz, gRot], gi) => {
+      const [colA, colB] = skiPalette[gi % skiPalette.length];
+      buildRestGazeboSet(gx, gz, gRot, colA, colB, `decor_gazebo_shore_${gi}`);
+    });
+  } else {
+    [-1, 1].forEach((zSign, sideIdx) => {
+      [islandCenterX - spanHalfW * 0.62, islandCenterX, islandCenterX + spanHalfW * 0.62].forEach((ux, uIdx) => {
+        const [colA, colB] = skiPalette[(uIdx + sideIdx) % skiPalette.length];
+        const gazeboZ = zSign < 0 ? northGazeboZ : southGazeboZ;
+        buildRestGazeboSet(ux, gazeboZ, 0, colA, colB, `decor_gazebo_${sideIdx}_${uIdx}`);
       });
 
-      chaletSet.position.set(ux, 0, zSign * beachOuterZ);
-      decorGroup.add(chaletSet);
-    });
-
-    // Niseko Ski & Snowboard Rack planted in the snow!
-    const snowboard = new THREE.Group();
-    const boardMesh = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.32, 1.75, 8, 14),
-      new THREE.MeshStandardMaterial({ color: sideIdx === 0 ? 0x0ea5e9 : 0xf43f5e, roughness: 0.25 })
-    );
-    boardMesh.scale.set(1, 1, 0.18);
-    boardMesh.position.y = 1.1;
-    boardMesh.castShadow = true;
-    [-0.55, 0.55].forEach((sx) => {
-      const ski = new THREE.Mesh(
-        new THREE.BoxGeometry(0.14, 2.15, 0.05),
-        new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3 })
+      // Niseko Ski & Snowboard Rack planted in the snow!
+      const rackZ = zSign < 0 ? northGazeboZ - 1.4 : southGazeboZ + 1.4;
+      const bunnyZ = zSign < 0 ? northGazeboZ + 1.2 : southGazeboZ - 1.2;
+      const snowboard = new THREE.Group();
+      const boardMesh = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.32, 1.75, 8, 14),
+        new THREE.MeshStandardMaterial({ color: sideIdx === 0 ? 0x0ea5e9 : 0xf43f5e, roughness: 0.25 })
       );
-      ski.position.set(sx, 1.08, 0);
-      ski.rotation.z = sx * 0.08;
-      snowboard.add(ski);
-    });
-    snowboard.add(boardMesh);
-    snowboard.position.set(
-      islandCenterX + (sideIdx === 0 ? -spanHalfW * 0.32 : spanHalfW * 0.32),
-      0,
-      zSign * (beachOuterZ + 1.4)
-    );
-    snowboard.rotation.y = sideIdx === 0 ? -0.25 : 0.25;
-    decorGroup.add(snowboard);
-
-    // Cute Japanese Yuki-Usagi (กระต่ายหิมะตาสีแดง หูใบไม้) sitting on the snow
-    const yukiBunny = new THREE.Group();
-    const bBody = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 10), snowCapMat);
-    bBody.scale.set(1, 0.78, 1.25);
-    bBody.position.y = 0.24;
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 });
-    [-0.12, 0.12].forEach((ex) => {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.28, 6), leafMat);
-      ear.position.set(ex, 0.52, -0.05);
-      ear.rotation.x = -0.5;
-      yukiBunny.add(ear);
-      const berryEye = new THREE.Mesh(
-        new THREE.SphereGeometry(0.035, 6, 6),
-        new THREE.MeshBasicMaterial({ color: 0xdc2626 })
+      boardMesh.scale.set(1, 1, 0.18);
+      boardMesh.position.y = 1.1;
+      boardMesh.castShadow = true;
+      [-0.55, 0.55].forEach((sx) => {
+        const ski = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 2.15, 0.05),
+          new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3 })
+        );
+        ski.position.set(sx, 1.08, 0);
+        ski.rotation.z = sx * 0.08;
+        snowboard.add(ski);
+      });
+      snowboard.add(boardMesh);
+      snowboard.position.set(
+        islandCenterX + (sideIdx === 0 ? -spanHalfW * 0.32 : spanHalfW * 0.32),
+        0,
+        rackZ
       );
-      berryEye.position.set(ex * 0.85, 0.32, 0.36);
-      yukiBunny.add(berryEye);
+      snowboard.rotation.y = sideIdx === 0 ? -0.25 : 0.25;
+      decorGroup.add(snowboard);
+
+      const yukiBunny = new THREE.Group();
+      const bBody = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 10), snowCapMat);
+      bBody.scale.set(1, 0.78, 1.25);
+      bBody.position.y = 0.24;
+      const leafMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 });
+      [-0.12, 0.12].forEach((ex) => {
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.28, 6), leafMat);
+        ear.position.set(ex, 0.52, -0.05);
+        ear.rotation.x = -0.5;
+        yukiBunny.add(ear);
+        const berryEye = new THREE.Mesh(
+          new THREE.SphereGeometry(0.035, 6, 6),
+          new THREE.MeshBasicMaterial({ color: 0xdc2626 })
+        );
+        berryEye.position.set(ex * 0.85, 0.32, 0.36);
+        yukiBunny.add(berryEye);
+      });
+      yukiBunny.add(bBody);
+      yukiBunny.position.set(
+        islandCenterX + (sideIdx === 0 ? spanHalfW * 0.32 : -spanHalfW * 0.32),
+        0.02,
+        bunnyZ
+      );
+      decorGroup.add(yukiBunny);
     });
-    yukiBunny.add(bBody);
-    yukiBunny.position.set(
-      islandCenterX + (sideIdx === 0 ? spanHalfW * 0.32 : -spanHalfW * 0.32),
-      0.02,
-      zSign * (beachOuterZ - 1.2)
-    );
-    decorGroup.add(yukiBunny);
-  });
+  }
 
   // 7. Right Side: Winged Golden & Ice-Crystal Finish Arch + Twin Winged Trophies
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72 });
@@ -10083,7 +10635,7 @@ export function buildFantasyArenaDecor(
     roughness: 0.22,
   });
 
-  const pillarSpan = trackWidth / 2 + 0.9;
+  const pillarSpan = isRingRoad ? 10.0 : trackWidth / 2 + 0.9;
   [-pillarSpan, pillarSpan].forEach((pz) => {
     const base = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 1.3), stoneMat);
     base.position.set(0, 0.45, pz);
@@ -10135,9 +10687,17 @@ export function buildFantasyArenaDecor(
   finishSign.position.set(0, 7.9, 0);
   archGroup.add(finishSign);
 
+  const portalGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.52,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  setMaterialOutline(portalGlowMat, false);
   const portalGlow = new THREE.Mesh(
     new THREE.RingGeometry(0.8, trackWidth * 0.42, 32),
-    new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.52, side: THREE.DoubleSide })
+    portalGlowMat
   );
   portalGlow.rotation.x = -Math.PI / 2;
   portalGlow.position.set(0, 0.22, 0);
@@ -10160,13 +10720,28 @@ export function buildFantasyArenaDecor(
       tGroup.add(tw);
     });
     tGroup.add(tPedestal, tSnow, cupStem, cupBowl);
-    tGroup.position.set(-0.6, 0, side * (pillarSpan + 1.85));
+    tGroup.position.set(isRingRoad ? -2.5 : -0.6, 0, side * (isRingRoad ? 10.5 : pillarSpan + 1.85));
     archGroup.add(tGroup);
   });
 
+  const finishArchAngle = Math.atan2(-finishTan.z, finishTan.x);
   archGroup.position.set(finishPt.x, 0, finishPt.z);
-  archGroup.rotation.y = Math.atan2(-finishTan.z, finishTan.x);
+  archGroup.rotation.y = finishArchAngle;
   decorGroup.add(archGroup);
+
+  // Colliders for left & right finish arch pillars (Circle r: 0.8)
+  [-pillarSpan, pillarSpan].forEach((pz, pIdx) => {
+    const wx = finishPt.x + pz * Math.sin(finishArchAngle);
+    const wz = finishPt.z + pz * Math.cos(finishArchAngle);
+    decorObstacles.push({
+      id: `decor_finish_pillar_${pIdx}`,
+      kind: 'circle',
+      cx: wx,
+      cz: wz,
+      radius: 0.8,
+      label: 'เสาซุ้มเส้นชัย',
+    });
+  });
 
   // 8. Giant Frosted Golden Dumbbell Monument near Finish Side
   const propDumbbellGroup = new THREE.Group();
@@ -10186,15 +10761,37 @@ export function buildFantasyArenaDecor(
     propDumbbellGroup.add(plate);
   });
   propDumbbellGroup.add(barMesh);
-  propDumbbellGroup.position.set(tEndX - 1.8, 0.95, -(trackWidth / 2 + 2.9));
-  propDumbbellGroup.rotation.y = 0.42;
+  const dumbbellX = isRingRoad ? 25.8 : tEndX - 1.8;
+  const dumbbellZ = isRingRoad ? 9.8 : -(trackWidth / 2 + 2.9);
+  const dumbbellRotY = isRingRoad ? -0.35 : 0.42;
+  propDumbbellGroup.position.set(dumbbellX, 0.95, dumbbellZ);
+  propDumbbellGroup.rotation.y = dumbbellRotY;
   decorGroup.add(propDumbbellGroup);
+  decorObstacles.push({
+    id: 'decor_giant_dumbbell',
+    kind: 'box',
+    cx: dumbbellX,
+    cz: dumbbellZ,
+    halfW: 1.8,
+    halfD: 1.05,
+    rotY: dumbbellRotY,
+    label: 'ดัมเบลทองยักษ์',
+  });
 
-  // 9. Sapporo Snow Festival Crystal Ice Sculpture Monument (แลนด์มาร์กใจกลางลานกีฬาฮอกไกโด 2×2)
+  // 9. Hero Sapporo Snow Festival Crystal Ice Sculpture Monument (ใจกลางลานกีฬา 2×2 — ฐานแปดเหลี่ยม r: 5.2, H ~12)
   {
     const plazaCenterX = sportsCourtyardX;
     const iceMonument = new THREE.Group();
-    iceMonument.position.set(plazaCenterX, 0.02, 0);
+    iceMonument.position.set(plazaCenterX, 0.0, 0);
+    if (isRingRoad) {
+      iceMonument.scale.set(1.42, 1.65, 1.42); // outer octagonal plinth 3.7 * 1.42 = 5.25 ≈ 5.2 (Circle Collider r: 5.0)
+      iceMonument.add(
+        createSoftContactShadowMesh(4.1, 4.1, {
+          y: CONTACT_SHADOW_DEFAULT_Y / 1.65,
+          opacity: 0.34,
+        })
+      );
+    }
 
     const crystalSculptMat = new THREE.MeshStandardMaterial({
       color: 0xbae6fd,
@@ -10320,16 +10917,21 @@ export function buildFantasyArenaDecor(
     decorGroup.add(iceMonument);
 
     // 4 Otaru Vintage Gas Lamps & Snow-Candle Domes illuminating the 2×2 Sports Courtyard
+    const lampSpan = isRingRoad ? 4.9 : 3.7;
     [
-      [-3.7, -3.7],
-      [3.7, -3.7],
-      [-3.7, 3.7],
-      [3.7, 3.7],
+      [-lampSpan, -lampSpan],
+      [lampSpan, -lampSpan],
+      [-lampSpan, lampSpan],
+      [lampSpan, lampSpan],
     ].forEach(([lx, lz]) => {
-      buildOtaruGasLamp(plazaCenterX + lx, lz, 0.92);
+      buildOtaruGasLamp(plazaCenterX + lx, lz, isRingRoad ? 1.15 : 0.92);
       buildSnowCandleDome(plazaCenterX + lx * 0.72, lz * 0.92);
     });
   }
+
+  // Upgrade all architectural decor, pines, snowmen, stalls, gazebos, arch & trophies to Hand-Painted Toon
+  // while preserving explicit outline:false on ocean, snow shelves, foam rings, Onsen water & portal glow.
+  convertGroupToStylizedToon(decorGroup, { outline: true });
 
   return {
     decorGroup,
@@ -10340,6 +10942,7 @@ export function buildFantasyArenaDecor(
     palmCrowns,
     otaruLamps,
     onsenSteamPuffs,
+    decorObstacles,
   };
 }
 

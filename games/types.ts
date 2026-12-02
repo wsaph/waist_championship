@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import type React from 'react';
 import type { QualityMode, ResolvedQualityTier } from '@/engine/scene/scene_manager';
+import type { IslandTagLayoutManager } from '@/engine/scene/tag_layout_manager';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 
 export type GameId =
@@ -76,6 +77,16 @@ export interface GameActiveSession {
   targetName?: string;
 }
 
+export interface SportsZonePlacementOverride {
+  x: number;
+  z: number;
+  rotY?: number;
+  proximityRadius?: number;
+  scaleX?: number;
+  scaleY?: number;
+  scaleZ?: number;
+}
+
 export interface GameIslandZoneContext {
   scene: THREE.Scene;
   labelsContainer: HTMLElement;
@@ -85,6 +96,7 @@ export interface GameIslandZoneContext {
   islandD: number;
   sportsPlazaX: number;
   sportsPlazaBackX?: number;
+  zoneOverrides?: Partial<Record<'volleyball' | 'soccer' | 'sumo' | 'taekwondo', SportsZonePlacementOverride>>;
   getPlayers: () => GamePlayerSummary[];
   getLiveLobby: (gameId: GameId) => GameLobbyBroadcastInfo | null;
   getWalkingSpectatorId: () => number | null;
@@ -106,6 +118,8 @@ export interface GameIslandZoneFrame {
   camera: THREE.PerspectiveCamera;
   viewportWidth: number;
   viewportHeight: number;
+  minVisibleY?: number;
+  tagLayout?: IslandTagLayoutManager;
 }
 
 export interface GameIslandZoneInstance {

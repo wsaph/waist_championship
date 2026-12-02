@@ -37,9 +37,9 @@ function randomSafeBeachPosition(): { x: number; z: number } {
     const z = Number((side * (8.4 + Math.random() * 5.6)).toFixed(2)); // นอกลู่วิ่ง 7 เลน ไม่ชนบ่อออนเซ็นหรือซุ้มร้านค้า
     return { x, z };
   }
-  const x = Number(((Math.random() - 0.5) * 28).toFixed(2)); // [-14, +14]
+  const x = Number(((Math.random() - 0.5) * 44).toFixed(2)); // [-22, +22] ตามขอบลู่วิ่งหลัก & ถนนวงแหวน
   const side = Math.random() < 0.5 ? -1 : 1;
-  const z = Number((side * (9.5 + Math.random() * 6.5)).toFixed(2)); // นอกลู่วิ่ง บนหาดทรายทั้งสองฝั่ง
+  const z = Number((side * (11.0 + Math.random() * 7.5)).toFixed(2)); // Z = ±(11.0..18.5)
   return { x, z };
 }
 

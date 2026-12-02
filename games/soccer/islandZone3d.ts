@@ -1,25 +1,32 @@
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
+import { convertGroupToStylizedToon, setMaterialOutline } from '@/engine/scene/toon_art_system';
 import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createSoccerIslandZone(
   ctx: GameIslandZoneContext
 ): GameIslandZoneInstance {
-  const rawPitchZ = 10.5;
+  const ov = ctx.zoneOverrides?.soccer;
+  const rawPitchZ = ov ? ov.z : 10.5;
   const penaltyPitchPos = new THREE.Vector3(
-    ctx.sportsPlazaX,
+    ov ? ov.x : ctx.sportsPlazaX,
     0.08,
-    Math.max(-(ctx.islandD / 2 - 6.2), Math.min(ctx.islandD / 2 - 6.2, rawPitchZ))
+    ov ? rawPitchZ : Math.max(-(ctx.islandD / 2 - 6.2), Math.min(ctx.islandD / 2 - 6.2, rawPitchZ))
   );
   const penaltyPitchGroup = new THREE.Group();
   penaltyPitchGroup.position.copy(penaltyPitchPos);
+  if (ov && (ov.scaleX || ov.scaleY || ov.scaleZ)) {
+    penaltyPitchGroup.scale.set(ov.scaleX ?? 1, ov.scaleY ?? 1, ov.scaleZ ?? 1);
+  }
 
-  // Frosted snow apron border matching Volleyball's 13.6 × 8.6 stadium footprint
+  // Frosted snow apron border matching Volleyball's stadium footprint
   const snowApron = new THREE.Mesh(
     new THREE.BoxGeometry(14.1, 0.08, 9.1),
     new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78 })
   );
+  setMaterialOutline(snowApron.material, false);
   snowApron.position.y = 0.04;
   snowApron.receiveShadow = true;
   penaltyPitchGroup.add(snowApron);
@@ -29,6 +36,7 @@ export function createSoccerIslandZone(
     new THREE.BoxGeometry(13.6, 0.14, 8.6),
     new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.78 })
   );
+  setMaterialOutline(penTurf.material, false);
   penTurf.position.y = 0.07;
   penTurf.receiveShadow = true;
   penaltyPitchGroup.add(penTurf);
@@ -252,6 +260,7 @@ export function createSoccerIslandZone(
   penBallMascot.position.set(0, 0.62, 0);
   penBallMascot.castShadow = true;
   penaltyPitchGroup.add(penBallMascot);
+  convertGroupToStylizedToon(penaltyPitchGroup, { outline: true });
 
   const actorShowcase = createIslandActorShowcaseController(
     penaltyPitchGroup,
@@ -287,8 +296,8 @@ export function createSoccerIslandZone(
     gameId: 'soccer',
     group: penaltyPitchGroup,
     position: penaltyPitchPos,
-    proximityRadius: 6.8,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight }) => {
+    proximityRadius: ov?.proximityRadius ?? 6.8,
+    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveFb = ctx.getLiveLobby('soccer');
       const isPenaltyMode = liveFb?.mode === 'penalty';
 
@@ -342,22 +351,22 @@ export function createSoccerIslandZone(
       if (nextTagSig !== renderedTagSig) {
         renderedTagSig = nextTagSig;
         if (liveFb?.status === 'started') {
-          const modeLbl = liveFb.mode === 'penalty' ? 'ดวลจุดโทษ' : 'โกลหนู 3v3';
+          const modeLbl = liveFb.mode === 'penalty' ? 'จุดโทษ' : '3v3';
           penaltyTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 text-white border-2 border-amber-200 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🔒 สนามบอลกำลังแข่ง ${modeLbl} (${liveFb.scoreLeft ?? 0} : ${liveFb.scoreRight ?? 0}) • คลิกดูผู้เล่น!
+            <div class="player-tag-pill player-tag-pill--live">
+              🔒 ⚽ ฟุตบอล ${liveFb.scoreLeft ?? 0}:${liveFb.scoreRight ?? 0}<span class="tag-detail"> • ${modeLbl} คลิกดู!</span>
             </div>
           `;
         } else if (liveFb?.status === 'waiting') {
           penaltyTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-emerald-300 via-lime-200 to-amber-300 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🟢 ห้องรอฟุตบอลโกลหนู (${liveFb.count}/${liveFb.max} คน) • เดินเข้าสนามเพื่อร่วมแมตช์!
+            <div class="player-tag-pill player-tag-pill--waiting">
+              🟢 ⚽ ฟุตบอล (${liveFb.count}/${liveFb.max})<span class="tag-detail"> • โกลหนู 3v3</span>
             </div>
           `;
         } else {
           penaltyTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-emerald-400 via-green-300 to-amber-300 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              ⚽🏟️ สนามฟุตบอลโกลหนู 3v3 (สูงสุด 6 คน!) &amp; ดวลจุดโทษ!
+            <div class="player-tag-pill">
+              ⚽ ฟุตบอล 3v3<span class="tag-detail"> • ดวลจุดโทษ</span>
             </div>
           `;
         }
@@ -398,23 +407,42 @@ export function createSoccerIslandZone(
         });
       }
 
-      tempProj.set(penaltyPitchPos.x, penaltyPitchPos.y + 3.6, penaltyPitchPos.z);
-      tempProj.project(camera);
-      if (tempProj.z < 1) {
-        penaltyTagEl.style.setProperty(
-          '--tag-x',
-          `${((tempProj.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-        );
-        penaltyTagEl.style.setProperty(
-          '--tag-y',
-          `${((-tempProj.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-        );
-        penaltyTagEl.style.opacity = '1';
+      const soccerTagY = penaltyPitchPos.y + 3.8 * (ov?.scaleY ?? 1);
+      if (tagLayout) {
+        const isLive = Boolean(liveFb && (liveFb.status === 'started' || liveFb.status === 'waiting'));
+        tagLayout.submit({
+          el: penaltyTagEl,
+          worldX: penaltyPitchPos.x,
+          worldY: soccerTagY,
+          worldZ: penaltyPitchPos.z,
+          category: isLive ? 'sports_live' : 'sports',
+          fullWidth: 185,
+          compactWidth: 102,
+          height: 28,
+          nearWalkerRadius: 12,
+        });
       } else {
-        penaltyTagEl.style.opacity = '0';
+        projectAndPositionFloatingTag({
+          tagEl: penaltyTagEl,
+          worldX: penaltyPitchPos.x,
+          worldY: soccerTagY,
+          worldZ: penaltyPitchPos.z,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          minVisibleY,
+          tempVec: tempProj,
+        });
       }
 
-      actorShowcase.projectLabels(penaltyPitchPos, camera, viewportWidth, viewportHeight, 2.2);
+      actorShowcase.projectLabels(
+        penaltyPitchPos,
+        camera,
+        viewportWidth,
+        viewportHeight,
+        2.2,
+        minVisibleY
+      );
     },
     dispose: () => {
       actorShowcase.dispose();

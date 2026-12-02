@@ -32,6 +32,7 @@ import {
   type TeamSide,
 } from '@/engine/physics/volleyball_2d_physics';
 import { CanvasFxState, renderVolleyballCanvas } from '@/engine/scene/volleyball_2d_renderer';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   ACTION_GRACE_BUFFER_MS,
   ClientStateInterpolator,
@@ -46,6 +47,7 @@ import {
   type NetStateSnapshot,
   type PresencePlayer,
   type ResolvedLobbyState,
+  type RoomNetworkMetrics,
   type StartMatchPacket,
 } from '@/network/realtime_sync';
 import {
@@ -379,6 +381,11 @@ export function PikachuVolleyballGame({
   const [transportKind, setTransportKind] = useState<'supabase' | 'local_tab'>(
     isSupabaseConfigured() ? 'supabase' : 'local_tab'
   );
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
   const [copiedCode, setCopiedCode] = useState(false);
   const [alerts, setAlerts] = useState<RoomAlertToast[]>([]);
 
@@ -406,6 +413,7 @@ export function PikachuVolleyballGame({
   const interpolatorRef = useRef<ClientStateInterpolator>(new ClientStateInterpolator());
   const localInputRef = useRef<PlayerInput>({ ...EMPTY_PLAYER_INPUT });
   const guestInputsBySlotRef = useRef<Partial<Record<PlayerSlot, PlayerInput>>>({});
+  const guestAckSeqRef = useRef<Partial<Record<PlayerSlot, number>>>({});
   const guestWatchdogRef = useRef<GuestInputWatchdog<PlayerSlot, PlayerInput>>(
     new GuestInputWatchdog()
   );
@@ -595,6 +603,7 @@ export function PikachuVolleyballGame({
       matchSavedRef.current = false;
       rewardClaimedRef.current = false;
       guestInputsBySlotRef.current = {};
+      guestAckSeqRef.current = {};
       localInputRef.current = { ...EMPTY_PLAYER_INPUT };
       roomCtrlRef.current?.resetSentInputState();
       interpolatorRef.current.reset();
@@ -640,6 +649,7 @@ export function PikachuVolleyballGame({
     activeMatchUidRef.current = '';
     matchStateRef.current = null;
     guestInputsBySlotRef.current = {};
+    guestAckSeqRef.current = {};
     guestWatchdogRef.current.clear();
     guestGraceBufferRef.current = {};
     localInputRef.current = { ...EMPTY_PLAYER_INPUT };
@@ -693,6 +703,8 @@ export function PikachuVolleyballGame({
     const ctrl = new VolleyballRoomController({
       roomCode,
       initialMode: preferredCreateMode,
+      isMatchActive: () => screenRef.current === 'playing' && !isPracticeRef.current,
+      getRoomStatus: () => (screenRef.current === 'playing' ? 'playing' : 'waiting'),
       me: {
         clientId: clientIdRef.current,
         userId: currentUserId,
@@ -770,6 +782,12 @@ export function PikachuVolleyballGame({
           if (!expectedCid || expectedCid === pkt.clientId) {
             const nowPerf = performance.now();
             guestInputsBySlotRef.current[pkt.slot] = pkt.inp;
+            if (typeof pkt.seq === 'number' && pkt.seq > 0) {
+              guestAckSeqRef.current[pkt.slot] = Math.max(
+                guestAckSeqRef.current[pkt.slot] ?? 0,
+                pkt.seq
+              );
+            }
             guestWatchdogRef.current.record(pkt.slot, pkt.inp, nowPerf);
             if (pkt.inp.jump || pkt.inp.action) {
               const prevBuf = guestGraceBufferRef.current[pkt.slot] || {
@@ -827,6 +845,13 @@ export function PikachuVolleyballGame({
         },
         onConnectionStatus: (_connected, transport) => {
           setTransportKind(transport);
+        },
+        onPingUpdate: (metrics) => {
+          setLivePing(metrics);
+          interpolatorRef.current.setNetworkMetrics({
+            rttMs: metrics.rttMs ?? undefined,
+            jitterMs: metrics.jitterMs,
+          });
         },
       },
     });
@@ -1032,7 +1057,13 @@ export function PikachuVolleyballGame({
           ) {
             lastBroadcastPerfMs = nowPerfMs;
             netSeq += 1;
-            const packet = packNetState(st, netSeq, pendingBroadcastEvents);
+            const packet = packNetState(
+              st,
+              netSeq,
+              pendingBroadcastEvents,
+              clientIdRef.current,
+              guestAckSeqRef.current as Record<string, number>
+            );
             roomCtrlRef.current.broadcastHostState(packet);
             pendingBroadcastEvents = {};
           }
@@ -1040,10 +1071,11 @@ export function PikachuVolleyballGame({
           pendingBroadcastEvents = {};
         }
       } else {
-        // Guest: 60 FPS Client-Side Prediction for Local Player + Smooth Reconciliation & Lerp!
+        // Guest: 60 FPS Client-Side Prediction for Local Player + ackSeq Replay Reconciliation & Ring-Buffer Lerp!
         const dived = interpolatorRef.current.applyInterpolated(st, nowPerfMs, rawDt, {
           slot: myActiveSlotRef.current,
           input: localInputRef.current,
+          inputSeq: roomCtrlRef.current?.getLastInputSeq(),
         });
         if (dived) {
           playVolleyballSfx('dive', mutedRef.current);
@@ -1592,6 +1624,7 @@ export function PikachuVolleyballGame({
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-950 border border-emerald-400 text-emerald-300">
                       {transportKind === 'supabase' ? '🟢 Presence Live' : '🟡 Local Tab Sync'}
                     </span>
+                    <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
                   </div>
                   <p className="text-[11px] text-slate-300 font-semibold">
                     เลือกสล็อตทีมฟ้า (P1, P2) หรือทีมแดง (P3, P4) แล้วกด Ready!
@@ -1961,6 +1994,9 @@ export function PikachuVolleyballGame({
 
             {/* Right Controls */}
             <div className="flex items-center gap-1.5">
+              {!isPracticeMatch && (
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+              )}
               <span className="hidden md:inline-block px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-[11px] font-extrabold text-amber-300">
                 {isPracticeMatch ? `🤖 ซ้อม ${activeMode}` : `ห้อง #${roomCode} • ${myActiveSlot}`}
               </span>

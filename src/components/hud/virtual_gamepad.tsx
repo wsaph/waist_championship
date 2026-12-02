@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { globalInputManager, type InputManager } from '@/engine/core/input_manager';
+import type { IslandContextAction } from '@/src/components/hud/island_proximity_hud';
 import type { VirtualGamepadLayoutMode } from '@/types/game_types';
 
 export interface VirtualGamepadProps {
@@ -9,6 +10,10 @@ export interface VirtualGamepadProps {
   mode?: Exclude<VirtualGamepadLayoutMode, 'hidden'>;
   inputManager?: InputManager;
   showPortraitHint?: boolean;
+  /** Play-Together contextual primary action docked onto the big golden right-hand button (island mode). */
+  primaryAction?: IslandContextAction | null;
+  /** Secondary contextual targets rendered as a single compact chip row right above the right action arc. */
+  secondaryActions?: readonly IslandContextAction[];
   /** Optional direct callbacks (used by 3v3 Soccer modal or Island quick actions) */
   onMoveChange?: (moveX: number, moveZ: number) => void;
   onPassPress?: () => void;
@@ -19,10 +24,19 @@ export interface VirtualGamepadProps {
   onEmotePress?: () => void;
 }
 
+const CHIP_ACCENT_CLASS: Record<NonNullable<IslandContextAction['accent']>, string> = {
+  gold: 'bg-amber-950/90 border-amber-300 text-amber-100',
+  emerald: 'bg-emerald-950/90 border-emerald-300 text-emerald-100',
+  sky: 'bg-sky-950/90 border-sky-300 text-sky-100',
+  rose: 'bg-rose-950/90 border-rose-300 text-rose-100',
+  purple: 'bg-purple-950/90 border-fuchsia-300 text-fuchsia-100',
+};
+
 /**
- * Multi-Touch Translucent SVG Virtual Gamepad for iPad & Mobile (`virtual_gamepad.tsx`):
+ * Multi-Touch Translucent SVG Virtual Gamepad for Mobile, iPad, and iPad Pro 12.9" (`virtual_gamepad.tsx`):
  * - Left: 360° SVG Analog Joystick (`data-joystick-zone="true"` so right-side touch rotates 3D camera freely)
- * - Right: Ergonomic SVG Action Arc (`island` mode: วิ่งไว / ท่าทาง / โต้ตอบ, `soccer` mode: ส่งบอล / สปรินต์-สไลด์ / ยิงประตู)
+ * - Right: Play-Together style Contextual Golden Primary Action + curved secondary buttons (`วิ่งไว` / `ท่าทาง`)
+ *   + single compact chip row for secondary targets (never floating across center 3D screen).
  * - Feeds `input_manager.ts` imperatively via refs — ZERO React `useState` updates during 60 FPS stick dragging!
  */
 export function VirtualGamepad({
@@ -30,6 +44,8 @@ export function VirtualGamepad({
   mode = 'soccer',
   inputManager = globalInputManager,
   showPortraitHint,
+  primaryAction = null,
+  secondaryActions = [],
   onMoveChange,
   onPassPress,
   onShootChargeStart,
@@ -145,6 +161,8 @@ export function VirtualGamepad({
     emitStickAxes(0, 0);
   };
 
+  const visibleSecondaryChips = secondaryActions.slice(0, 3);
+
   return (
     <>
       {shouldCheckPortrait && isPortrait && !dismissedRotateHint && (
@@ -167,11 +185,7 @@ export function VirtualGamepad({
 
       {visible && (
         <div
-          className={`fixed ${
-            mode === 'island'
-              ? 'bottom-[74px] md:bottom-5 xl:hidden'
-              : 'bottom-3 sm:bottom-5'
-          } inset-x-3 sm:inset-x-7 pb-safe z-30 flex items-end justify-between pointer-events-none select-none touch-none`}
+          className="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-6 pb-safe z-30 flex items-end justify-between pointer-events-none select-none touch-none"
           style={{ touchAction: 'none' }}
         >
           {/* LEFT: 360° SVG Analog Thumb Joystick (isolated from right-screen camera drag) */}
@@ -181,7 +195,7 @@ export function VirtualGamepad({
             onPointerMove={handleJoyMove}
             onPointerUp={handleJoyEnd}
             onPointerCancel={handleJoyEnd}
-            className="pointer-events-auto relative w-28 h-28 sm:w-32 sm:h-32 touch-none select-none cursor-grab active:cursor-grabbing"
+            className="pointer-events-auto relative w-28 h-28 sm:w-32 sm:h-32 touch-none select-none cursor-grab active:cursor-grabbing shrink-0"
           >
             <svg viewBox="0 0 120 120" className="w-full h-full overflow-visible pointer-events-none">
               <defs>
@@ -247,145 +261,173 @@ export function VirtualGamepad({
             </svg>
           </div>
 
-          {/* RIGHT: Ergonomic SVG Action Arc */}
+          {/* RIGHT: Ergonomic Action Arc (+ Play Together Contextual Primary & Secondary Row in Island Mode) */}
           {mode === 'island' ? (
-            <div
-              data-joystick-zone="true"
-              className="pointer-events-auto relative w-40 h-28 touch-none select-none"
-            >
-              {/* Sprint Hold Button */}
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  sprintPointerIdRef.current = e.pointerId;
-                  setIsSprintingVisual(true);
-                  inputManager.setActionButton('sprint', true);
-                  onSprintOrTackleChange?.(true, true);
-                }}
-                onPointerUp={(e) => {
-                  if (sprintPointerIdRef.current !== e.pointerId) return;
-                  sprintPointerIdRef.current = null;
-                  setIsSprintingVisual(false);
-                  inputManager.setActionButton('sprint', false);
-                  onSprintOrTackleChange?.(false, false);
-                }}
-                onPointerCancel={(e) => {
-                  if (sprintPointerIdRef.current !== e.pointerId) return;
-                  sprintPointerIdRef.current = null;
-                  setIsSprintingVisual(false);
-                  inputManager.setActionButton('sprint', false);
-                  onSprintOrTackleChange?.(false, false);
-                }}
-                className={`absolute left-3 top-0 w-13 h-13 rounded-full flex flex-col items-center justify-center cursor-pointer transition ${
-                  isSprintingVisual ? 'scale-95 brightness-110' : ''
-                }`}
-              >
-                <svg viewBox="0 0 56 56" className="w-13 h-13 pointer-events-none">
-                  <circle
-                    cx="28"
-                    cy="28"
-                    r="25"
-                    fill={isSprintingVisual ? 'rgba(6,182,212,0.95)' : 'rgba(14,116,144,0.84)'}
-                    stroke="#bae6fd"
-                    strokeWidth="2.5"
-                  />
-                  <path d="M31 13 L18 30 H27 L25 43 L38 26 H29 Z" fill="#fde047" />
-                </svg>
-                <span className="absolute -bottom-3 text-[10px] font-extrabold text-slate-950 bg-white/90 px-1.5 rounded shadow">
-                  วิ่งไว
-                </span>
-              </button>
+            <div className="flex flex-col items-end gap-2 pointer-events-none shrink-0">
+              {/* Single compact row of secondary targets right above the right action arc (never floating across center) */}
+              {visibleSecondaryChips.length > 0 && (
+                <div
+                  data-joystick-zone="true"
+                  className="pointer-events-auto flex items-center justify-end gap-1.5 max-w-[min(58vw,290px)] overflow-x-auto pb-0.5"
+                >
+                  {visibleSecondaryChips.map((act) => (
+                    <button
+                      key={act.id}
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        act.onClick();
+                      }}
+                      className={`px-2.5 py-1 rounded-full border text-[10.5px] font-extrabold shadow-lg flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer active:scale-95 transition ${
+                        CHIP_ACCENT_CLASS[act.accent || 'gold']
+                      }`}
+                    >
+                      <span>{act.icon}</span>
+                      <span>{act.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
-              {/* Emote / Radial Activity Button */}
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  inputManager.setActionButton('emote', true);
-                  onEmotePress?.();
-                }}
-                onPointerUp={() => inputManager.setActionButton('emote', false)}
-                onPointerCancel={() => inputManager.setActionButton('emote', false)}
-                className="absolute left-0 bottom-0 w-12 h-12 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition"
-                title="เปลี่ยนท่าทางริมหาด"
+              <div
+                data-joystick-zone="true"
+                className="pointer-events-auto relative w-42 h-30 sm:w-44 sm:h-32 touch-none select-none"
               >
-                <svg viewBox="0 0 52 52" className="w-12 h-12 pointer-events-none">
-                  <circle
-                    cx="26"
-                    cy="26"
-                    r="23"
-                    fill="rgba(88,28,135,0.84)"
-                    stroke="#e9d5ff"
-                    strokeWidth="2.5"
-                  />
-                  <circle cx="26" cy="26" r="11" fill="none" stroke="#fde047" strokeWidth="2.2" />
-                  <circle cx="22" cy="24" r="1.8" fill="#fde047" />
-                  <circle cx="30" cy="24" r="1.8" fill="#fde047" />
-                  <path
-                    d="M21 29 Q26 34 31 29"
-                    fill="none"
-                    stroke="#fde047"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
+                {/* Curved Arc Secondary 1: Sprint Hold Button (Upper-Left of Primary) */}
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    sprintPointerIdRef.current = e.pointerId;
+                    setIsSprintingVisual(true);
+                    inputManager.setActionButton('sprint', true);
+                    onSprintOrTackleChange?.(true, true);
+                  }}
+                  onPointerUp={(e) => {
+                    if (sprintPointerIdRef.current !== e.pointerId) return;
+                    sprintPointerIdRef.current = null;
+                    setIsSprintingVisual(false);
+                    inputManager.setActionButton('sprint', false);
+                    onSprintOrTackleChange?.(false, false);
+                  }}
+                  onPointerCancel={(e) => {
+                    if (sprintPointerIdRef.current !== e.pointerId) return;
+                    sprintPointerIdRef.current = null;
+                    setIsSprintingVisual(false);
+                    inputManager.setActionButton('sprint', false);
+                    onSprintOrTackleChange?.(false, false);
+                  }}
+                  className={`absolute left-5 top-0 w-13 h-13 rounded-full flex flex-col items-center justify-center cursor-pointer transition ${
+                    isSprintingVisual ? 'scale-95 brightness-110' : ''
+                  }`}
+                  title="กดค้างเพื่อวิ่งไว"
+                >
+                  <svg viewBox="0 0 56 56" className="w-13 h-13 pointer-events-none">
+                    <circle
+                      cx="28"
+                      cy="28"
+                      r="25"
+                      fill={isSprintingVisual ? 'rgba(6,182,212,0.95)' : 'rgba(14,116,144,0.86)'}
+                      stroke="#bae6fd"
+                      strokeWidth="2.5"
+                    />
+                    <path d="M31 13 L18 30 H27 L25 43 L38 26 H29 Z" fill="#fde047" />
+                  </svg>
+                  <span className="absolute -bottom-2.5 text-[9.5px] font-extrabold text-slate-950 bg-white/95 px-1.5 rounded-full shadow">
+                    วิ่งไว
+                  </span>
+                </button>
 
-              {/* Primary Interact / Fish / Booth Button */}
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  inputManager.setActionButton('interact', true);
-                  onInteractPress?.();
-                }}
-                onPointerUp={() => inputManager.setActionButton('interact', false)}
-                onPointerCancel={() => inputManager.setActionButton('interact', false)}
-                className="absolute right-0 bottom-1 w-20 h-20 rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition"
-              >
-                <svg viewBox="0 0 84 84" className="w-20 h-20 pointer-events-none">
-                  <circle cx="42" cy="44" r="37" fill="rgba(0,0,0,0.35)" />
-                  <circle cx="42" cy="41" r="37" fill="#10b981" stroke="#ffffff" strokeWidth="3" />
-                  <circle
-                    cx="42"
-                    cy="41"
-                    r="31"
-                    fill="none"
-                    stroke="rgba(255,255,255,0.35)"
-                    strokeWidth="1.5"
-                  />
-                  <text
-                    x="42"
-                    y="38"
-                    textAnchor="middle"
-                    fill="#052e16"
-                    fontSize="16"
-                    fontWeight="900"
-                  >
-                    โต้ตอบ
-                  </text>
-                  <text
-                    x="42"
-                    y="54"
-                    textAnchor="middle"
-                    fill="#ecfdf5"
-                    fontSize="11"
-                    fontWeight="800"
-                  >
-                    ซุ้ม/ตกปลา
-                  </text>
-                </svg>
-              </button>
+                {/* Curved Arc Secondary 2: Emote / Radial Activity Button (Lower-Left of Primary) */}
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    inputManager.setActionButton('emote', true);
+                    onEmotePress?.();
+                  }}
+                  onPointerUp={() => inputManager.setActionButton('emote', false)}
+                  onPointerCancel={() => inputManager.setActionButton('emote', false)}
+                  className="absolute left-0 bottom-1 w-12 h-12 rounded-full flex flex-col items-center justify-center cursor-pointer active:scale-95 transition"
+                  title="เปลี่ยนท่าทางริมหาด"
+                >
+                  <svg viewBox="0 0 52 52" className="w-12 h-12 pointer-events-none">
+                    <circle
+                      cx="26"
+                      cy="26"
+                      r="23"
+                      fill="rgba(88,28,135,0.86)"
+                      stroke="#e9d5ff"
+                      strokeWidth="2.5"
+                    />
+                    <circle cx="26" cy="26" r="11" fill="none" stroke="#fde047" strokeWidth="2.2" />
+                    <circle cx="22" cy="24" r="1.8" fill="#fde047" />
+                    <circle cx="30" cy="24" r="1.8" fill="#fde047" />
+                    <path
+                      d="M21 29 Q26 34 31 29"
+                      fill="none"
+                      stroke="#fde047"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span className="absolute -bottom-2.5 text-[9.5px] font-extrabold text-purple-950 bg-purple-100/95 px-1.5 rounded-full shadow">
+                    ท่าทาง
+                  </span>
+                </button>
+
+                {/* Large Golden Play-Together Contextual Primary Action Button */}
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    inputManager.setActionButton('interact', true);
+                    if (primaryAction) {
+                      primaryAction.onClick();
+                    } else {
+                      onInteractPress?.();
+                    }
+                  }}
+                  onPointerUp={() => inputManager.setActionButton('interact', false)}
+                  onPointerCancel={() => inputManager.setActionButton('interact', false)}
+                  className={`absolute right-0 bottom-0 w-[84px] h-[84px] sm:w-[90px] sm:h-[90px] rounded-full flex flex-col items-center justify-center px-1.5 text-center cursor-pointer active:scale-95 transition ${
+                    primaryAction
+                      ? primaryAction.pulse
+                        ? 'bg-gradient-to-b from-amber-200 via-yellow-400 to-rose-500 text-slate-950 border-[3px] border-white shadow-[0_0_24px_rgba(250,204,21,0.9),0_5px_0_#713f12] animate-pulse'
+                        : 'rpg-btn-gold border-[3px] border-amber-100 shadow-[0_0_18px_rgba(250,204,21,0.6),0_5px_0_#713f12]'
+                      : 'bg-slate-900/80 text-amber-200/80 border-2 border-amber-400/60 shadow-[0_4px_0_#1e1b0a]'
+                  }`}
+                  title={primaryAction ? `${primaryAction.icon} ${primaryAction.label}` : 'โต้ตอบเป้าหมายใกล้ตัว'}
+                >
+                  <span className="text-2xl sm:text-[26px] leading-none drop-shadow">
+                    {primaryAction ? primaryAction.icon : '✋'}
+                  </span>
+                  <span className="font-[family-name:var(--font-kanit)] font-black text-[11px] sm:text-xs leading-tight mt-0.5 max-w-[74px] truncate">
+                    {primaryAction ? primaryAction.label : 'โต้ตอบ'}
+                  </span>
+                  {(primaryAction?.subLabel || !primaryAction) && (
+                    <span
+                      className={`text-[9px] font-extrabold leading-none mt-0.5 max-w-[72px] truncate ${
+                        primaryAction ? 'text-amber-950/85' : 'text-amber-200/65'
+                      }`}
+                    >
+                      {primaryAction?.subLabel || 'เดินเข้าใกล้'}
+                    </span>
+                  )}
+                </button>
+              </div>
             </div>
           ) : (
             <div
               data-joystick-zone="true"
-              className="pointer-events-auto relative w-44 sm:w-48 h-28 sm:h-32 touch-none select-none"
+              className="pointer-events-auto relative w-44 sm:w-48 h-28 sm:h-32 touch-none select-none shrink-0"
             >
               {/* 1. Pass / Call for Pass */}
               <button

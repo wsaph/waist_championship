@@ -1116,6 +1116,26 @@ export function WardrobeShopModal({
     initialRightTab === 'gacha' ? 'shop' : 'species'
   );
   const [mobileSheetCollapsed, setMobileSheetCollapsed] = useState<boolean>(false);
+  const [isSingleTabSheet, setIsSingleTabSheet] = useState<boolean>(false);
+  const singleTabSheetRef = useRef<boolean>(false);
+  const mobileSheetCollapsedRef = useRef<boolean>(false);
+  mobileSheetCollapsedRef.current = mobileSheetCollapsed;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncSheetLayout = () => {
+      const nextSingle = window.innerWidth < 1024 || window.innerHeight > window.innerWidth;
+      singleTabSheetRef.current = nextSingle;
+      setIsSingleTabSheet(nextSingle);
+    };
+    syncSheetLayout();
+    window.addEventListener('resize', syncSheetLayout);
+    window.addEventListener('orientationchange', syncSheetLayout);
+    return () => {
+      window.removeEventListener('resize', syncSheetLayout);
+      window.removeEventListener('orientationchange', syncSheetLayout);
+    };
+  }, [isOpen]);
   const [previewBelly, setPreviewBelly] = useState<number>(1.0);
   const [shopBusyId, setShopBusyId] = useState<string | null>(null);
   const [shopMsg, setShopMsg] = useState<string>('');
@@ -1216,7 +1236,6 @@ export function WardrobeShopModal({
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     const qCfg = getQualityConfig(qualityMode);
-    const isCompactStage = width < 1024;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x7dd3fc);
@@ -1224,14 +1243,37 @@ export function WardrobeShopModal({
 
     const hasMount = effectiveMount && effectiveMount !== 'mount_none';
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 140);
-    // On mobile/iPad portrait (< 1024px), shift camera lookAt lower so the character sits cleanly in the upper 42% above the bottom sheet
-    const targetY = hasMount ? (isCompactStage ? -0.45 : 0.65) : isCompactStage ? -0.55 : 0.45;
-    camera.position.set(
-      0,
-      hasMount ? (isCompactStage ? 2.25 : 2.65) : isCompactStage ? 1.95 : 2.35,
-      hasMount ? (isCompactStage ? 11.4 : 10.4) : isCompactStage ? 10.4 : 9.6
-    );
-    camera.lookAt(0, targetY, 0);
+
+    const resolveCameraFraming = (w: number, h: number, collapsed: boolean) => {
+      const singleSheet = w < 1024 || h > w;
+      if (singleSheet && !collapsed) {
+        // Mobile & iPad Portrait: shift camera lookAt lower so the 3D hero rises cleanly into the upper half above the 38dvh bottom sheet
+        return {
+          lookAtY: hasMount ? -0.78 : -0.92,
+          posY: hasMount ? 2.15 : 1.85,
+          posZ: hasMount ? 11.8 : 10.8,
+        };
+      }
+      if (singleSheet && collapsed) {
+        return {
+          lookAtY: hasMount ? 0.35 : 0.2,
+          posY: hasMount ? 2.45 : 2.15,
+          posZ: hasMount ? 10.8 : 9.8,
+        };
+      }
+      return {
+        lookAtY: hasMount ? 0.65 : 0.45,
+        posY: hasMount ? 2.65 : 2.35,
+        posZ: hasMount ? 10.4 : 9.6,
+      };
+    };
+
+    const initFrame = resolveCameraFraming(width, height, mobileSheetCollapsedRef.current);
+    let currentLookAtY = initFrame.lookAtY;
+    let currentStageW = width;
+    let currentStageH = height;
+    camera.position.set(0, initFrame.posY, initFrame.posZ);
+    camera.lookAt(0, currentLookAtY, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: qCfg.antialias });
     renderer.setSize(width, height);
@@ -1447,8 +1489,14 @@ export function WardrobeShopModal({
       if (!previewContainerRef.current) return;
       const w = previewContainerRef.current.clientWidth || window.innerWidth;
       const h = previewContainerRef.current.clientHeight || window.innerHeight;
+      currentStageW = w;
+      currentStageH = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      const nextFrame = resolveCameraFraming(w, h, mobileSheetCollapsedRef.current);
+      currentLookAtY = nextFrame.lookAtY;
+      camera.position.set(0, nextFrame.posY, nextFrame.posZ);
+      camera.lookAt(0, currentLookAtY, 0);
       renderer.setSize(w, h);
       composer?.setSize(w, h);
     };
@@ -1465,6 +1513,18 @@ export function WardrobeShopModal({
       }
       const delta = Math.min(0.05, clock.getDelta());
       t += delta;
+
+      // Smoothly adjust camera lift when collapsing/expanding the single-tab sheet or rotating iPad
+      const desiredFrame = resolveCameraFraming(
+        currentStageW,
+        currentStageH,
+        mobileSheetCollapsedRef.current
+      );
+      const camLerp = 1 - Math.exp(-8 * delta);
+      camera.position.y += (desiredFrame.posY - camera.position.y) * camLerp;
+      camera.position.z += (desiredFrame.posZ - camera.position.z) * camLerp;
+      currentLookAtY += (desiredFrame.lookAtY - currentLookAtY) * camLerp;
+      camera.lookAt(0, currentLookAtY, 0);
       if (autoSpinRef.current) {
         rotYRef.current += 0.0045;
       }
@@ -1949,8 +2009,12 @@ export function WardrobeShopModal({
           </div>
         </div>
 
-        {/* MOBILE / IPAD PORTRAIT (< lg): Clean 2-tier controls (Spin + Full-View + Save on row 1, 3-col Tab Bar on row 2) */}
-        <div className="lg:hidden mt-auto flex flex-col gap-1.5 pointer-events-none">
+        {/* MOBILE & IPAD PORTRAIT (Single-Tab Sheet Mode): Clean 2-tier controls (Spin + Full-View + Save on row 1, 3-col Tab Bar on row 2) */}
+        <div
+          className={`${
+            isSingleTabSheet ? 'flex' : 'hidden'
+          } mt-auto w-full max-w-2xl mx-auto flex-col gap-1.5 pointer-events-none`}
+        >
           <div className="flex items-center justify-between gap-2 pointer-events-auto">
             <div className="flex items-center gap-1.5">
               <button
@@ -1971,7 +2035,7 @@ export function WardrobeShopModal({
               <button
                 type="button"
                 onClick={() => setMobileSheetCollapsed((v) => !v)}
-                className={`md:hidden px-2.5 py-1.5 rounded-full border-2 flex items-center gap-1 text-[11px] font-extrabold shadow-lg cursor-pointer ${mobileSheetCollapsed
+                className={`px-2.5 py-1.5 rounded-full border-2 flex items-center gap-1 text-[11px] font-extrabold shadow-lg cursor-pointer ${mobileSheetCollapsed
                     ? 'bg-emerald-500 border-emerald-100 text-slate-950'
                     : 'bg-slate-900/90 border-slate-500/80 text-amber-100'
                   }`}
@@ -1984,14 +2048,14 @@ export function WardrobeShopModal({
             <button
               type="button"
               onClick={() => setShowConfirmModal(true)}
-              className="md:hidden rpg-btn-blue px-3.5 py-1.5 rounded-full text-xs font-extrabold cursor-pointer shadow-lg"
+              className="rpg-btn-blue px-3.5 py-1.5 rounded-full text-xs font-extrabold cursor-pointer shadow-lg"
             >
               🚀 บันทึกชุด
             </button>
           </div>
 
-          {/* Full-width 3-Column Mobile Segmented Tab Bar */}
-          <div className="grid md:hidden grid-cols-3 gap-1 rpg-panel rounded-xl p-1 pointer-events-auto shadow-lg">
+          {/* Full-width 3-Column Segmented Tab Bar (Mobile & iPad Portrait) */}
+          <div className="grid grid-cols-3 gap-1 rpg-panel rounded-xl p-1 pointer-events-auto shadow-lg">
             {(
               [
                 { id: 'species', label: '🐾 สายพันธุ์' },
@@ -2019,15 +2083,28 @@ export function WardrobeShopModal({
           </div>
         </div>
 
-        {/* MIDDLE ROW: LEFT STONE PANEL + OPEN SKY CENTER STAGE + RIGHT STONE PANEL */}
+        {/* MIDDLE ROW: Single-Tab Bottom Sheet (max-h-[38dvh]) on Mobile/iPad Portrait OR 3-Column Desktop/Landscape Stage */}
         <div
-          className={`${mobileSheetCollapsed ? 'hidden md:grid' : 'grid'
-            } grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-2.5 lg:gap-4 items-end lg:items-center lg:flex-1 my-1 lg:my-2 min-h-0`}
+          className={`${
+            isSingleTabSheet
+              ? mobileSheetCollapsed
+                ? 'hidden'
+                : 'grid grid-cols-1 w-full max-w-2xl mx-auto gap-2 items-end my-1 min-h-0'
+              : 'grid grid-cols-12 gap-4 items-center flex-1 my-2 min-h-0'
+          }`}
         >
           {/* LEFT PANEL: Carved Stone & Gold Selector (🐾 120 Animals vs 🏰 56 Disney vs 🎌 56 Anime) */}
-          <div className={`${mobileSheetTab === 'species' ? 'flex' : 'hidden'} md:flex lg:col-span-4 xl:col-span-3 rpg-stone-frame rounded-2xl px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-2 sm:pt-2.5 space-y-1.5 sm:space-y-2 pointer-events-auto h-[46dvh] md:h-[46dvh] lg:h-[68dvh] flex-col relative`}>
+          <div
+            className={`${
+              isSingleTabSheet
+                ? mobileSheetTab === 'species'
+                  ? 'flex h-[38dvh] max-h-[38dvh]'
+                  : 'hidden'
+                : 'flex col-span-4 xl:col-span-3 h-[68dvh]'
+            } rpg-stone-frame rounded-2xl px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-2 sm:pt-2.5 space-y-1.5 sm:space-y-2 pointer-events-auto flex-col relative`}
+          >
             <StoneFrameCorners />
-            <div className="hidden md:block">
+            <div className={isSingleTabSheet ? 'hidden' : 'block'}>
               <RpgWingedHeaderPlaque
                 title={
                   leftTab === 'species'
@@ -2648,8 +2725,16 @@ export function WardrobeShopModal({
           </div>
 
           {/* CENTER STAGE: Clean open sky + 360° pill + BMI Card aligned flush with Left & Right panel bottom edges */}
-          <div className={`${mobileSheetTab === 'bmi' ? 'flex' : 'hidden'} lg:flex lg:col-span-4 xl:col-span-6 lg:h-[68dvh] flex-col items-center justify-end lg:min-h-[260px] pointer-events-none relative`}>
-            {/* Floating Compact 360° Spin Pill centered cleanly above BMI Card (Desktop lg+ only; < lg uses pill above sheet) */}
+          <div
+            className={`${
+              isSingleTabSheet
+                ? mobileSheetTab === 'bmi'
+                  ? 'flex max-h-[38dvh] overflow-y-auto'
+                  : 'hidden'
+                : 'flex col-span-4 xl:col-span-6 h-[68dvh] min-h-[260px]'
+            } flex-col items-center justify-end pointer-events-none relative`}
+          >
+            {/* Floating Compact 360° Spin Pill centered cleanly above BMI Card (Desktop landscape only; single-tab sheet uses pill above sheet) */}
             <button
               type="button"
               onClick={() => {
@@ -2658,7 +2743,9 @@ export function WardrobeShopModal({
                 setAutoSpinUi(next);
               }}
               title="เปิด/ปิดหมุนตัวละครอัตโนมัติ 360°"
-              className={`hidden lg:flex pointer-events-auto self-center mb-2 px-3 py-1 rounded-full border-2 items-center gap-1.5 text-xs font-extrabold shadow-lg cursor-pointer transition hover:scale-105 ${autoSpinUi
+              className={`${
+                isSingleTabSheet ? 'hidden' : 'flex'
+              } pointer-events-auto self-center mb-2 px-3 py-1 rounded-full border-2 items-center gap-1.5 text-xs font-extrabold shadow-lg cursor-pointer transition hover:scale-105 ${autoSpinUi
                   ? 'bg-gradient-to-b from-amber-300 to-amber-500 border-amber-100 text-stone-950'
                   : 'bg-slate-900/90 border-amber-400/80 text-amber-200'
                 }`}
@@ -2794,9 +2881,17 @@ export function WardrobeShopModal({
           </div>
 
           {/* RIGHT PANEL: Carved Stone & Gold Props + Vertical Category Sidebar */}
-          <div className={`${mobileSheetTab === 'shop' ? 'flex' : 'hidden'} md:flex lg:col-span-4 xl:col-span-3 rpg-stone-frame rounded-2xl px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-2 sm:pt-2.5 space-y-1.5 sm:space-y-2 pointer-events-auto h-[46dvh] md:h-[46dvh] lg:h-[68dvh] flex-col relative`}>
+          <div
+            className={`${
+              isSingleTabSheet
+                ? mobileSheetTab === 'shop'
+                  ? 'flex h-[38dvh] max-h-[38dvh]'
+                  : 'hidden'
+                : 'flex col-span-4 xl:col-span-3 h-[68dvh]'
+            } rpg-stone-frame rounded-2xl px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-2 sm:pt-2.5 space-y-1.5 sm:space-y-2 pointer-events-auto flex-col relative`}
+          >
             <StoneFrameCorners />
-            <div className="hidden md:block">
+            <div className={isSingleTabSheet ? 'hidden' : 'block'}>
               <RpgWingedHeaderPlaque title="พรอพตกแต่ง & ร้านค้า" subtitle="(ปลดล็อกด้วย Gacha 💰)" />
             </div>
 
@@ -3415,7 +3510,9 @@ export function WardrobeShopModal({
             <button
               type="button"
               onClick={() => setShowConfirmModal(true)}
-              className="hidden md:block w-full rpg-btn-blue font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base py-3 rounded-2xl cursor-pointer"
+              className={`${
+                isSingleTabSheet ? 'hidden' : 'block'
+              } w-full rpg-btn-blue font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base py-3 rounded-2xl cursor-pointer`}
             >
               {mode === 'edit' ? '🚀 บันทึกชุด & ลงสนามแข่ง!' : '🚀 อัญเชิญลงสนามแข่ง!'}
             </button>

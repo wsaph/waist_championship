@@ -1,12 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import fs from 'node:fs';
+import path from 'node:path';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+function resolveTsCandidate(absBase) {
+  for (const c of [absBase, `${absBase}.ts`, `${absBase}.tsx`, `${absBase}.js`, path.join(absBase, 'index.ts')]) {
+    if (fs.existsSync(c) && fs.statSync(c).isFile()) return pathToFileURL(c).href;
+  }
+  return null;
+}
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const parentUrl = context.parentURL || '';
+    const isWorkspace = parentUrl.startsWith('file:') && !parentUrl.includes('/node_modules/');
+    if (isWorkspace && specifier.startsWith('@/')) {
+      const sub = specifier.slice(2);
+      const base =
+        sub.startsWith('engine/') || sub.startsWith('network/') || sub.startsWith('store/') || sub.startsWith('types/')
+          ? path.join(repoRoot, 'src', sub)
+          : path.join(repoRoot, sub);
+      const target = resolveTsCandidate(base);
+      if (target) return nextResolve(target, context);
+    }
+    if (isWorkspace && (specifier.startsWith('./') || specifier.startsWith('../'))) {
+      const target = resolveTsCandidate(path.resolve(path.dirname(fileURLToPath(parentUrl)), specifier));
+      if (target) return nextResolve(target, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
   HOKKAIDO_SAPPORO_COORDS,
   fetchHokkaidoHybridWeather,
   getBangkokDayPhase,
+  getHokkaidoLightingPreset,
+  getHokkaidoTimeLabelJst,
   mapHokkaidoWmoWeather,
-} from '../lib/hokkaido_weather.ts';
-import { resolveIslandWeatherTargets } from '../festivals/schedule.ts';
+} = await import('../lib/hokkaido_weather.ts');
+const { resolveIslandWeatherTargets } = await import('../festivals/schedule.ts');
+const { resolveIslandLightingTarget } = await import('../src/engine/scene/scene_manager.ts');
 
 test('getBangkokDayPhase resolves dawn, day, dusk, and night strictly in Thailand time (UTC+7)', () => {
   assert.equal(getBangkokDayPhase(Date.parse('2026-12-15T06:30:00+07:00')), 'dawn');
@@ -115,4 +154,49 @@ test('resolveIslandWeatherTargets computes snow, blizzard fog, diamond dust, and
   });
   assert.equal(festOverride.showNight, true);
   assert.equal(festOverride.isSnowing, false);
+});
+
+test('Hokkaido JST Stylized Lighting Presets & Weather Modifier (-20% Key Light, +0.0008 Fog without graying snow)', () => {
+  // JST clock windows: day 08:00-14:30 | golden 05:30-08:00 & 14:30-17:00 | cozy_night 17:00-05:30
+  assert.equal(getHokkaidoLightingPreset(Date.parse('2026-12-15T06:15:00+09:00')), 'golden');
+  assert.equal(getHokkaidoLightingPreset(Date.parse('2026-12-15T11:30:00+09:00')), 'day');
+  assert.equal(getHokkaidoLightingPreset(Date.parse('2026-12-15T15:45:00+09:00')), 'golden');
+  assert.equal(getHokkaidoLightingPreset(Date.parse('2026-12-15T19:00:00+09:00')), 'cozy_night');
+  assert.equal(getHokkaidoLightingPreset(Date.parse('2026-12-15T03:00:00+09:00')), 'cozy_night');
+  assert.equal(getHokkaidoTimeLabelJst(Date.parse('2026-12-15T15:45:00+09:00')), '15:45');
+
+  // Clear daytime preset
+  const clearDay = resolveIslandLightingTarget({
+    weather: { condition: 'clear', snowfallCm: 0 },
+    overrideMode: 'auto',
+    nowMs: Date.parse('2026-12-15T11:00:00+09:00'),
+  });
+  assert.equal(clearDay.id, 'day');
+  assert.equal(clearDay.keyIntensity, 1.45);
+  assert.equal(clearDay.fogDensity, 0.003);
+  assert.equal(clearDay.hemiIntensity, 1.15);
+  assert.equal(clearDay.weatherModifierApplied, false);
+
+  // Heavy snow / cloudy Weather Modifier -> -20% Key Light & +0.0008 Fog, Hemi untouched
+  const blizzardDay = resolveIslandLightingTarget({
+    weather: { condition: 'blizzard', snowfallCm: 0.8 },
+    overrideMode: 'auto',
+    nowMs: Date.parse('2026-12-15T11:00:00+09:00'),
+  });
+  assert.equal(blizzardDay.id, 'day');
+  assert.equal(blizzardDay.weatherModifierApplied, true);
+  assert.ok(Math.abs(blizzardDay.keyIntensity - 1.45 * 0.8) < 1e-4);
+  assert.ok(Math.abs(blizzardDay.fogDensity - (0.003 + 0.0008)) < 1e-5);
+  assert.equal(blizzardDay.hemiIntensity, 1.15, 'Hemi intensity must stay luminous so snow never turns gray');
+
+  // Manual override supersedes JST night clock while still honoring Hokkaido weather modifier
+  const forcedGoldenCloudy = resolveIslandLightingTarget({
+    weather: { condition: 'cloudy', snowfallCm: 0 },
+    overrideMode: 'golden',
+    nowMs: Date.parse('2026-12-15T22:00:00+09:00'),
+  });
+  assert.equal(forcedGoldenCloudy.id, 'golden');
+  assert.ok(Math.abs(forcedGoldenCloudy.keyIntensity - 1.7 * 0.8) < 1e-4);
+  assert.ok(Math.abs(forcedGoldenCloudy.fogDensity - (0.0032 + 0.0008)) < 1e-5);
+  assert.equal(forcedGoldenCloudy.emissiveIntensity, 1.25);
 });

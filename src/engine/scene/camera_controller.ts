@@ -27,15 +27,17 @@ export interface CameraPresetConfig {
   shoulderOffsetX: number;
   defaultDistance: number;
   targetOffsetY: number;
+  defaultPitchDeg?: number;
 }
 
 const STANDARD_PRESET: CameraPresetConfig = {
   id: 'standard',
-  label: 'มุมมองมาตรฐาน',
-  followFov: 50,
-  shoulderOffsetX: 0.3,
-  defaultDistance: 6.8,
-  targetOffsetY: 1.4,
+  label: 'เดินชมเมือง RPG',
+  followFov: 39,
+  shoulderOffsetX: 0,
+  defaultDistance: 14.5,
+  targetOffsetY: 1.65,
+  defaultPitchDeg: 34,
 };
 
 const OVER_SHOULDER_PRESET: CameraPresetConfig = {
@@ -511,6 +513,9 @@ export class CameraController {
     this.shoulderOffsetX = cfg.shoulderOffsetX;
     this.targetOffsetY = cfg.targetOffsetY;
     this.targetDistance = clamp(cfg.defaultDistance, this.minDistance, this.maxDistance);
+    if (typeof cfg.defaultPitchDeg === 'number') {
+      this.targetPitch = clamp(cfg.defaultPitchDeg * DEG2RAD, this.minPitchRad, this.maxPitchRad);
+    }
   }
 
   /**

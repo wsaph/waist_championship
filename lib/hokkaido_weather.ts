@@ -1,5 +1,7 @@
 export type DayPhase = 'dawn' | 'day' | 'dusk' | 'night';
 
+export type HokkaidoLightingPresetId = 'day' | 'golden' | 'cozy_night';
+
 export type WeatherCondition =
   | 'clear'
   | 'cloudy'
@@ -49,6 +51,37 @@ export function getBangkokTimeLabel(nowMs: number = Date.now()): string {
   const hh = String(bkkNow.getUTCHours()).padStart(2, '0');
   const mm = String(bkkNow.getUTCMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+/**
+ * Returns the fractional hour (0..24) in Hokkaido / Japan Standard Time (Asia/Tokyo, UTC+9).
+ */
+export function getHokkaidoHourJst(nowMs: number = Date.now()): number {
+  const jstNow = new Date(nowMs + 9 * 60 * 60 * 1000);
+  return jstNow.getUTCHours() + jstNow.getUTCMinutes() / 60;
+}
+
+/**
+ * Formats the live Hokkaido clock as HH:MM (JST, UTC+9) for header tooltips and debug readouts.
+ */
+export function getHokkaidoTimeLabelJst(nowMs: number = Date.now()): string {
+  const jstNow = new Date(nowMs + 9 * 60 * 60 * 1000);
+  const hh = String(jstNow.getUTCHours()).padStart(2, '0');
+  const mm = String(jstNow.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Resolves the Ni no Kuni Winter Stylized Lighting Preset directly from Hokkaido JST time:
+ * - `day`:        08:00–14:30 JST
+ * - `golden`:     05:30–08:00 JST & 14:30–17:00 JST
+ * - `cozy_night`: 17:00–05:30 JST
+ */
+export function getHokkaidoLightingPreset(nowMs: number = Date.now()): HokkaidoLightingPresetId {
+  const hour = getHokkaidoHourJst(nowMs);
+  if (hour >= 8 && hour < 14.5) return 'day';
+  if ((hour >= 5.5 && hour < 8) || (hour >= 14.5 && hour < 17)) return 'golden';
+  return 'cozy_night';
 }
 
 /**

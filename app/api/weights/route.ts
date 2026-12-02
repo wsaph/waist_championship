@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { type InStatement } from '@libsql/client';
 import { turso } from '@/lib/turso_client';
 import {
   computeBmiMeta,
@@ -22,6 +24,7 @@ import {
   extractRequestSessionToken,
   verifyOrMigrateSessionToken,
 } from '@/lib/session_guard';
+import { formatWeakEtag, matchesIfNoneMatch } from '@/lib/weights_perf_helpers';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,13 +44,92 @@ export async function GET(req: Request) {
   try {
     const urlObj = new URL(req.url);
     const reqSeasonId = urlObj.searchParams.get('seasonId');
-    const viewerId = Number(urlObj.searchParams.get('viewerId') || 0);
+    const parsedReqSeasonId = reqSeasonId ? Number(reqSeasonId) : 0;
+    const reqSeasonIdArg =
+      Number.isFinite(parsedReqSeasonId) && parsedReqSeasonId > 0 ? parsedReqSeasonId : 0;
+    const rawViewerId = Number(urlObj.searchParams.get('viewerId') || 0);
+    const viewerId = Number.isFinite(rawViewerId) && rawViewerId > 0 ? rawViewerId : 0;
     const reqSessionToken = extractRequestSessionToken(
       req,
       urlObj.searchParams.get('sessionToken')
     );
 
-    const seasonsRes = await turso.execute(`SELECT * FROM seasons ORDER BY id DESC`);
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const bkkSyncDate = getBangkokDateKey();
+
+    const seasonIdExpr = `COALESCE(
+      (SELECT id FROM seasons WHERE id = ? LIMIT 1),
+      (SELECT id FROM seasons WHERE is_active = 1 ORDER BY id DESC LIMIT 1),
+      (SELECT id FROM seasons ORDER BY id DESC LIMIT 1),
+      1
+    )`;
+
+    const readStatements: InStatement[] = [
+      `SELECT * FROM seasons ORDER BY id DESC`,
+      // ใช้ covering index idx_weight_logs_user_latest + PK lookup ดึงแถวล่าสุดต่อ user ครั้งเดียว
+      `
+        SELECT
+          u.*,
+          COALESCE(lw.weight, u.start_weight) AS current_weight,
+          COALESCE(lw.excuse_tag, 'พร้อมลุย!') AS latest_taunt
+        FROM users u
+        LEFT JOIN weight_logs lw
+          ON lw.id = (
+            SELECT w2.id
+            FROM weight_logs w2
+            WHERE w2.user_id = u.id
+            ORDER BY w2.logged_at DESC, w2.id DESC
+            LIMIT 1
+          )
+        ORDER BY u.id ASC
+      `,
+      // รีเซ็ตคะแนนเติมไฟ (+) / มารผจญ (-) ทุกวันตอน 07:00 น. เช้าเวลาไทย (00:00:00 UTC)
+      // ใช้ Range Query บน created_at (UTC 'YYYY-MM-DD HH:MM:SS') เพื่อใช้ covering index idx_interactions_created_target_kind
+      `
+        SELECT target_user_id, kind, COUNT(*) AS cnt
+        FROM interactions
+        WHERE created_at >= datetime('now', 'start of day')
+          AND created_at < datetime('now', 'start of day', '+1 day')
+        GROUP BY target_user_id, kind
+      `,
+      {
+        sql: `SELECT * FROM season_entries WHERE season_id = ${seasonIdExpr}`,
+        args: [reqSeasonIdArg],
+      },
+    ];
+
+    if (viewerId > 0) {
+      readStatements.push(
+        {
+          sql: `SELECT item_id FROM user_items WHERE user_id = ?`,
+          args: [viewerId],
+        },
+        {
+          sql: `
+            SELECT max_synced_steps
+            FROM daily_step_syncs
+            WHERE season_id = ${seasonIdExpr}
+              AND user_id = ?
+              AND sync_date = ?
+            LIMIT 1
+          `,
+          args: [reqSeasonIdArg, viewerId, bkkSyncDate],
+        }
+      );
+    }
+
+    const [batchResults, lunchRush] = await Promise.all([
+      turso.batch(readStatements, 'read'),
+      getOrSpawnLunchCoins(),
+    ]);
+
+    const seasonsRes = batchResults[0];
+    const usersRes = batchResults[1];
+    const dailyCountsRes = batchResults[2];
+    const entriesRes = batchResults[3];
+    const viewerItemsRes = viewerId > 0 ? batchResults[4] : null;
+    const viewerSyncRes = viewerId > 0 ? batchResults[5] : null;
+
     const seasons = seasonsRes.rows.map((r) => ({
       id: Number(r.id),
       name: String(r.name),
@@ -57,52 +139,17 @@ export async function GET(req: Request) {
       createdAt: String(r.created_at || ''),
     }));
     const activeSeason =
-      (reqSeasonId ? seasons.find((s) => s.id === Number(reqSeasonId)) : null) ||
+      (reqSeasonIdArg > 0 ? seasons.find((s) => s.id === reqSeasonIdArg) : null) ||
       seasons.find((s) => s.isActive) ||
       seasons[0] ||
       null;
-    const seasonId = activeSeason ? activeSeason.id : 1;
     const seasonStepTarget = activeSeason ? activeSeason.stepTarget : 300000;
 
-    const usersRes = await turso.execute(`
-      SELECT 
-        u.*,
-        COALESCE(
-          (SELECT weight FROM weight_logs WHERE user_id = u.id ORDER BY logged_at DESC, id DESC LIMIT 1),
-          u.start_weight
-        ) AS current_weight,
-        COALESCE(
-          (SELECT excuse_tag FROM weight_logs WHERE user_id = u.id ORDER BY logged_at DESC, id DESC LIMIT 1),
-          'พร้อมลุย!'
-        ) AS latest_taunt
-      FROM users u
-      ORDER BY u.id ASC
-    `);
-
-    const entriesRes = await turso.execute({
-      sql: `SELECT * FROM season_entries WHERE season_id = ?`,
-      args: [seasonId],
-    });
     const entryByUser: Record<number, any> = {};
     for (const row of entriesRes.rows) {
       entryByUser[Number(row.user_id)] = row;
     }
 
-    const itemsRes = await turso.execute(`SELECT user_id, item_id FROM user_items`);
-    const itemsByUser: Record<number, string[]> = {};
-    for (const row of itemsRes.rows) {
-      const uid = Number(row.user_id);
-      if (!itemsByUser[uid]) itemsByUser[uid] = [];
-      itemsByUser[uid].push(String(row.item_id));
-    }
-
-    // รีเซ็ตคะแนนเติมไฟ (+) / มารผจญ (-) ทุกวันตอน 07:00 น. เช้าเวลาไทย (ตรงกับ 00:00 UTC ของ date('now'))
-    const dailyCountsRes = await turso.execute(`
-      SELECT target_user_id, kind, COUNT(*) AS cnt
-      FROM interactions
-      WHERE date(created_at) = date('now')
-      GROUP BY target_user_id, kind
-    `);
     const cheerByUser: Record<number, number> = {};
     const temptByUser: Record<number, number> = {};
     for (const row of dailyCountsRes.rows) {
@@ -111,9 +158,6 @@ export async function GET(req: Request) {
       if (row.kind === 'tempt') temptByUser[uid] = cnt;
       else cheerByUser[uid] = cnt;
     }
-
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const bkkSyncDate = getBangkokDateKey();
 
     let effectiveViewerId = viewerId;
     let viewerSessionValid: boolean | undefined = undefined;
@@ -138,14 +182,19 @@ export async function GET(req: Request) {
       }
     }
 
-    let viewerSyncedStepsToday = 0;
-    if (effectiveViewerId > 0) {
-      const syncRes = await turso.execute({
-        sql: `SELECT max_synced_steps FROM daily_step_syncs WHERE season_id = ? AND user_id = ? AND sync_date = ? LIMIT 1`,
-        args: [seasonId, effectiveViewerId, bkkSyncDate],
-      });
-      viewerSyncedStepsToday = Math.max(0, Number(syncRes.rows[0]?.max_synced_steps ?? 0));
-    }
+    const viewerSyncedStepsToday =
+      effectiveViewerId > 0
+        ? Math.max(0, Number(viewerSyncRes?.rows[0]?.max_synced_steps ?? 0))
+        : 0;
+    const viewerUnlockedItems =
+      effectiveViewerId > 0
+        ? Array.from(
+            new Set([
+              ...Array.from(FREE_DEFAULT_ITEMS),
+              ...(viewerItemsRes?.rows ?? []).map((row) => String(row.item_id)),
+            ])
+          )
+        : undefined;
 
     const participants = usersRes.rows.map((u) => {
       const uid = Number(u.id);
@@ -164,9 +213,6 @@ export async function GET(req: Request) {
       const storedBodyWeight = Number(u.body_weight || u.start_weight || 0);
       const liveWeightKg = !isCumulative && currentVal > 0 ? currentVal : storedBodyWeight;
       const bmiMeta = computeBmiMeta(liveWeightKg, heightCm, gender);
-      const unlocked = Array.from(
-        new Set([...Array.from(FREE_DEFAULT_ITEMS), ...(itemsByUser[uid] || [])])
-      );
       const checkedInToday = String(u.last_checkin_date || '') === todayKey;
       const beachCoinsToday =
         String(u.coin_pickups_date || '') === todayKey ? Number(u.coin_pickups_count ?? 0) : 0;
@@ -196,6 +242,7 @@ export async function GET(req: Request) {
               targetVal,
               diffLabel,
               todaySyncedSteps: viewerSyncedStepsToday,
+              unlockedItems: viewerUnlockedItems,
             }
           : {}),
         goalType,
@@ -222,27 +269,47 @@ export async function GET(req: Request) {
         equipMount: u.equip_mount ? String(u.equip_mount) : 'mount_none',
         equipMarker: u.equip_marker ? String(u.equip_marker) : 'marker_wood',
         propColors: parsePropColors(u.prop_colors),
-        unlockedItems: unlocked,
         taunt: String(u.latest_taunt),
         cheerCount: cheerByUser[uid] ?? 0,
         temptCount: temptByUser[uid] ?? 0,
       };
     });
 
-    const lunchRush = await getOrSpawnLunchCoins();
+    const payload = {
+      participants,
+      seasons,
+      activeSeason,
+      lunchRush,
+      feed: [],
+      ...(viewerSessionValid !== undefined ? { viewerSessionValid } : {}),
+      ...(migratedSessionToken ? { migratedSessionToken } : {}),
+    };
 
-    return NextResponse.json(
-      {
-        participants,
-        seasons,
-        activeSeason,
-        lunchRush,
-        feed: [],
-        ...(viewerSessionValid !== undefined ? { viewerSessionValid } : {}),
-        ...(migratedSessionToken ? { migratedSessionToken } : {}),
+    const bodyJson = JSON.stringify(payload);
+    const etag = formatWeakEtag(createHash('sha1').update(bodyJson).digest('base64url'));
+    const responseHeaders = {
+      'Cache-Control': 'no-store, max-age=0',
+      ETag: etag,
+      Vary: 'x-session-token',
+    };
+
+    // ห้ามคืน 304 เมื่อ Session Guard กำลังดีดเครื่องเก่าออกหรือ migrate session token
+    const canReturnNotModified =
+      viewerSessionValid !== false &&
+      !migratedSessionToken &&
+      matchesIfNoneMatch(req.headers.get('if-none-match'), etag);
+
+    if (canReturnNotModified) {
+      return new NextResponse(null, { status: 304, headers: responseHeaders });
+    }
+
+    return new NextResponse(bodyJson, {
+      status: 200,
+      headers: {
+        ...responseHeaders,
+        'Content-Type': 'application/json; charset=utf-8',
       },
-      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
-    );
+    });
   } catch (error) {
     console.error('GET /api/weights error:', error);
     return NextResponse.json({ error: 'ดึงข้อมูลไม่สำเร็จ' }, { status: 500 });
@@ -382,11 +449,11 @@ export async function POST(req: Request) {
     // โบนัสขยันส่งผลภารกิจประจำวัน (แชร์ร่วมกันระหว่างก้าวเดินและภารกิจรอง): บันทึกครั้งแรกของวัน รับเพิ่ม +10 🪙!
     const [wTodayRes, sTodayRes] = await Promise.all([
       turso.execute({
-        sql: `SELECT COUNT(*) AS cnt FROM weight_logs WHERE user_id = ? AND date(logged_at) = date('now')`,
+        sql: `SELECT COUNT(*) AS cnt FROM weight_logs WHERE user_id = ? AND logged_at >= datetime('now', 'start of day') AND logged_at < datetime('now', 'start of day', '+1 day')`,
         args: [userId],
       }),
       turso.execute({
-        sql: `SELECT COUNT(*) AS cnt FROM step_logs WHERE user_id = ? AND date(logged_at) = date('now') AND steps_added > 0`,
+        sql: `SELECT COUNT(*) AS cnt FROM step_logs WHERE user_id = ? AND logged_at >= datetime('now', 'start of day') AND logged_at < datetime('now', 'start of day', '+1 day') AND steps_added > 0`,
         args: [userId],
       }),
     ]);

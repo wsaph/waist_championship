@@ -303,3 +303,52 @@ test('CameraController blocks contextmenu and ignores touches inside Virtual Joy
   ctrl.dispose();
   assert.equal(listeners.size, 0);
 });
+
+test('CameraController Town Walk Mode preset & options: Distance 14.5 (13..16), Pitch 34° (32°..36°), FOV 39° (38°..40°), maxDistance 22.0', () => {
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.position.set(0, 0, 0);
+  player.updateMatrixWorld(true);
+
+  const ctrl = new CameraController(cam, null, {
+    initialMode: 'follow',
+    initialPreset: 'standard',
+    minDistance: 4.0,
+    maxDistance: 22.0,
+    initialDistance: 14.5,
+    initialPitchDeg: 34,
+    followFov: 39,
+    targetOffsetY: 1.65,
+    shoulderOffsetX: 0,
+    overviewPosition: new THREE.Vector3(0, 46, 68),
+    overviewLookAt: new THREE.Vector3(0, 1.5, 0),
+    overviewFov: 38,
+  });
+  ctrl.setTarget(player, { immediate: true });
+  stepFrames(ctrl, 120);
+
+  assert.equal(CAMERA_STYLE_PRESETS.standard.defaultDistance, 14.5);
+  assert.equal(CAMERA_STYLE_PRESETS.standard.defaultPitchDeg, 34);
+  assert.equal(CAMERA_STYLE_PRESETS.standard.followFov, 39);
+  assert.equal(CAMERA_STYLE_PRESETS.standard.shoulderOffsetX, 0);
+  assert.ok(Math.abs(ctrl.getDistance() - 14.5) < 0.05, `Expected Town Walk distance ~14.5, got ${ctrl.getDistance()}`);
+  assert.ok(
+    Math.abs(ctrl.getAngles().pitch - THREE.MathUtils.degToRad(34)) < 1e-4,
+    `Expected Town Walk pitch 34°, got ${THREE.MathUtils.radToDeg(ctrl.getAngles().pitch)}`
+  );
+  assert.ok(Math.abs(cam.fov - 39) < 0.25, `Expected Town Walk FOV ~39°, got ${cam.fov}`);
+  assert.ok(Math.abs(cam.position.x) < 0.05, `Expected centered X ~0 in Town Walk mode, got ${cam.position.x}`);
+
+  // Zoom clamp honors Hero Town maxDistance = 22.0
+  ctrl.setDistance(30, true);
+  assert.equal(ctrl.getDistance(), 22.0);
+
+  // Overview mode stays dead-straight along X = 0 (azimuth = 0) at (0, 46, 68)
+  ctrl.setMode('overview');
+  stepFrames(ctrl, 120);
+  assert.ok(Math.abs(cam.position.x) < 0.05, `Overview camera X must stay centered at 0, got ${cam.position.x}`);
+  assert.ok(Math.abs(cam.position.y - 46) < 0.5, `Overview camera Y should ease to 46, got ${cam.position.y}`);
+  assert.ok(Math.abs(cam.position.z - 68) < 0.5, `Overview camera Z should ease to 68, got ${cam.position.z}`);
+
+  ctrl.dispose();
+});

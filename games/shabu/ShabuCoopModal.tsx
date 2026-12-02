@@ -3,7 +3,17 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
+import {
+  BaseRoomController,
+  GUEST_HELD_KEEPALIVE_MS,
+  GUEST_IDLE_ECHO_DELAY_MS,
+  GuestInputWatchdog,
+  InputHistoryBuffer,
+  SnapshotRingBuffer,
+  compareHostCandidates,
+  type RoomNetworkMetrics,
+} from '@/network/realtime_sync';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   buildCharacterMesh,
   buildCustomGuardCharacter,
@@ -32,13 +42,6 @@ import {
   type ShabuGameState,
   type ShabuOrderItem,
 } from '@/engine/physics/shabu_physics';
-import {
-  GUEST_HELD_KEEPALIVE_MS,
-  GUEST_IDLE_ECHO_DELAY_MS,
-  GuestInputWatchdog,
-  HOST_YIELD_DELAY_MS,
-  createBackgroundHostTicker,
-} from '@/network/realtime_sync';
 
 export interface ShabuLobbyBroadcastInfo {
   roomCode: string;
@@ -80,11 +83,14 @@ interface ShabuPresenceMember {
   emoji: string;
   joinedAt: number;
   isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
 }
 
 interface CompactShabuSnap {
   seq: number;
   hid?: string;
+  ackSeq?: Record<string, number>;
   s: ShabuGameState;
 }
 
@@ -98,11 +104,7 @@ function resolveShabuLobby(list: ShabuPresenceMember[]): {
   slots: Partial<Record<ShabuSlotId, ShabuPresenceMember>>;
   sorted: ShabuPresenceMember[];
 } {
-  const byHostOrder = [...list].sort((a, b) => {
-    if (Boolean(a.isHidden) !== Boolean(b.isHidden)) return a.isHidden ? 1 : -1;
-    if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-    return a.clientId.localeCompare(b.clientId);
-  });
+  const byHostOrder = [...list].sort(compareHostCandidates);
   const sorted = [...list].sort((a, b) => {
     if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
     return a.clientId.localeCompare(b.clientId);
@@ -161,6 +163,11 @@ export function ShabuCoopModal({
   const [shabuRunId, setShabuRunId] = useState<number>(0);
   const [muted, setMuted] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string>('');
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     const tier = detectDeviceTier();
@@ -222,12 +229,13 @@ export function ShabuCoopModal({
     P4: { ...EMPTY_INPUT },
   });
 
-  // 20Hz Snapshot Lerp Buffer for Guest
-  const prevSnapRef = useRef<ShabuGameState | null>(null);
-  const currSnapRef = useRef<ShabuGameState | null>(null);
-  const currSnapRecvMsRef = useRef<number>(0);
-  const lastRecvSeqRef = useRef<number>(0);
-  const lastRecvHostIdRef = useRef<string | null>(null);
+  // Timestamped Snapshot Ring Buffer (6 frames + Adaptive Delay) & Input History Reconciliation
+  const shabuRingRef = useRef<SnapshotRingBuffer<CompactShabuSnap>>(new SnapshotRingBuffer(6));
+  const shabuInputHistoryRef = useRef<InputHistoryBuffer<ShabuInputState>>(
+    new InputHistoryBuffer(60)
+  );
+  const shabuInputSeqRef = useRef<number>(0);
+  const shabuGuestAckSeqRef = useRef<Partial<Record<ShabuSlotId, number>>>({});
 
   const gameStateRef = useRef<ShabuGameState | null>(null);
   const activeRunUidRef = useRef<string>('');
@@ -256,9 +264,7 @@ export function ShabuCoopModal({
   const onRewardEarnedRef = useRef(onRewardEarned);
   onRewardEarnedRef.current = onRewardEarned;
 
-  const channelRef = useRef<RealtimeChannel | null>(null);
-  const supabaseRef = useRef<SupabaseClient | null>(null);
-  const bcRef = useRef<BroadcastChannel | null>(null);
+  const roomCtrlRef = useRef<BaseRoomController<ShabuPresenceMember> | null>(null);
   const currentHostIdRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -301,16 +307,7 @@ export function ShabuCoopModal({
   }, [lobbyResolved.slots]);
 
   const sendRoomMessage = useCallback((event: string, payload: unknown) => {
-    if (channelRef.current) {
-      channelRef.current.send({ type: 'broadcast', event, payload });
-    }
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage({ event, payload });
-      } catch {
-        // ignore
-      }
-    }
+    roomCtrlRef.current?.broadcast(event, payload);
   }, []);
   const sendRoomMessageRef = useRef(sendRoomMessage);
   sendRoomMessageRef.current = sendRoomMessage;
@@ -328,9 +325,11 @@ export function ShabuCoopModal({
     lastSentSigRef.current = sig;
 
     const sendQuantized = (mxVal: number, mzVal: number, act: boolean, dsh: boolean) => {
+      shabuInputSeqRef.current += 1;
       sendRoomMessageRef.current('shabu_input', {
         clientId: myClientIdRef.current,
         slot: myPlayingSlotRef.current,
+        seq: shabuInputSeqRef.current,
         input: { mx: mxVal, mz: mzVal, interact: act, dash: dsh },
       });
     };
@@ -433,10 +432,9 @@ export function ShabuCoopModal({
       setAmIMatchHost(iAmHost);
       amIMatchHostRef.current = iAmHost;
 
-      prevSnapRef.current = null;
-      currSnapRef.current = null;
-      lastRecvSeqRef.current = 0;
-      lastRecvHostIdRef.current = pkt.hostClientId || null;
+      shabuRingRef.current.reset();
+      shabuInputHistoryRef.current.clear();
+      shabuGuestAckSeqRef.current = {};
       lastSentSigRef.current = '0,0,0,0';
       localInputRef.current = { ...EMPTY_INPUT };
       remoteInputsRef.current = {
@@ -541,7 +539,8 @@ export function ShabuCoopModal({
     return () => clearInterval(iv);
   }, [isOpen, screen, amIMatchHost, roomCode, currentUserId]);
 
-  // Connect to Supabase Realtime Presence + Broadcast (isolated client per room session)
+  // Connect via unified BaseRoomController (Singleton WebSocket Multiplexing, Presence,
+  // Smart Host Election, 1.5s Auto Host Migration, RTT Ping/Pong, Heartbeat & Watchdog Reconnect)
   useEffect(() => {
     if (!isOpen || !roomCode) return;
 
@@ -559,17 +558,12 @@ export function ShabuCoopModal({
     };
     setPresenceList([myInfo]);
 
-    let destroyed = false;
-    let isSub = false;
-    const bcastPeers = new Map<string, ShabuPresenceMember>();
-    const localPeers = new Map<string, { member: ShabuPresenceMember; seenAt: number }>();
-    localPeers.set(myInfo.clientId, { member: myInfo, seenAt: now });
-
     const clearDisconnectedChef = (leftClientId: string) => {
       for (const [sid, m] of Object.entries(activeMatchMembersRef.current)) {
         if (m?.clientId === leftClientId) {
           const slotKey = sid as ShabuSlotId;
           remoteInputsRef.current[slotKey] = { ...EMPTY_INPUT };
+          delete shabuGuestAckSeqRef.current[slotKey];
           if (gameStateRef.current) {
             const chef = gameStateRef.current.players.find((pl) => pl.slotId === slotKey);
             if (chef) {
@@ -584,303 +578,86 @@ export function ShabuCoopModal({
       }
     };
 
-    const reconcileMemberList = (list: ShabuPresenceMember[]) => {
-      const prevHost = currentHostIdRef.current;
-      const resolved = resolveShabuLobby(list);
-      setPresenceList(list);
-
-      // Automatic Host Migration if P1 drops OR yields (hidden mobile tab) mid-cooking!
-      const prevHostObj = list.find((m) => m.clientId === prevHost);
-      if (
-        prevHost &&
-        resolved.hostClientId &&
-        prevHost !== resolved.hostClientId &&
-        (!prevHostObj || Boolean(prevHostObj.isHidden))
-      ) {
-        const newHost = list.find((m) => m.clientId === resolved.hostClientId);
-        const iAmNewHost = resolved.hostClientId === myClientIdRef.current;
-        lastRecvSeqRef.current = 0;
-        lastRecvHostIdRef.current = resolved.hostClientId;
+    const ctrl = new BaseRoomController<ShabuPresenceMember>({
+      roomCode,
+      topic: `waist-shabu-presence-${roomCode}`,
+      localChannelName: `waist-shabu-local-${roomCode}`,
+      localBusMode: 'fallback',
+      me: myInfo,
+      events: ['start_shabu', 'back_to_waiting', 'shabu_input', 'shabu_state'],
+      isMatchActive: () => screenRef.current === 'playing' && !isFinishedRef.current,
+      getRoomStatus: () => (screenRef.current === 'playing' ? 'playing' : 'waiting'),
+      onMembersChange: (members) => {
+        setPresenceList(members);
+      },
+      onMemberLeft: (left) => {
+        showToast(`⚠️ ${left.emoji} ${left.name} ออกจากวงชาบู`);
+        clearDisconnectedChef(left.clientId);
+      },
+      onHostMigrated: (newHost) => {
+        const iAmNewHost = newHost.clientId === myClientIdRef.current;
+        shabuRingRef.current.reset();
+        shabuInputHistoryRef.current.clear();
+        shabuGuestAckSeqRef.current = {};
         shabuWatchdogRef.current.clear();
         if (screenRef.current === 'playing') {
           setAmIMatchHost(iAmNewHost);
           amIMatchHostRef.current = iAmNewHost;
         }
-        if (newHost) {
-          showToast(`👑 โอนสิทธิ์หัวตี้ชาบูให้ ${newHost.name} ดูแลเตาต่ออัตโนมัติ!`);
-        }
-      }
-    };
-
-    const handleEvent = (event: string, payload: Record<string, unknown>) => {
-      if (destroyed || !payload) return;
-      if (event === 'start_shabu') {
-        startShabuFromPayload(
-          payload as unknown as {
-            runUid: string;
-            hostClientId: string;
-            members: Partial<Record<ShabuSlotId, ShabuPresenceMember>>;
-          }
-        );
-      } else if (event === 'back_to_waiting') {
-        activeRunUidRef.current = '';
-        isFinishedRef.current = false;
-        setIsFinished(false);
-        setRewardStatus('');
-        screenRef.current = 'waiting';
-        setScreen('waiting');
-      } else if (event === 'shabu_input' && amIMatchHostRef.current) {
-        const slot = payload.slot as ShabuSlotId;
-        const inp = payload.input as ShabuInputState;
-        const expectedCid = activeMatchMembersRef.current[slot]?.clientId;
-        if (slot && inp && (!expectedCid || expectedCid === payload.clientId)) {
-          remoteInputsRef.current[slot] = inp;
-          shabuWatchdogRef.current.record(slot, inp, performance.now());
-        }
-      } else if (event === 'shabu_state' && !amIMatchHostRef.current) {
-        const pkt = payload as unknown as CompactShabuSnap;
-        if (!pkt?.s) return;
-        const hostChanged = Boolean(
-          pkt.hid && lastRecvHostIdRef.current && pkt.hid !== lastRecvHostIdRef.current
-        );
-        const seqRestarted =
-          !pkt.hid && typeof pkt.seq === 'number' && pkt.seq <= 5 && lastRecvSeqRef.current > 15;
-        if (hostChanged || seqRestarted) {
-          lastRecvSeqRef.current = 0;
-        }
-        if (typeof pkt.seq === 'number' && pkt.seq <= lastRecvSeqRef.current) return;
-        if (typeof pkt.seq === 'number') lastRecvSeqRef.current = pkt.seq;
-        if (pkt.hid) lastRecvHostIdRef.current = pkt.hid;
-
-        prevSnapRef.current = currSnapRef.current || pkt.s;
-        currSnapRef.current = pkt.s;
-        currSnapRecvMsRef.current = performance.now();
-      }
-    };
-
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    let localHb: ReturnType<typeof setInterval> | null = null;
-
-    if (url && key) {
-      const sb = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        realtime: { params: { eventsPerSecond: 40 } },
-      });
-      const ch = sb.channel(`waist-shabu-presence-${roomCode}`, {
-        config: {
-          presence: { key: myInfo.clientId },
-          broadcast: { self: false, ack: false },
-        },
-      });
-
-      const reconcile = () => {
-        if (destroyed) return;
-        const raw = ch.presenceState<ShabuPresenceMember>();
-        const merged = new Map<string, ShabuPresenceMember>();
-        for (const [cid, bp] of bcastPeers.entries()) {
-          merged.set(cid, bp);
-        }
-        for (const arr of Object.values(raw)) {
-          if (Array.isArray(arr) && arr.length > 0) {
-            const latest = arr[arr.length - 1];
-            if (latest?.clientId) {
-              const cached = bcastPeers.get(latest.clientId);
-              const mergedPeer: ShabuPresenceMember = cached
-                ? { ...latest, isHidden: cached.isHidden }
-                : latest;
-              merged.set(latest.clientId, mergedPeer);
-              bcastPeers.set(latest.clientId, mergedPeer);
-            }
-          }
-        }
-        merged.set(myInfo.clientId, myInfo);
-        reconcileMemberList(Array.from(merged.values()));
-      };
-
-      ch.on('presence', { event: 'sync' }, reconcile)
-        .on('presence', { event: 'join' }, reconcile)
-        .on('presence', { event: 'leave' }, ({ leftPresences }) => {
-          if (destroyed) return;
-          const leftArr = (leftPresences || []) as unknown as ShabuPresenceMember[];
-          for (const lp of leftArr) {
-            if (lp?.clientId) bcastPeers.delete(lp.clientId);
-          }
-          reconcile();
-          for (const left of leftArr) {
-            if (!left?.clientId || left.clientId === myClientIdRef.current) continue;
-            showToast(`⚠️ ${left.emoji} ${left.name} ออกจากวงชาบู`);
-            clearDisconnectedChef(left.clientId);
-          }
-        })
-        .on('broadcast', { event: 'peer_hello' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const p = payload as { member?: ShabuPresenceMember; requestReply?: boolean };
-          if (p.member?.clientId && p.member.clientId !== myClientIdRef.current) {
-            bcastPeers.set(p.member.clientId, p.member);
-            reconcile();
-            if (p.requestReply) {
-              ch.send({
-                type: 'broadcast',
-                event: 'peer_hello',
-                payload: { member: myInfo, requestReply: false },
-              });
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_bye' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const cid = String((payload as { clientId?: string }).clientId || '');
-          if (cid && cid !== myClientIdRef.current) {
-            const gone = bcastPeers.get(cid);
-            bcastPeers.delete(cid);
-            reconcile();
-            if (gone) showToast(`⚠️ ${gone.emoji} ${gone.name} ออกจากวงชาบู`);
-            clearDisconnectedChef(cid);
-          }
-        })
-        .on('broadcast', { event: 'host_yield' }, ({ payload }) => {
-          if (destroyed || !payload) return;
-          const cid = String((payload as { clientId?: string }).clientId || '');
-          const hidden = Boolean((payload as { isHidden?: boolean }).isHidden);
-          if (cid && cid !== myClientIdRef.current) {
-            const target = bcastPeers.get(cid);
-            if (target) {
-              bcastPeers.set(cid, { ...target, isHidden: hidden });
-              reconcile();
-            }
-          }
-        })
-        .on('broadcast', { event: 'start_shabu' }, ({ payload }) => handleEvent('start_shabu', payload))
-        .on('broadcast', { event: 'back_to_waiting' }, ({ payload }) => handleEvent('back_to_waiting', payload || {}))
-        .on('broadcast', { event: 'shabu_input' }, ({ payload }) => handleEvent('shabu_input', payload))
-        .on('broadcast', { event: 'shabu_state' }, ({ payload }) => handleEvent('shabu_state', payload))
-        .subscribe(async (status) => {
-          if (!destroyed && status === 'SUBSCRIBED') {
-            isSub = true;
-            ch.send({
-              type: 'broadcast',
-              event: 'peer_hello',
-              payload: { member: myInfo, requestReply: true },
-            });
-            const res = await ch.track(myInfo);
-            if (res !== 'ok' && !destroyed) {
-              setTimeout(() => {
-                if (!destroyed && isSub) void ch.track(myInfo);
-              }, 750);
-            }
-          }
+        showToast(`👑 โอนสิทธิ์หัวตี้ชาบูให้ ${newHost.name} ดูแลเตาต่ออัตโนมัติ!`);
+      },
+      onPingUpdate: (metrics) => {
+        setLivePing(metrics);
+        shabuRingRef.current.setNetworkMetrics({
+          rttMs: metrics.rttMs ?? undefined,
+          jitterMs: metrics.jitterMs,
         });
-
-      supabaseRef.current = sb;
-      channelRef.current = ch;
-    } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      const bc = new BroadcastChannel(`waist-shabu-local-${roomCode}`);
-      bc.onmessage = (ev) => {
-        if (destroyed || !ev.data) return;
-        const { event, payload } = ev.data;
-        if (event === 'presence_ping' && payload?.clientId && payload.clientId !== myClientIdRef.current) {
-          localPeers.set(payload.clientId, { member: payload as ShabuPresenceMember, seenAt: Date.now() });
-          reconcileMemberList(Array.from(localPeers.values()).map((v) => v.member));
-        } else if (event === 'presence_leave' && payload?.clientId) {
-          const gone = localPeers.get(payload.clientId)?.member;
-          localPeers.delete(payload.clientId);
-          reconcileMemberList(Array.from(localPeers.values()).map((v) => v.member));
-          if (gone) {
-            showToast(`⚠️ ${gone.emoji} ${gone.name} ออกจากวงชาบู`);
-            clearDisconnectedChef(gone.clientId);
-          }
-        } else if (event === 'host_yield' && payload?.clientId && payload.clientId !== myClientIdRef.current) {
-          const cur = localPeers.get(payload.clientId);
-          if (cur) {
-            localPeers.set(payload.clientId, {
-              ...cur,
-              member: { ...cur.member, isHidden: Boolean(payload.isHidden) },
-            });
-            reconcileMemberList(Array.from(localPeers.values()).map((v) => v.member));
-          }
-        } else {
-          handleEvent(event, payload);
-        }
-      };
-      bcRef.current = bc;
-      bc.postMessage({ event: 'presence_ping', payload: myInfo });
-      localHb = setInterval(() => {
-        if (destroyed) return;
-        const t = Date.now();
-        localPeers.set(myInfo.clientId, { member: myInfo, seenAt: t });
-        bc.postMessage({ event: 'presence_ping', payload: myInfo });
-        let peerExpired = false;
-        for (const [cid, entry] of localPeers.entries()) {
-          if (cid !== myInfo.clientId && t - entry.seenAt > 3500) {
-            localPeers.delete(cid);
-            peerExpired = true;
-            showToast(`⚠️ ${entry.member.name} หลุดออกจากวงชาบู`);
-            clearDisconnectedChef(cid);
-          }
-        }
-        if (peerExpired) {
-          reconcileMemberList(Array.from(localPeers.values()).map((v) => v.member));
-        }
-      }, 1100);
-    }
-
-    let hideYieldTimer: ReturnType<typeof setTimeout> | null = null;
-    const setLocalShabuHidden = (hidden: boolean) => {
-      if (destroyed) return;
-      myInfo.isHidden = hidden;
-      reconcileMemberList(
-        presenceListRef.current.map((m) =>
-          m.clientId === myInfo.clientId ? { ...m, isHidden: hidden } : m
-        )
-      );
-      if (channelRef.current) {
-        channelRef.current.send({
-          type: 'broadcast',
-          event: 'host_yield',
-          payload: { clientId: myInfo.clientId, isHidden: hidden },
-        });
-      }
-      if (bcRef.current) {
-        bcRef.current.postMessage({
-          event: 'host_yield',
-          payload: { clientId: myInfo.clientId, isHidden: hidden },
-        });
-      }
-    };
-
-    const onRoomVis = () => {
-      if (destroyed || typeof document === 'undefined') return;
-      if (document.hidden) {
-        if (!hideYieldTimer) {
-          hideYieldTimer = setTimeout(() => {
-            hideYieldTimer = null;
-            if (!destroyed && document.hidden && presenceListRef.current.length > 1) {
-              setLocalShabuHidden(true);
+      },
+      onEvent: (event, payload) => {
+        if (!payload) return;
+        if (event === 'start_shabu') {
+          startShabuFromPayload(
+            payload as unknown as {
+              runUid: string;
+              hostClientId: string;
+              members: Partial<Record<ShabuSlotId, ShabuPresenceMember>>;
             }
-          }, HOST_YIELD_DELAY_MS);
+          );
+        } else if (event === 'back_to_waiting') {
+          activeRunUidRef.current = '';
+          isFinishedRef.current = false;
+          setIsFinished(false);
+          setRewardStatus('');
+          screenRef.current = 'waiting';
+          setScreen('waiting');
+        } else if (event === 'shabu_input' && amIMatchHostRef.current) {
+          const slot = payload.slot as ShabuSlotId;
+          const inp = payload.input as ShabuInputState;
+          const seq = typeof payload.seq === 'number' ? payload.seq : 0;
+          const expectedCid = activeMatchMembersRef.current[slot]?.clientId;
+          if (slot && inp && (!expectedCid || expectedCid === payload.clientId)) {
+            remoteInputsRef.current[slot] = inp;
+            shabuWatchdogRef.current.record(slot, inp, performance.now());
+            if (seq > 0) {
+              shabuGuestAckSeqRef.current[slot] = Math.max(
+                shabuGuestAckSeqRef.current[slot] ?? 0,
+                seq
+              );
+            }
+          }
+        } else if (event === 'shabu_state' && !amIMatchHostRef.current) {
+          const pkt = payload as unknown as CompactShabuSnap;
+          if (!pkt?.s) return;
+          const seq = typeof pkt.seq === 'number' ? pkt.seq : Date.now();
+          shabuRingRef.current.push(pkt, seq, performance.now(), pkt.hid);
         }
-      } else {
-        if (hideYieldTimer) {
-          clearTimeout(hideYieldTimer);
-          hideYieldTimer = null;
-        }
-        if (myInfo.isHidden) {
-          setLocalShabuHidden(false);
-        }
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onRoomVis);
-    }
+      },
+    });
+
+    roomCtrlRef.current = ctrl;
+    ctrl.connect();
 
     return () => {
-      destroyed = true;
-      if (hideYieldTimer) clearTimeout(hideYieldTimer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onRoomVis);
-      }
-      if (localHb) clearInterval(localHb);
       const hasOtherPeers = presenceListRef.current.some(
         (m) => m.clientId !== myClientIdRef.current
       );
@@ -895,35 +672,9 @@ export function ShabuCoopModal({
           status: 'closed',
         });
       }
-      if (bcRef.current) {
-        try {
-          bcRef.current.postMessage({ event: 'presence_leave', payload: { clientId: myClientIdRef.current } });
-          bcRef.current.close();
-        } catch {
-          // ignore
-        }
-        bcRef.current = null;
-      }
-      const sb = supabaseRef.current;
-      const ch = channelRef.current;
-      supabaseRef.current = null;
-      channelRef.current = null;
-      if (ch && sb) {
-        if (isSub) {
-          ch.send({
-            type: 'broadcast',
-            event: 'peer_bye',
-            payload: { clientId: myClientIdRef.current },
-          });
-        }
-        void ch
-          .untrack()
-          .catch(() => { })
-          .finally(() => {
-            void sb.removeChannel(ch).finally(() => {
-              sb.realtime.disconnect();
-            });
-          });
+      ctrl.destroy();
+      if (roomCtrlRef.current === ctrl) {
+        roomCtrlRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1409,84 +1160,119 @@ export function ShabuCoopModal({
               rotY: r2(pl.rotY),
             })),
           };
+          const ackMap = shabuGuestAckSeqRef.current as Record<string, number>;
           sendRoomMessageRef.current('shabu_state', {
             seq: hostSeq,
             hid: myClientIdRef.current,
+            ackSeq: Object.keys(ackMap).length > 0 ? { ...ackMap } : undefined,
             s: compactState,
           });
         }
       } else {
-        // Guest: 60 FPS Client-Side Prediction for Local Chef + Smooth Reconciliation & Snapshot Lerp!
+        // Guest: 60 FPS Client-Side Prediction + Input History Replay Reconciliation + Ring-Buffer Lerp!
         const mySlot = myPlayingSlotRef.current;
         const myLocalChef = st.players.find((lp) => lp.slotId === mySlot);
         if (myLocalChef && st.phase === 'playing') {
+          if (shabuInputSeqRef.current > 0) {
+            shabuInputHistoryRef.current.push(
+              shabuInputSeqRef.current,
+              { ...localInputRef.current },
+              delta,
+              nowMs
+            );
+          }
           const dashed = stepLocalShabuPlayer(myLocalChef, localInputRef.current, delta);
           if (dashed) {
             playShabuSound('dash', mutedRef.current);
           }
         }
 
-        const curr = currSnapRef.current;
-        if (curr) {
-          const prev = prevSnapRef.current || curr;
-          if (st.phase === 'playing' && curr.phase === 'pot_flipped') {
+        const bracket = shabuRingRef.current.sampleBracket(nowMs);
+        if (bracket) {
+          const latestPkt = bracket.latest.snap;
+          const latestState = latestPkt.s;
+          const prev = bracket.from.snap.s;
+          const curr = bracket.to.snap.s;
+          const lerpT = bracket.alpha;
+          const extraHostSec = Math.min(0.05, bracket.extrapolateMs / 1000);
+
+          if (st.phase === 'playing' && latestState.phase === 'pot_flipped') {
             playShabuSound('flip', mutedRef.current);
             setShakeActive(true);
             setTimeout(() => setShakeActive(false), 650);
           }
-          if (curr.dishesServed > st.dishesServed) {
+          if (latestState.dishesServed > st.dishesServed) {
             playShabuSound('serve', mutedRef.current);
             confetti({ particleCount: 35, spread: 55, origin: { y: 0.45 } });
           }
-          st.order = curr.order;
-          st.hunger = curr.hunger;
-          st.speedMult = curr.speedMult;
-          st.score = curr.score;
-          st.combo = curr.combo;
-          st.maxCombo = curr.maxCombo;
-          st.dishesServed = curr.dishesServed;
-          st.phase = curr.phase;
-          st.potY = curr.potY;
-          st.potRotX = curr.potRotX;
-          st.potRotZ = curr.potRotZ;
-          st.feedbackText = curr.feedbackText;
+          st.order = latestState.order;
+          st.hunger = latestState.hunger;
+          st.speedMult = latestState.speedMult;
+          st.score = latestState.score;
+          st.combo = latestState.combo;
+          st.maxCombo = latestState.maxCombo;
+          st.dishesServed = latestState.dishesServed;
+          st.phase = latestState.phase;
+          st.potY = latestState.potY;
+          st.potRotX = latestState.potRotX;
+          st.potRotZ = latestState.potRotZ;
+          st.feedbackText = latestState.feedbackText;
 
-          const elapsedSnapMs = Math.max(0, nowMs - currSnapRecvMsRef.current);
-          const rawAlpha = elapsedSnapMs / SHABU_BROADCAST_MS;
-          const lerpT = Math.min(1, rawAlpha);
-          const extraHostSec =
-            rawAlpha > 1 ? Math.min(0.05, (elapsedSnapMs - SHABU_BROADCAST_MS) / 1000) : 0;
-
-          for (const netP of curr.players) {
-            const localP = st.players.find((lp) => lp.slotId === netP.slotId);
+          for (const latestNetP of latestState.players) {
+            const localP = st.players.find((lp) => lp.slotId === latestNetP.slotId);
             if (!localP) continue;
-            if (netP.slotId === mySlot && st.phase === 'playing') {
-              localP.holding = netP.holding;
-              const authX = netP.x + netP.vx * extraHostSec;
-              const authZ = netP.z + netP.vz * extraHostSec;
+            if (latestNetP.slotId === mySlot && st.phase === 'playing') {
+              localP.holding = latestNetP.holding;
+              const ackVal = latestPkt.ackSeq?.[mySlot];
+              let authX = latestNetP.x;
+              let authZ = latestNetP.z;
+
+              if (typeof ackVal === 'number' && ackVal > 0) {
+                shabuInputHistoryRef.current.acknowledge(ackVal);
+                const replayChef = {
+                  ...localP,
+                  x: latestNetP.x,
+                  z: latestNetP.z,
+                  vx: latestNetP.vx,
+                  vz: latestNetP.vz,
+                  rotY: latestNetP.rotY,
+                };
+                for (const pending of shabuInputHistoryRef.current.getPending()) {
+                  stepLocalShabuPlayer(replayChef, pending.input, pending.dt);
+                }
+                authX = replayChef.x;
+                authZ = replayChef.z;
+              } else {
+                const lagSec = Math.min(0.05, Math.max(0, nowMs - bracket.latest.recvPerfMs) / 1000);
+                authX = latestNetP.x + latestNetP.vx * lagSec;
+                authZ = latestNetP.z + latestNetP.vz * lagSec;
+              }
+
               const errDist = Math.hypot(authX - localP.x, authZ - localP.z);
               if (errDist > 2.2) {
                 localP.x = authX;
                 localP.z = authZ;
-              } else if (errDist > 0.12) {
-                const reconRate = 1 - Math.exp(-12 * delta);
+                shabuInputHistoryRef.current.clear();
+              } else if (errDist > 0.1) {
+                const reconRate = 1 - Math.exp(-16 * delta);
                 localP.x += (authX - localP.x) * reconRate;
                 localP.z += (authZ - localP.z) * reconRate;
               }
               continue;
             }
-            const prevP = prev.players.find((pp) => pp.slotId === netP.slotId) || netP;
-            if (rawAlpha <= 1) {
+            const netP = curr.players.find((cp) => cp.slotId === latestNetP.slotId) || latestNetP;
+            const prevP = prev.players.find((pp) => pp.slotId === latestNetP.slotId) || netP;
+            if (extraHostSec <= 0) {
               localP.x = prevP.x + (netP.x - prevP.x) * lerpT;
               localP.z = prevP.z + (netP.z - prevP.z) * lerpT;
             } else {
               localP.x = netP.x + netP.vx * extraHostSec;
               localP.z = netP.z + netP.vz * extraHostSec;
             }
-            localP.vx = netP.vx;
-            localP.vz = netP.vz;
-            localP.rotY = netP.rotY;
-            localP.holding = netP.holding;
+            localP.vx = latestNetP.vx;
+            localP.vz = latestNetP.vz;
+            localP.rotY = latestNetP.rotY;
+            localP.holding = latestNetP.holding;
           }
         }
       }
@@ -1596,7 +1382,7 @@ export function ShabuCoopModal({
     };
 
     let lastBgShabuMs = performance.now();
-    const disposeBgShabu = createBackgroundHostTicker((bgNowMs) => {
+    roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
       if (amIMatchHostRef.current && !isFinishedRef.current) {
         const bgDt = Math.min(0.033, Math.max(0.016, (bgNowMs - lastBgShabuMs) / 1000));
         lastBgShabuMs = bgNowMs;
@@ -1608,7 +1394,7 @@ export function ShabuCoopModal({
 
     return () => {
       cancelAnimationFrame(frameId);
-      disposeBgShabu();
+      roomCtrlRef.current?.setBackgroundHostTick(null);
       window.removeEventListener('resize', onResize);
       visuals.forEach((v) => {
         v.charParts.rootGroup.userData.disposed = true;
@@ -1736,11 +1522,14 @@ export function ShabuCoopModal({
             </div>
 
             {/* Single Shared Hotpot Room Strip */}
-            <div className="flex items-center justify-between bg-slate-900/90 border border-amber-500/40 rounded-xl px-3 py-2">
-              <span className="text-xs font-extrabold text-amber-200">
+            <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-amber-500/40 rounded-xl px-3 py-2">
+              <span className="text-xs font-extrabold text-amber-200 truncate">
                 🍲 เตาชาบูกลางเกาะ (รวมตี้ในห้องรอนี้อัตโนมัติ • เล่นทีละ 1 กลุ่ม)
               </span>
-              <span className="text-[11px] font-bold text-emerald-300 shrink-0">🟢 Presence Live</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+                <span className="text-[11px] font-bold text-emerald-300">🟢 Live</span>
+              </div>
             </div>
 
             <div className="bg-amber-950/70 border-2 border-amber-400/70 rounded-xl p-3 text-center space-y-1">
@@ -1850,6 +1639,7 @@ export function ShabuCoopModal({
             </div>
 
             <div className="pointer-events-auto flex items-center gap-1.5">
+              <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
               <button
                 type="button"
                 onClick={() => setShowTouchControls((v) => !v)}

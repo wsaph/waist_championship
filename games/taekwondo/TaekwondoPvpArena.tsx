@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
 import { buildCharacterMesh, type CharacterMeshParts } from '@/engine/entities/character_entity';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 import {
@@ -21,11 +20,16 @@ import {
 } from '@/engine/physics/taekwondo_physics';
 import {
   ACTION_GRACE_BUFFER_MS,
+  BaseRoomController,
   GUEST_HELD_KEEPALIVE_MS,
   GUEST_IDLE_ECHO_DELAY_MS,
   GuestInputWatchdog,
-  createBackgroundHostTicker,
+  InputHistoryBuffer,
+  SnapshotRingBuffer,
+  compareHostCandidates,
+  type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 
 export interface TkdCharacterAppearance {
   id: number;
@@ -99,6 +103,19 @@ interface PvpFighterProfile {
   equipAura?: string;
   bellyScale?: number;
   muscleScale?: number;
+}
+
+type TkdPresenceMember = PvpFighterProfile & {
+  joinedAt: number;
+  isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
+};
+
+interface TkdHoldInput {
+  left: boolean;
+  right: boolean;
+  block: boolean;
 }
 
 interface FighterKinematics {
@@ -330,6 +347,11 @@ export function TaekwondoPvpArena({
   >('setup');
   const [isBotMatch, setIsBotMatch] = useState<boolean>(false);
   const [connError, setConnError] = useState<string>('');
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
   const [mySide, setMySide] = useState<'p1' | 'p2'>('p1');
   const [timeLeft, setTimeLeft] = useState<number>(PVP_ROUND_SECONDS);
   const [banner, setBanner] = useState<string | null>(null);
@@ -350,9 +372,7 @@ export function TaekwondoPvpArena({
   const clientIdRef = useRef<string>(
     `tkd-${currentUserId || 'g'}-${Math.random().toString(36).slice(2, 8)}`
   );
-  const sbRef = useRef<SupabaseClient | null>(null);
-  const channelRef = useRef<RealtimeChannel | null>(null);
-  const bcRef = useRef<BroadcastChannel | null>(null);
+  const roomCtrlRef = useRef<BaseRoomController<TkdPresenceMember> | null>(null);
   const mySideRef = useRef<'p1' | 'p2'>('p1');
   const isBotMatchRef = useRef<boolean>(false);
   isBotMatchRef.current = isBotMatch;
@@ -402,12 +422,13 @@ export function TaekwondoPvpArena({
     p2vy: number;
     p2f: 1 | -1;
     p2b: boolean;
+    ackSeq?: Record<string, number>;
   }
-  const prevTkdSnapRef = useRef<TkdNetSnap | null>(null);
-  const currTkdSnapRef = useRef<TkdNetSnap | null>(null);
-  const currTkdSnapRecvMsRef = useRef<number>(0);
+  const tkdRingRef = useRef<SnapshotRingBuffer<TkdNetSnap>>(new SnapshotRingBuffer(6));
+  const tkdInputHistoryRef = useRef<InputHistoryBuffer<TkdHoldInput>>(new InputHistoryBuffer(60));
+  const tkdGuestInputSeqRef = useRef<number>(0);
+  const tkdAckSeqRef = useRef<number>(0);
   const tkdHostSeqRef = useRef<number>(0);
-  const lastRecvTkdSeqRef = useRef<number>(0);
 
   const kinRef = useRef<{ p1: FighterKinematics; p2: FighterKinematics }>({
     p1: {
@@ -682,31 +703,18 @@ export function TaekwondoPvpArena({
     holdInputRef.current = { left: false, right: false, block: false };
     remoteHoldInputRef.current = { left: false, right: false, block: false };
     lastSentTkdInputSigRef.current = '0,0,0';
-    prevTkdSnapRef.current = null;
-    currTkdSnapRef.current = null;
-    lastRecvTkdSeqRef.current = 0;
+    tkdRingRef.current.reset();
+    tkdInputHistoryRef.current.clear();
+    tkdAckSeqRef.current = 0;
     setHpHud({ p1: MAX_HP, p2: MAX_HP });
   }, []);
 
   const sendPvpPacket = useCallback((event: string, payload: Record<string, unknown>) => {
     const packet = { ...payload, _sender: clientIdRef.current };
-    if (channelRef.current) {
-      channelRef.current.send({ type: 'broadcast', event, payload: packet });
-    }
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage({
-          event,
-          payload: packet,
-        });
-      } catch {
-        // ignore
-      }
-    }
+    roomCtrlRef.current?.broadcast(event, packet);
   }, []);
 
-  // Event-driven Guest input sender: transmits ONLY on keydown/keyup or touch button press/release,
-  // plus 150ms Idle Echo Pulse on full release & 1.2s Keepalive while held!
+  // Event-driven Guest input sender with monotonic seq + 150ms Idle Echo & 1.2s Keepalive!
   const setLocalTkdHoldInput = useCallback(
     (field: 'left' | 'right' | 'block', val: boolean) => {
       if (holdInputRef.current[field] === val) return;
@@ -718,7 +726,12 @@ export function TaekwondoPvpArena({
       const sig = `${inp.left ? 1 : 0},${inp.right ? 1 : 0},${inp.block ? 1 : 0}`;
       if (sig === lastSentTkdInputSigRef.current) return;
       lastSentTkdInputSigRef.current = sig;
-      sendPvpPacket('tkd_input', { ...inp });
+
+      const emitTkdInput = (snap: TkdHoldInput) => {
+        tkdGuestInputSeqRef.current += 1;
+        sendPvpPacket('tkd_input', { ...snap, seq: tkdGuestInputSeqRef.current });
+      };
+      emitTkdInput(inp);
 
       const isNeutral = !inp.left && !inp.right && !inp.block;
       if (tkdIdleEchoRef.current) {
@@ -734,7 +747,7 @@ export function TaekwondoPvpArena({
           tkdIdleEchoRef.current = null;
           const cur = holdInputRef.current;
           if (!cur.left && !cur.right && !cur.block) {
-            sendPvpPacket('tkd_input', { ...cur });
+            emitTkdInput(cur);
           }
         }, GUEST_IDLE_ECHO_DELAY_MS);
       } else if (!tkdKeepaliveIvRef.current) {
@@ -748,7 +761,7 @@ export function TaekwondoPvpArena({
           }
           const cur = holdInputRef.current;
           if (cur.left || cur.right || cur.block) {
-            sendPvpPacket('tkd_input', { ...cur });
+            emitTkdInput(cur);
           }
         }, GUEST_HELD_KEEPALIVE_MS);
       }
@@ -757,34 +770,9 @@ export function TaekwondoPvpArena({
   );
 
   const leaveRoom = useCallback(() => {
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage({
-          event: 'bye_peer',
-          payload: { clientId: clientIdRef.current, _sender: clientIdRef.current },
-        });
-        bcRef.current.close();
-      } catch {
-        // ignore
-      }
-      bcRef.current = null;
-    }
-    const ch = channelRef.current;
-    const sb = sbRef.current;
-    channelRef.current = null;
-    sbRef.current = null;
-    if (ch && sb) {
-      void ch
-        .untrack()
-        .catch(() => {})
-        .finally(() => {
-          void sb.removeChannel(ch).finally(() => {
-            sb.realtime.disconnect();
-          });
-        });
-    } else if (sb) {
-      sb.realtime.disconnect();
-    }
+    roomCtrlRef.current?.destroy();
+    roomCtrlRef.current = null;
+    setLivePing({ rttMs: null, jitterMs: 0, quality: 'unknown' });
     remoteTargetRef.current.active = false;
     setIsBotMatch(false);
     setP1Profile(null);
@@ -796,34 +784,8 @@ export function TaekwondoPvpArena({
 
   useEffect(() => {
     return () => {
-      if (bcRef.current) {
-        try {
-          bcRef.current.postMessage({
-            event: 'bye_peer',
-            payload: { clientId: clientIdRef.current, _sender: clientIdRef.current },
-          });
-          bcRef.current.close();
-        } catch {
-          // ignore
-        }
-        bcRef.current = null;
-      }
-      const ch = channelRef.current;
-      const sb = sbRef.current;
-      channelRef.current = null;
-      sbRef.current = null;
-      if (ch && sb) {
-        void ch
-          .untrack()
-          .catch(() => {})
-          .finally(() => {
-            void sb.removeChannel(ch).finally(() => {
-              sb.realtime.disconnect();
-            });
-          });
-      } else if (sb) {
-        sb.realtime.disconnect();
-      }
+      roomCtrlRef.current?.destroy();
+      roomCtrlRef.current = null;
     };
   }, []);
 
@@ -964,8 +926,9 @@ export function TaekwondoPvpArena({
 
       const meProf = buildMyProfile();
       const myJoinedAt = Date.now();
-      const peerMap = new Map<string, PvpFighterProfile & { joinedAt: number }>();
-      peerMap.set(meProf.clientId, { ...meProf, joinedAt: myJoinedAt });
+      const meMember: TkdPresenceMember = { ...meProf, joinedAt: myJoinedAt };
+      const peerMap = new Map<string, TkdPresenceMember>();
+      peerMap.set(meProf.clientId, meMember);
 
       // Hydrate full player props from local `players` list when userId matches!
       const enrich = (prof: PvpFighterProfile | null): PvpFighterProfile | null => {
@@ -988,11 +951,8 @@ export function TaekwondoPvpArena({
       };
 
       const syncPeerMapToState = () => {
-        const sorted = Array.from(peerMap.values()).sort((a, b) =>
-          (a.joinedAt || 0) !== (b.joinedAt || 0)
-            ? (a.joinedAt || 0) - (b.joinedAt || 0)
-            : a.clientId.localeCompare(b.clientId)
-        );
+        if (connStatusRef.current === 'fighting') return;
+        const sorted = Array.from(peerMap.values()).sort(compareHostCandidates);
         const slot1 = sorted[0] || null;
         const slot2 = sorted[1] || null;
         setP1Profile(enrich(slot1));
@@ -1007,259 +967,249 @@ export function TaekwondoPvpArena({
         if (!leftId || leftId === clientIdRef.current || !peerMap.has(leftId)) return;
         const departed = peerMap.get(leftId);
         peerMap.delete(leftId);
-        syncPeerMapToState();
         if (connStatusRef.current === 'fighting') {
           connStatusRef.current = 'waiting';
           setConnStatus('waiting');
           setBanner(`⚠️ ${departed?.name || 'คู่ต่อสู้'} ออกจากห้องดวล!`);
           setTimeout(() => setBanner(null), 1800);
         }
+        syncPeerMapToState();
       };
 
-      const handlePvpEvent = (event: string, payload: Record<string, unknown>) => {
-        if (!payload || payload._sender === clientIdRef.current) return;
-        if (event === 'hello_peer' && payload.profile) {
-          const prof = payload.profile as PvpFighterProfile;
-          const jAt = Number(payload.joinedAt || Date.now());
-          const had = peerMap.has(prof.clientId);
-          peerMap.set(prof.clientId, { ...prof, joinedAt: jAt });
-          syncPeerMapToState();
-          if (!had) {
-            sendPvpPacket('hello_peer', { profile: meProf, joinedAt: myJoinedAt });
-          }
-        } else if (event === 'bye_peer' && payload.clientId) {
-          handlePeerLeft(String(payload.clientId));
-        } else if (event === 'start_fight') {
-          rewardClaimedRef.current = false;
-          resetKinematics();
-          setTimeLeft(PVP_ROUND_SECONDS);
-          setWinnerSide(null);
-          connStatusRef.current = 'fighting';
-          setConnStatus('fighting');
-          setBanner('ROUND 1 • FIGHT!');
-          setTimeout(() => setBanner(null), 950);
-        } else if (event === 'tkd_input' && mySideRef.current === 'p1') {
-          if (connStatusRef.current !== 'fighting') return;
-          const nextG = {
-            left: Boolean(payload.left),
-            right: Boolean(payload.right),
-            block: Boolean(payload.block),
-          };
-          remoteHoldInputRef.current = nextG;
-          tkdWatchdogRef.current.record('p2', nextG, performance.now());
-        } else if (event === 'tkd_jump' && mySideRef.current === 'p1') {
-          if (connStatusRef.current !== 'fighting') return;
-          const gK = kinRef.current.p2;
-          if (gK.y <= 0.08) {
-            gK.vy = JUMP_VY;
-            gK.blocking = false;
-            guestJumpBufferedUntilRef.current = 0;
-            playSfx('jump');
-          } else {
-            // 120ms Jump Grace Buffer if Guest tapped jump just before landing!
-            guestJumpBufferedUntilRef.current = performance.now() + ACTION_GRACE_BUFFER_MS;
-          }
-        } else if (event === 'tkd_state' && mySideRef.current === 'p2') {
-          if (connStatusRef.current !== 'fighting') return;
-          const seq = Number(payload.seq || 0);
-          if (seq <= lastRecvTkdSeqRef.current) return;
-          lastRecvTkdSeqRef.current = seq;
-          const snap: TkdNetSnap = {
-            seq,
-            p1x: Number(payload.p1x ?? -2.3),
-            p1y: Number(payload.p1y ?? 0),
-            p1vx: Number(payload.p1vx ?? 0),
-            p1vy: Number(payload.p1vy ?? 0),
-            p1f: payload.p1f === -1 ? -1 : 1,
-            p1b: Boolean(payload.p1b),
-            p2x: Number(payload.p2x ?? 2.3),
-            p2y: Number(payload.p2y ?? 0),
-            p2vx: Number(payload.p2vx ?? 0),
-            p2vy: Number(payload.p2vy ?? 0),
-            p2f: payload.p2f === 1 ? 1 : -1,
-            p2b: Boolean(payload.p2b),
-          };
-          prevTkdSnapRef.current = currTkdSnapRef.current || snap;
-          currTkdSnapRef.current = snap;
-          currTkdSnapRecvMsRef.current = performance.now();
-        } else if (event === 'kin_sync') {
-          if (connStatusRef.current !== 'fighting') return;
-          const side: 'p1' | 'p2' = payload.side === 'p1' ? 'p1' : 'p2';
-          if (side === mySideRef.current) return;
-          const k = kinRef.current[side];
-          if (typeof payload.x === 'number' && typeof payload.y === 'number') {
-            remoteTargetRef.current = { x: payload.x, y: payload.y, active: true };
-          }
-          if (typeof payload.vx === 'number') k.vx = payload.vx;
-          if (typeof payload.vy === 'number') k.vy = payload.vy;
-          if (payload.facing === 1 || payload.facing === -1) k.facing = payload.facing;
-          k.blocking = Boolean(payload.blocking);
-        } else if (event === 'fighter_attack') {
-          if (connStatusRef.current !== 'fighting') return;
-          const attackerSide: 'p1' | 'p2' = payload.side === 'p1' ? 'p1' : 'p2';
-          if (attackerSide === mySideRef.current) return;
-          const defenderSide: 'p1' | 'p2' = attackerSide === 'p1' ? 'p2' : 'p1';
-
-          const atk = kinRef.current[attackerSide];
-          if (typeof payload.x === 'number') atk.x = payload.x;
-          if (typeof payload.y === 'number') atk.y = payload.y;
-          if (typeof payload.vx === 'number') atk.vx = payload.vx;
-          if (typeof payload.vy === 'number') atk.vy = payload.vy;
-          atk.pose = (payload.pose as TaekwondoKickPose) || 'front_kick';
-          atk.attackTimer = payload.isUlt ? 0.48 : 0.3;
-          atk.spinType = (payload.spinType as FighterKinematics['spinType']) || 'none';
-          atk.trailHex = String(payload.trailHex || '#facc15');
-          atk.blocking = false;
-
-          const moveName = String(payload.moveName || 'KICK!');
-          setActiveMoveBanner({ side: attackerSide, text: moveName });
-          setTimeout(() => setActiveMoveBanner(null), 520);
-
-          // Authoritative defender hit check!
-          if (defenderSide === mySideRef.current) {
-            const def = kinRef.current[defenderSide];
-            const dx = Math.abs(atk.x - def.x);
-            const dy = Math.abs(atk.y - def.y);
-            const range = Number(payload.range || 1.9);
-            if (dx <= range && dy <= 1.65) {
-              applyHitToFighter(
-                defenderSide,
-                atk.x,
-                Number(payload.dmg || 12),
-                Number(payload.knock || 7.5),
-                atk.trailHex,
-                Boolean(payload.isUlt),
-                true
-              );
-            } else {
-              playSfx('whiff');
+      const ctrl = new BaseRoomController<TkdPresenceMember>({
+        roomCode: cleanCode,
+        topic: `waist-tkd-egg-${cleanCode}`,
+        localChannelName: `waist-tkd-local-${cleanCode}`,
+        localBusMode: 'dual',
+        autoHandleHelloBye: false,
+        byeEventName: 'bye_peer',
+        me: meMember,
+        events: [
+          'hello_peer',
+          'bye_peer',
+          'start_fight',
+          'tkd_input',
+          'tkd_jump',
+          'tkd_state',
+          'kin_sync',
+          'fighter_attack',
+          'hit_confirm',
+        ],
+        isMatchActive: () => connStatusRef.current === 'fighting',
+        getRoomStatus: () => (connStatusRef.current === 'fighting' ? 'playing' : 'waiting'),
+        onMembersChange: (members) => {
+          for (const m of members) {
+            if (m?.clientId) {
+              const prev = peerMap.get(m.clientId);
+              peerMap.set(m.clientId, prev ? { ...prev, ...m } : m);
             }
           }
-        } else if (event === 'hit_confirm') {
-          const defenderSide: 'p1' | 'p2' = payload.defenderSide === 'p1' ? 'p1' : 'p2';
-          if (defenderSide === mySideRef.current) return;
-          const def = kinRef.current[defenderSide];
-          def.hp = Number(payload.hp ?? def.hp);
-          if (typeof payload.vx === 'number') def.vx = payload.vx;
-          if (typeof payload.vy === 'number') def.vy = payload.vy;
-          const blocked = Boolean(payload.blocked);
-          const actualDmg = Number(payload.actualDmg ?? 0);
-          const trailHex = String(payload.trailHex || '#facc15');
-          if (!blocked) {
-            def.hurtTimer = 0.32;
-            def.wobbleVel = (def.vx >= 0 ? -1 : 1) * 14;
-            setShake(true);
-            setTimeout(() => setShake(false), 140);
+          syncPeerMapToState();
+        },
+        onMemberLeft: (left) => {
+          handlePeerLeft(left.clientId);
+        },
+        onSubscribed: () => {
+          ctrl.broadcast('hello_peer', {
+            profile: meProf,
+            joinedAt: myJoinedAt,
+            _sender: clientIdRef.current,
+          });
+          if (connStatusRef.current === 'connecting') {
+            connStatusRef.current = 'waiting';
+            setConnStatus('waiting');
           }
-          setHpHud({ p1: kinRef.current.p1.hp, p2: kinRef.current.p2.hp });
-          playSfx(blocked ? 'block' : 'hit');
-          addSpark(
-            def.x,
-            def.y + 0.9,
-            blocked ? `🛡️ BLOCK -${actualDmg}` : `⚡ HIT! -${actualDmg}`,
-            blocked ? '#38bdf8' : trailHex
-          );
-          if (def.hp <= 0) {
-            finishPvpMatch(defenderSide === 'p1' ? 'p2' : 'p1', true);
+        },
+        onConnectionStatus: (ok) => {
+          if (!ok && connStatusRef.current === 'connecting') {
+            if (typeof BroadcastChannel === 'undefined') {
+              setConnError('เชื่อมต่อห้องเรียลไทม์ไม่สำเร็จ ลองกดเข้าใหม่อีกครั้ง');
+              setConnStatus('setup');
+            } else {
+              connStatusRef.current = 'waiting';
+              setConnStatus('waiting');
+            }
+          } else if (ok) {
+            setConnError('');
           }
-        }
-      };
+        },
+        onPingUpdate: (metrics) => {
+          setLivePing(metrics);
+          tkdRingRef.current.setNetworkMetrics({
+            rttMs: metrics.rttMs ?? undefined,
+            jitterMs: metrics.jitterMs,
+          });
+        },
+        onEvent: (event, payload) => {
+          if (!payload || payload._sender === clientIdRef.current) return;
+          if (event === 'hello_peer' && payload.profile) {
+            const prof = payload.profile as PvpFighterProfile;
+            const jAt = Number(payload.joinedAt || Date.now());
+            const had = peerMap.has(prof.clientId);
+            const prev = peerMap.get(prof.clientId);
+            peerMap.set(prof.clientId, { ...prev, ...prof, joinedAt: jAt });
+            syncPeerMapToState();
+            if (!had) {
+              sendPvpPacket('hello_peer', { profile: meProf, joinedAt: myJoinedAt });
+            }
+          } else if (event === 'bye_peer' && payload.clientId) {
+            handlePeerLeft(String(payload.clientId));
+          } else if (event === 'start_fight') {
+            rewardClaimedRef.current = false;
+            resetKinematics();
+            setTimeLeft(PVP_ROUND_SECONDS);
+            setWinnerSide(null);
+            connStatusRef.current = 'fighting';
+            setConnStatus('fighting');
+            setBanner('ROUND 1 • FIGHT!');
+            setTimeout(() => setBanner(null), 950);
+          } else if (event === 'tkd_input' && mySideRef.current === 'p1') {
+            if (connStatusRef.current !== 'fighting') return;
+            const nextG: TkdHoldInput = {
+              left: Boolean(payload.left),
+              right: Boolean(payload.right),
+              block: Boolean(payload.block),
+            };
+            remoteHoldInputRef.current = nextG;
+            tkdWatchdogRef.current.record('p2', nextG, performance.now());
+            const seq = Number(payload.seq || 0);
+            if (seq > tkdAckSeqRef.current) {
+              tkdAckSeqRef.current = seq;
+            }
+          } else if (event === 'tkd_jump' && mySideRef.current === 'p1') {
+            if (connStatusRef.current !== 'fighting') return;
+            const gK = kinRef.current.p2;
+            if (gK.y <= 0.08) {
+              gK.vy = JUMP_VY;
+              gK.blocking = false;
+              guestJumpBufferedUntilRef.current = 0;
+              playSfx('jump');
+            } else {
+              guestJumpBufferedUntilRef.current = performance.now() + ACTION_GRACE_BUFFER_MS;
+            }
+          } else if (event === 'tkd_state' && mySideRef.current === 'p2') {
+            if (connStatusRef.current !== 'fighting') return;
+            const seq = Number(payload.seq || 0);
+            const snap: TkdNetSnap = {
+              seq,
+              p1x: Number(payload.p1x ?? -2.3),
+              p1y: Number(payload.p1y ?? 0),
+              p1vx: Number(payload.p1vx ?? 0),
+              p1vy: Number(payload.p1vy ?? 0),
+              p1f: payload.p1f === -1 ? -1 : 1,
+              p1b: Boolean(payload.p1b),
+              p2x: Number(payload.p2x ?? 2.3),
+              p2y: Number(payload.p2y ?? 0),
+              p2vx: Number(payload.p2vx ?? 0),
+              p2vy: Number(payload.p2vy ?? 0),
+              p2f: payload.p2f === 1 ? 1 : -1,
+              p2b: Boolean(payload.p2b),
+              ackSeq:
+                payload.ackSeq && typeof payload.ackSeq === 'object'
+                  ? (payload.ackSeq as Record<string, number>)
+                  : undefined,
+            };
+            tkdRingRef.current.push(snap, seq, performance.now());
+          } else if (event === 'kin_sync') {
+            if (connStatusRef.current !== 'fighting') return;
+            const side: 'p1' | 'p2' = payload.side === 'p1' ? 'p1' : 'p2';
+            if (side === mySideRef.current) return;
+            const k = kinRef.current[side];
+            if (typeof payload.x === 'number' && typeof payload.y === 'number') {
+              remoteTargetRef.current = { x: payload.x, y: payload.y, active: true };
+            }
+            if (typeof payload.vx === 'number') k.vx = payload.vx;
+            if (typeof payload.vy === 'number') k.vy = payload.vy;
+            if (payload.facing === 1 || payload.facing === -1) k.facing = payload.facing;
+            k.blocking = Boolean(payload.blocking);
+          } else if (event === 'fighter_attack') {
+            if (connStatusRef.current !== 'fighting') return;
+            const attackerSide: 'p1' | 'p2' = payload.side === 'p1' ? 'p1' : 'p2';
+            if (attackerSide === mySideRef.current) return;
+            const defenderSide: 'p1' | 'p2' = attackerSide === 'p1' ? 'p2' : 'p1';
 
-      if (typeof BroadcastChannel !== 'undefined') {
-        const bc = new BroadcastChannel(`waist-tkd-local-${cleanCode}`);
-        bc.onmessage = (ev) => {
-          if (ev.data?.event) handlePvpEvent(ev.data.event, ev.data.payload);
-        };
-        bcRef.current = bc;
-        bc.postMessage({
-          event: 'hello_peer',
-          payload: { profile: meProf, joinedAt: myJoinedAt, _sender: clientIdRef.current },
-        });
-        if (!url || !key) {
-          connStatusRef.current = 'waiting';
-          setConnStatus('waiting');
-        }
-      }
+            const atk = kinRef.current[attackerSide];
+            if (typeof payload.x === 'number') atk.x = payload.x;
+            if (typeof payload.y === 'number') atk.y = payload.y;
+            if (typeof payload.vx === 'number') atk.vx = payload.vx;
+            if (typeof payload.vy === 'number') atk.vy = payload.vy;
+            atk.pose = (payload.pose as TaekwondoKickPose) || 'front_kick';
+            atk.attackTimer = payload.isUlt ? 0.48 : 0.3;
+            atk.spinType = (payload.spinType as FighterKinematics['spinType']) || 'none';
+            atk.trailHex = String(payload.trailHex || '#facc15');
+            atk.blocking = false;
+
+            const moveName = String(payload.moveName || 'KICK!');
+            setActiveMoveBanner({ side: attackerSide, text: moveName });
+            setTimeout(() => setActiveMoveBanner(null), 520);
+
+            if (defenderSide === mySideRef.current) {
+              const def = kinRef.current[defenderSide];
+              const dx = Math.abs(atk.x - def.x);
+              const dy = Math.abs(atk.y - def.y);
+              const range = Number(payload.range || 1.9);
+              if (dx <= range && dy <= 1.65) {
+                applyHitToFighter(
+                  defenderSide,
+                  atk.x,
+                  Number(payload.dmg || 12),
+                  Number(payload.knock || 7.5),
+                  atk.trailHex,
+                  Boolean(payload.isUlt),
+                  true
+                );
+              } else {
+                playSfx('whiff');
+              }
+            }
+          } else if (event === 'hit_confirm') {
+            const defenderSide: 'p1' | 'p2' = payload.defenderSide === 'p1' ? 'p1' : 'p2';
+            if (defenderSide === mySideRef.current) return;
+            const def = kinRef.current[defenderSide];
+            def.hp = Number(payload.hp ?? def.hp);
+            if (typeof payload.vx === 'number') def.vx = payload.vx;
+            if (typeof payload.vy === 'number') def.vy = payload.vy;
+            const blocked = Boolean(payload.blocked);
+            const actualDmg = Number(payload.actualDmg ?? 0);
+            const trailHex = String(payload.trailHex || '#facc15');
+            if (!blocked) {
+              def.hurtTimer = 0.32;
+              def.wobbleVel = (def.vx >= 0 ? -1 : 1) * 14;
+              setShake(true);
+              setTimeout(() => setShake(false), 140);
+            }
+            setHpHud({ p1: kinRef.current.p1.hp, p2: kinRef.current.p2.hp });
+            playSfx(blocked ? 'block' : 'hit');
+            addSpark(
+              def.x,
+              def.y + 0.9,
+              blocked ? `🛡️ BLOCK -${actualDmg}` : `⚡ HIT! -${actualDmg}`,
+              blocked ? '#38bdf8' : trailHex
+            );
+            if (def.hp <= 0) {
+              finishPvpMatch(defenderSide === 'p1' ? 'p2' : 'p1', true);
+            }
+          }
+        },
+      });
+
+      roomCtrlRef.current = ctrl;
+      ctrl.connect();
+      ctrl.sendLocalOnly('hello_peer', {
+        profile: meProf,
+        joinedAt: myJoinedAt,
+        _sender: clientIdRef.current,
+      });
 
       if (!url || !key) {
         if (typeof BroadcastChannel === 'undefined') {
           setConnError('ยังไม่ได้ตั้งค่า Supabase Realtime ในโปรเจกต์');
           setConnStatus('setup');
-        }
-        return;
-      }
-
-      // Create isolated SupabaseClient per room join so rapid exit/rejoin never reuses a channel mid-untrack!
-      const sb = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        realtime: { params: { eventsPerSecond: 40 } },
-      });
-      sbRef.current = sb;
-
-      const ch = sb.channel(`waist-tkd-egg-${cleanCode}`, {
-        config: {
-          broadcast: { self: false, ack: false },
-          presence: { key: clientIdRef.current },
-        },
-      });
-      channelRef.current = ch;
-
-      const syncPresence = () => {
-        const state = ch.presenceState<PvpFighterProfile & { joinedAt: number }>();
-        for (const m of Object.values(state).flat()) {
-          if (m?.clientId) {
-            peerMap.set(m.clientId, m);
-          }
-        }
-        syncPeerMapToState();
-      };
-
-      ch.on('presence', { event: 'sync' }, syncPresence);
-      ch.on('presence', { event: 'join' }, syncPresence);
-      ch.on('presence', { event: 'leave' }, ({ leftPresences }) => {
-        syncPresence();
-        for (const lp of (leftPresences || []) as unknown as Array<{ clientId?: string }>) {
-          if (lp?.clientId) {
-            handlePeerLeft(lp.clientId);
-          }
-        }
-      });
-
-      [
-        'hello_peer',
-        'bye_peer',
-        'start_fight',
-        'tkd_input',
-        'tkd_jump',
-        'tkd_state',
-        'kin_sync',
-        'fighter_attack',
-        'hit_confirm',
-      ].forEach((evName) => {
-        ch.on('broadcast', { event: evName }, ({ payload }) =>
-          handlePvpEvent(evName, (payload || {}) as Record<string, unknown>)
-        );
-      });
-
-      ch.subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          await ch.track({
-            ...meProf,
-            joinedAt: myJoinedAt,
-          });
-          sendPvpPacket('hello_peer', { profile: meProf, joinedAt: myJoinedAt });
+        } else {
           connStatusRef.current = 'waiting';
           setConnStatus('waiting');
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          if (!bcRef.current) {
-            setConnError('เชื่อมต่อห้องเรียลไทม์ไม่สำเร็จ ลองกดเข้าใหม่อีกครั้ง');
-            setConnStatus('setup');
-          } else {
-            connStatusRef.current = 'waiting';
-            setConnStatus('waiting');
-          }
         }
-      });
+      }
     },
     [
       addSpark,
@@ -1291,7 +1241,7 @@ export function TaekwondoPvpArena({
       startBotSparring();
       return;
     }
-    if ((!channelRef.current && !bcRef.current) || !p1Profile || !p2Profile) return;
+    if (!roomCtrlRef.current || !p1Profile || !p2Profile) return;
     rewardClaimedRef.current = false;
     resetKinematics();
     setTimeLeft(PVP_ROUND_SECONDS);
@@ -1840,7 +1790,7 @@ export function TaekwondoPvpArena({
 
         if (!isBotMatchRef.current) {
           if (mySideRef.current === 'p1') {
-            // Host (P1): Broadcast authoritative arena snapshot at exact 20 Hz (every 50 ms)!
+            // Host (P1): Broadcast authoritative arena snapshot at exact 20 Hz with ackSeq!
             if (nowMs - lastNetSyncMs >= 50) {
               lastNetSyncMs = nowMs;
               tkdHostSeqRef.current += 1;
@@ -1858,45 +1808,77 @@ export function TaekwondoPvpArena({
                 p2vy: Math.round(k2.vy * 100) / 100,
                 p2f: k2.facing,
                 p2b: k2.blocking,
+                ackSeq: tkdAckSeqRef.current > 0 ? { p2: tkdAckSeqRef.current } : undefined,
               });
             }
           } else {
-            // Guest (P2): 60 FPS Linear Interpolation for P1 + Smooth Reconciliation for predicted local P2!
-            const curr = currTkdSnapRef.current;
-            if (curr) {
-              const prev = prevTkdSnapRef.current || curr;
-              const elapsedSnapMs = Math.max(0, nowMs - currTkdSnapRecvMsRef.current);
-              const alpha = elapsedSnapMs / 50;
+            // Guest (P2): Timestamped Snapshot Ring Buffer (Adaptive 60-90ms Delay) + ackSeq Input Replay Reconciliation!
+            if (tkdGuestInputSeqRef.current > 0) {
+              tkdInputHistoryRef.current.push(
+                tkdGuestInputSeqRef.current,
+                { ...holdInputRef.current },
+                dt,
+                nowMs
+              );
+            }
+            const bracket = tkdRingRef.current.sampleBracket(nowMs);
+            if (bracket) {
+              const latest = bracket.latest.snap;
+              const prev = bracket.from.snap;
+              const curr = bracket.to.snap;
+              const alpha = bracket.alpha;
+              const extraSec = Math.min(0.05, bracket.extrapolateMs / 1000);
+
               if (k1.hurtTimer <= 0) {
-                if (alpha <= 1.0) {
+                if (extraSec <= 0) {
                   k1.x = prev.p1x + (curr.p1x - prev.p1x) * alpha;
                   k1.y = Math.max(0, prev.p1y + (curr.p1y - prev.p1y) * alpha);
                 } else {
-                  const extraSec = Math.min(0.05, (elapsedSnapMs - 50) / 1000);
-                  k1.x = Math.max(-STAGE_HALF_WIDTH, Math.min(STAGE_HALF_WIDTH, curr.p1x + curr.p1vx * extraSec));
+                  k1.x = Math.max(
+                    -STAGE_HALF_WIDTH,
+                    Math.min(STAGE_HALF_WIDTH, curr.p1x + curr.p1vx * extraSec)
+                  );
                   k1.y = Math.max(0, curr.p1y + curr.p1vy * extraSec);
                 }
-                k1.vx = curr.p1vx;
-                k1.vy = curr.p1vy;
-                k1.facing = curr.p1f;
-                k1.blocking = curr.p1b;
+                k1.vx = latest.p1vx;
+                k1.vy = latest.p1vy;
+                k1.facing = latest.p1f;
+                k1.blocking = latest.p1b;
               }
 
               if (k2.hurtTimer <= 0) {
-                const extraHostSec = Math.min(0.05, elapsedSnapMs / 1000);
-                const authX = Math.max(
-                  -STAGE_HALF_WIDTH,
-                  Math.min(STAGE_HALF_WIDTH, curr.p2x + curr.p2vx * extraHostSec)
-                );
-                const authY = Math.max(0, curr.p2y + curr.p2vy * extraHostSec);
+                const ackVal = latest.ackSeq?.p2;
+                let authX = latest.p2x;
+                let authY = Math.max(0, latest.p2y);
+                if (typeof ackVal === 'number' && ackVal > 0) {
+                  tkdInputHistoryRef.current.acknowledge(ackVal);
+                  let rx = latest.p2x;
+                  let rvx = latest.p2vx;
+                  for (const pending of tkdInputHistoryRef.current.getPending()) {
+                    const pDir = (pending.input.right ? 1 : 0) - (pending.input.left ? 1 : 0);
+                    if (pending.input.block) rvx *= 0.75;
+                    else if (pDir !== 0) rvx = pDir * MOVE_SPEED;
+                    else rvx *= 0.78;
+                    rx = Math.max(-STAGE_HALF_WIDTH, Math.min(STAGE_HALF_WIDTH, rx + rvx * pending.dt));
+                  }
+                  authX = rx;
+                } else {
+                  const lagSec = Math.min(0.05, Math.max(0, nowMs - bracket.latest.recvPerfMs) / 1000);
+                  authX = Math.max(
+                    -STAGE_HALF_WIDTH,
+                    Math.min(STAGE_HALF_WIDTH, latest.p2x + latest.p2vx * lagSec)
+                  );
+                  authY = Math.max(0, latest.p2y + latest.p2vy * lagSec);
+                }
                 const errDist = Math.hypot(authX - k2.x, authY - k2.y);
                 if (errDist > 1.8) {
-                  k2.x = curr.p2x;
-                  k2.y = Math.max(0, curr.p2y);
-                  k2.vx = curr.p2vx;
-                  k2.vy = curr.p2vy;
+                  k2.x = authX;
+                  k2.y = authY;
+                  k2.vx = latest.p2vx;
+                  k2.vy = latest.p2vy;
+                  tkdInputHistoryRef.current.clear();
                 } else if (errDist > 0.1) {
-                  const corr = 1 - Math.exp(-12 * dt);
+                  const corr = 1 - Math.exp(-16 * dt);
                   k2.x += (authX - k2.x) * corr;
                   k2.y = Math.max(0, k2.y + (authY - k2.y) * corr);
                 }
@@ -2001,7 +1983,7 @@ export function TaekwondoPvpArena({
     };
 
     let lastBgTkdMs = performance.now();
-    const disposeBgTkd = createBackgroundHostTicker((bgNowMs) => {
+    roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
       if (!isBotMatchRef.current && mySideRef.current === 'p1' && connStatusRef.current === 'fighting') {
         const bgDt = Math.min(0.033, Math.max(0.016, (bgNowMs - lastBgTkdMs) / 1000));
         lastBgTkdMs = bgNowMs;
@@ -2013,7 +1995,7 @@ export function TaekwondoPvpArena({
 
     return () => {
       cancelAnimationFrame(frameId);
-      disposeBgTkd();
+      roomCtrlRef.current?.setBackgroundHostTick(null);
       window.removeEventListener('resize', onResize);
       visP1.charParts.rootGroup.userData.disposed = true;
       visP2.charParts.rootGroup.userData.disposed = true;
@@ -2043,9 +2025,14 @@ export function TaekwondoPvpArena({
           ← กลับหน้าสำนัก
         </button>
         {connStatus !== 'setup' && (
-          <span className="px-2.5 py-0.5 rounded bg-orange-950 border border-amber-400 text-yellow-300 text-xs font-black">
-            {isBotMatch ? '🤖 โหมดซ้อมบอท' : `⛩️ ห้อง: ${roomCode} (${mySide.toUpperCase()})`}
-          </span>
+          <div className="flex items-center gap-1.5">
+            {!isBotMatch && (
+              <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+            )}
+            <span className="px-2.5 py-0.5 rounded bg-orange-950 border border-amber-400 text-yellow-300 text-xs font-black">
+              {isBotMatch ? '🤖 โหมดซ้อมบอท' : `⛩️ ห้อง: ${roomCode} (${mySide.toUpperCase()})`}
+            </span>
+          </div>
         )}
       </div>
 

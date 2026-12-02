@@ -34,10 +34,9 @@ export function GameFloatingBanners({
   if (activeBanners.length === 0) return null;
 
   return (
-    <>
-      {activeBanners.map(({ mod, lobby }, idx) => {
+    <div className="w-full flex flex-col items-center gap-1.5 pointer-events-none">
+      {activeBanners.map(({ mod, lobby }) => {
         const def = mod.definition;
-        const topCls = idx === 0 ? 'top-16 md:top-20' : 'top-28 md:top-32';
         const isStarted = lobby.status === 'started';
         const borderCls = isStarted ? 'border-rose-400' : def.bannerBorderClass;
         const modeText = lobby.mode ? ` ${lobby.mode.toUpperCase()}` : '';
@@ -57,16 +56,13 @@ export function GameFloatingBanners({
         );
 
         return (
-          <div
-            key={def.id}
-            className={`fixed ${topCls} left-1/2 -translate-x-1/2 z-30 pointer-events-auto max-w-[92vw]`}
-          >
+          <div key={def.id} className="w-full flex justify-center pointer-events-auto">
             <div
-              className={`rpg-banner rounded-full px-3.5 py-1.5 flex items-center gap-2.5 shadow-2xl border-2 ${
+              className={`rpg-banner rounded-full px-3 py-1.5 flex items-center gap-2 shadow-2xl border-2 max-w-full ${
                 isPersonalInvite ? 'border-yellow-300 ring-2 ring-amber-400/70' : borderCls
               }`}
             >
-              <span className="text-base animate-bounce">
+              <span className="text-sm sm:text-base animate-bounce shrink-0">
                 {isStarted ? '🔒' : isPersonalInvite ? '🎯' : def.emoji}
               </span>
               {isPersonalInvite && (
@@ -74,7 +70,7 @@ export function GameFloatingBanners({
                   ชวนคุณโดยตรง!
                 </span>
               )}
-              <span className="text-xs font-extrabold text-amber-100 truncate">
+              <span className="text-[11px] sm:text-xs font-extrabold text-amber-100 truncate min-w-0">
                 {isStarted
                   ? `${def.shortNameTh}กำลังแข่ง${modeText}${scoreText}: ${
                       rosterNames || `${lobby.hostEmoji}${lobby.hostName}`
@@ -92,7 +88,7 @@ export function GameFloatingBanners({
                     targetName: lobby.hostName,
                   })
                 }
-                className="rpg-btn-gold px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer shrink-0"
+                className="rpg-btn-gold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
               >
                 {isStarted
                   ? '👀 ดูผู้เล่น'
@@ -103,7 +99,7 @@ export function GameFloatingBanners({
               <button
                 type="button"
                 onClick={() => games.dismissLobbyBanner(def.id)}
-                className="text-amber-200/80 hover:text-white text-xs font-bold px-1 cursor-pointer"
+                className="text-amber-200/80 hover:text-white text-xs font-bold px-1 cursor-pointer shrink-0"
                 title="ซ่อนแจ้งเตือน"
               >
                 ✕
@@ -112,7 +108,7 @@ export function GameFloatingBanners({
           </div>
         );
       })}
-    </>
+    </div>
   );
 }
 

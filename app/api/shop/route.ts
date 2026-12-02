@@ -3,6 +3,45 @@ import { turso } from '@/lib/turso_client';
 import { SHOP_ITEMS, FREE_DEFAULT_ITEMS } from '@/lib/rpg_catalog';
 import { assertActiveUserSession } from '@/lib/session_guard';
 
+export const dynamic = 'force-dynamic';
+
+/**
+ * On-demand lookup of unlocked items for a single user (used when opening the Gift Prop modal)
+ * so GET /api/weights does not need to query or transfer `user_items` for all players every 25s.
+ */
+export async function GET(req: Request) {
+  try {
+    const urlObj = new URL(req.url);
+    const rawUserId = Number(urlObj.searchParams.get('userId') || 0);
+    const userId = Number.isFinite(rawUserId) && rawUserId > 0 ? rawUserId : 0;
+    if (userId <= 0) {
+      return NextResponse.json(
+        { userId: 0, unlockedItems: Array.from(FREE_DEFAULT_ITEMS) },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
+    }
+
+    const ownedRes = await turso.execute({
+      sql: `SELECT item_id FROM user_items WHERE user_id = ?`,
+      args: [userId],
+    });
+    const unlockedItems = Array.from(
+      new Set([
+        ...Array.from(FREE_DEFAULT_ITEMS),
+        ...ownedRes.rows.map((r) => String(r.item_id)),
+      ])
+    );
+
+    return NextResponse.json(
+      { userId, unlockedItems },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
+  } catch (error) {
+    console.error('GET /api/shop error:', error);
+    return NextResponse.json({ error: 'ดึงข้อมูลรายการไอเทมไม่สำเร็จ' }, { status: 500 });
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const { userId, itemId, action, recipientId, giftMessage } = await req.json();

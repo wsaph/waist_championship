@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
+import {
+  CONTACT_SHADOW_DEFAULT_Y,
+  convertGroupToStylizedToon,
+  createSoftContactShadowMesh,
+  setMaterialOutline,
+} from '@/engine/scene/toon_art_system';
+import type { IslandTagLayoutManager } from '@/engine/scene/tag_layout_manager';
 
 export interface FortuneBoothController {
   group: THREE.Group;
@@ -8,6 +16,8 @@ export interface FortuneBoothController {
     camera: THREE.PerspectiveCamera;
     viewportWidth: number;
     viewportHeight: number;
+    minVisibleY?: number;
+    tagLayout?: IslandTagLayoutManager;
   }) => void;
   onPointerTap: (raycaster: THREE.Raycaster) => boolean;
   dispose: () => void;
@@ -18,13 +28,25 @@ export function createFortuneBoothController(opts: {
   labelsContainer: HTMLElement;
   position: THREE.Vector3;
   rotationY?: number;
+  scale?: number;
   onSelectBooth: () => void;
 }): FortuneBoothController {
-  const { scene, labelsContainer, position, rotationY = Math.PI * 0.18, onSelectBooth } = opts;
+  const { scene, labelsContainer, position, rotationY = Math.PI * 0.18, scale = 1, onSelectBooth } = opts;
 
   const boothGroup = new THREE.Group();
   boothGroup.position.copy(position);
   boothGroup.rotation.y = rotationY;
+  if (scale !== 1) {
+    boothGroup.scale.setScalar(scale);
+  }
+
+  // Soft radial contact shadow hugging the snow/plaza ground at world Y = 0.018
+  boothGroup.add(
+    createSoftContactShadowMesh(3.25, 3.25, {
+      y: (CONTACT_SHADOW_DEFAULT_Y - position.y) / scale,
+      opacity: 0.34,
+    })
+  );
 
   // 1. Mystic circular carpet & wooden dais right by the Starting Plaza
   const dais = new THREE.Mesh(
@@ -39,6 +61,7 @@ export function createFortuneBoothController(opts: {
     new THREE.RingGeometry(2.22, 2.42, 32),
     new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
   );
+  setMaterialOutline(goldTrimRing.material, false);
   goldTrimRing.rotation.x = -Math.PI / 2;
   goldTrimRing.position.y = 0.17;
   boothGroup.add(goldTrimRing);
@@ -52,6 +75,7 @@ export function createFortuneBoothController(opts: {
       side: THREE.DoubleSide,
     })
   );
+  setMaterialOutline(innerRuneRing.material, false);
   innerRuneRing.rotation.x = -Math.PI / 2;
   innerRuneRing.position.y = 0.175;
   boothGroup.add(innerRuneRing);
@@ -316,6 +340,7 @@ export function createFortuneBoothController(opts: {
   boothGroup.traverse((obj) => {
     obj.userData.isFortuneBooth = true;
   });
+  convertGroupToStylizedToon(boothGroup, { outline: true });
   scene.add(boothGroup);
 
   // Floating clickable HTML tag above the Fortune Booth
@@ -326,8 +351,8 @@ export function createFortuneBoothController(opts: {
     onSelectBooth();
   };
   tagEl.innerHTML = `
-    <div class="bg-gradient-to-r from-[#581c87] via-[#9333ea] to-[#db2777] text-amber-100 border-2 border-amber-300 rounded-xl px-2.5 py-0.5 shadow-[0_3px_0_#2e1065,0_4px_12px_rgba(168,85,247,0.55)] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-      🔮 โต๊ะแม่หมอพยากรณ์ (กดดูดวงฟรี!)
+    <div class="player-tag-pill">
+      🔮 แม่หมอ<span class="tag-detail"> • ดูดวงฟรี!</span>
     </div>
   `;
   labelsContainer.appendChild(tagEl);
@@ -337,7 +362,7 @@ export function createFortuneBoothController(opts: {
   return {
     group: boothGroup,
     position,
-    update: ({ elapsed, camera, viewportWidth, viewportHeight }) => {
+    update: ({ elapsed, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       // Gentle mystic levitation & rotation on crystal ball + rune ring + NPC idle sway
       crystalBall.position.y = 1.48 + Math.sin(elapsed * 2.4) * 0.045;
       crystalBallMat.emissiveIntensity = 0.7 + Math.sin(elapsed * 3.1) * 0.25;
@@ -348,14 +373,30 @@ export function createFortuneBoothController(opts: {
       moonCrest.rotation.y = Math.sin(elapsed * 1.1) * 0.45;
       npcGroup.rotation.y = Math.sin(elapsed * 1.3) * 0.12;
 
-      projVec.set(position.x, position.y + 4.75, position.z);
-      projVec.project(camera);
-      if (projVec.z < 1) {
-        tagEl.style.setProperty('--tag-x', `${((projVec.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`);
-        tagEl.style.setProperty('--tag-y', `${((-projVec.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`);
-        tagEl.style.opacity = '1';
+      if (tagLayout) {
+        tagLayout.submit({
+          el: tagEl,
+          worldX: position.x,
+          worldY: position.y + 4.75 * scale,
+          worldZ: position.z,
+          category: 'landmark',
+          fullWidth: 168,
+          compactWidth: 92,
+          height: 26,
+          nearWalkerRadius: 11,
+        });
       } else {
-        tagEl.style.opacity = '0';
+        projectAndPositionFloatingTag({
+          tagEl,
+          worldX: position.x,
+          worldY: position.y + 4.75 * scale,
+          worldZ: position.z,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          minVisibleY,
+          tempVec: projVec,
+        });
       }
     },
     onPointerTap: (raycaster: THREE.Raycaster) => {

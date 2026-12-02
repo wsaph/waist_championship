@@ -77,9 +77,15 @@ export async function POST(req: Request) {
       | { ok: false; error: string; status: number };
 
     switch (action) {
-      case 'buy_house':
-        result = await buyHouse(turso, userId);
+      case 'buy_house': {
+        const rawPlot = body?.plotIndex;
+        const requestedPlotIndex =
+          rawPlot !== undefined && rawPlot !== null && rawPlot !== ''
+            ? Number(rawPlot)
+            : undefined;
+        result = await buyHouse(turso, userId, requestedPlotIndex);
         break;
+      }
       case 'upgrade_house':
         result = await upgradeHouse(turso, userId);
         break;

@@ -61,6 +61,7 @@ import {
   type RenderPitchSnapshot,
 } from '@/engine/entities/soccer_pitch_entity';
 import { VirtualGamepad } from '@/src/components/hud/virtual_gamepad';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   FOOTBALL_BROADCAST_INTERVAL_MS,
   FootballStateInterpolator,
@@ -76,6 +77,7 @@ import {
   type PenaltyResolvedLobby,
   type PenaltyShooterLockPacket,
   type PenaltyStartPacket,
+  type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import {
   fetchPenaltyLeaderboard,
@@ -450,6 +452,11 @@ export function PenaltyShootoutGame({
   const [transportKind, setTransportKind] = useState<'supabase' | 'local_tab'>(
     isSupabaseConfigured() ? 'supabase' : 'local_tab'
   );
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
   const [toastAlert, setToastAlert] = useState<string>('');
 
   const [showVirtualPad, setShowVirtualPad] = useState<boolean>(() => {
@@ -609,6 +616,7 @@ export function PenaltyShootoutGame({
   const fbMatchStateRef = useRef<FootballMatchState | null>(null);
   const localFbInputRef = useRef<TeamControlInput>({ ...EMPTY_TEAM_INPUT });
   const remoteSlotInputsRef = useRef<Partial<Record<FootballSlotId, TeamControlInput>>>({});
+  const fbGuestAckSeqRef = useRef<Partial<Record<FootballSlotId, number>>>({});
   const fbGoalsBySlotRef = useRef<Record<FootballSlotId, number>>({
     B1: 0,
     B2: 0,
@@ -1068,6 +1076,7 @@ export function PenaltyShootoutGame({
       if (opts.mode === 'match_3v3') {
         localFbInputRef.current = { ...EMPTY_TEAM_INPUT };
         remoteSlotInputsRef.current = {};
+        fbGuestAckSeqRef.current = {};
         fbGoalsBySlotRef.current = { B1: 0, B2: 0, B3: 0, R1: 0, R2: 0, R3: 0 };
         fbInterpolatorRef.current.reset();
         roomCtrlRef.current?.resetFootballInputCache();
@@ -1175,6 +1184,7 @@ export function PenaltyShootoutGame({
     fbMatchStateRef.current = null;
     localFbInputRef.current = { ...EMPTY_TEAM_INPUT };
     remoteSlotInputsRef.current = {};
+    fbGuestAckSeqRef.current = {};
     fbInterpolatorRef.current.reset();
     cameFrom3v3TieRef.current = null;
 
@@ -1400,6 +1410,13 @@ export function PenaltyShootoutGame({
     const ctrl = new PenaltyRoomController({
       roomCode,
       initialMatchMode: selectedMode,
+      isMatchActive: () =>
+        !isPracticeRef.current &&
+        (screenRef.current === 'playing_3v3' || screenRef.current === 'playing_penalty'),
+      getRoomStatus: () =>
+        screenRef.current === 'playing_3v3' || screenRef.current === 'playing_penalty'
+          ? 'playing'
+          : 'waiting',
       me: {
         clientId: clientIdRef.current,
         userId: currentUserId,
@@ -1534,6 +1551,69 @@ export function PenaltyShootoutGame({
             returnToLobbyOrHome('lobby');
           }
         },
+        onHostMigrated: (newHostClientId, newHostName) => {
+          if (isPracticeRef.current) return;
+          if (screenRef.current === 'playing_3v3') {
+            const iAmNewHost = newHostClientId === clientIdRef.current;
+            if (iAmNewHost && !amIMatchHostRef.current) {
+              amIMatchHostRef.current = true;
+              setAmIMatchHost(true);
+              const snapSample = fbInterpolatorRef.current.sample(performance.now());
+              fbInterpolatorRef.current.reset();
+              fbGuestAckSeqRef.current = {};
+              const currentSlots = matchSlotsRef.current;
+              const initConfigs = {} as Record<
+                FootballSlotId,
+                { name: string; modelId: string; isBot: boolean }
+              >;
+              for (const s of ALL_FOOTBALL_SLOTS) {
+                initConfigs[s] = {
+                  name: currentSlots[s].name,
+                  modelId: currentSlots[s].modelId,
+                  isBot: currentSlots[s].isBot,
+                };
+              }
+              const migrated = createInitialFootballMatchState({
+                slots: initConfigs,
+                durationSec: Math.max(5, fbClockSecRef.current),
+              });
+              migrated.scoreBlue = fbScoreBlueRef.current;
+              migrated.scoreRed = fbScoreRedRef.current;
+              migrated.goalsBySlot = { ...fbGoalsBySlotRef.current };
+              if (snapSample) {
+                migrated.ball.x = snapSample.ballX;
+                migrated.ball.y = Math.max(BALL_RADIUS, snapSample.ballY);
+                migrated.ball.z = snapSample.ballZ;
+                migrated.ball.vx = snapSample.ballVx;
+                migrated.ball.vz = snapSample.ballVz;
+                for (const pf of snapSample.players) {
+                  const ent = migrated.players.find((p) => p.id === pf.id);
+                  if (ent) {
+                    ent.x = pf.x;
+                    ent.z = pf.z;
+                    ent.vx = pf.vx;
+                    ent.vz = pf.vz;
+                    ent.facingYaw = pf.yaw;
+                    ent.stamina = pf.stamina;
+                  }
+                }
+              }
+              fbMatchStateRef.current = migrated;
+              fbMatchRunIdRef.current += 1;
+              setFbMatchRunId(fbMatchRunIdRef.current);
+              showToast('👑 คุณได้รับโอนสิทธิ์เป็น Host คำนวณฟิสิกส์ต่ออัตโนมัติ!');
+            } else if (!iAmNewHost) {
+              amIMatchHostRef.current = false;
+              setAmIMatchHost(false);
+              fbInterpolatorRef.current.reset();
+              showToast(`👑 โอนสิทธิ์ Host ให้ ${newHostName} เรียบร้อย`);
+            }
+          } else if (screenRef.current === 'playing_penalty') {
+            const iAmNewHost = newHostClientId === clientIdRef.current;
+            amIMatchHostRef.current = iAmNewHost;
+            setAmIMatchHost(iAmNewHost);
+          }
+        },
         onMatchStart: (pkt) => {
           if (isPracticeRef.current) return;
           startOnlineMatchFromPacket(pkt);
@@ -1565,6 +1645,12 @@ export function PenaltyShootoutGame({
         onFootballGuestInput: (pkt) => {
           if (!amIMatchHostRef.current || isPracticeRef.current) return;
           remoteSlotInputsRef.current[pkt.slot] = pkt.inp;
+          if (typeof pkt.seq === 'number' && pkt.seq > 0) {
+            fbGuestAckSeqRef.current[pkt.slot] = Math.max(
+              fbGuestAckSeqRef.current[pkt.slot] ?? 0,
+              pkt.seq
+            );
+          }
         },
         onFootballStateSnapshot: (snap: FootballNetSnapshot) => {
           if (
@@ -1655,6 +1741,13 @@ export function PenaltyShootoutGame({
         },
         onConnectionStatus: (_ok, kind) => {
           setTransportKind(kind);
+        },
+        onPingUpdate: (metrics) => {
+          setLivePing(metrics);
+          fbInterpolatorRef.current.setNetworkMetrics({
+            rttMs: metrics.rttMs ?? undefined,
+            jitterMs: metrics.jitterMs,
+          });
         },
       },
     });
@@ -1859,8 +1952,7 @@ export function PenaltyShootoutGame({
     let pendingBroadcastEvents: FootballFrameEvents = {};
     let endHandled = false;
 
-    const loop = (nowMs: number) => {
-      rafId = requestAnimationFrame(loop);
+    const step3v3Tick = (nowMs: number, skipSceneRender = false) => {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTickMs) / 1000));
       lastTickMs = nowMs;
 
@@ -1882,38 +1974,38 @@ export function PenaltyShootoutGame({
         if (ev.goalTeam) {
           pendingBroadcastEvents.goalTeam = ev.goalTeam;
           pendingBroadcastEvents.scorerSlotId = ev.scorerSlotId;
-          sceneCtrl.triggerGoalFx(ev.goalTeam);
+          if (!skipSceneRender) sceneCtrl.triggerGoalFx(ev.goalTeam);
           const scorerSlot = ev.scorerSlotId || (ev.goalTeam === 'blue' ? 'B1' : 'R1');
           const scorerName = matchSlotsRef.current[scorerSlot]?.name || scorerSlot;
           setFbGoalSplash({ team: ev.goalTeam, scorerName });
           setFbScoreBlue(match.scoreBlue);
           setFbScoreRed(match.scoreRed);
-          confetti({ particleCount: 70, spread: 75, origin: { y: 0.45 } });
+          if (!skipSceneRender) confetti({ particleCount: 70, spread: 75, origin: { y: 0.45 } });
           setTimeout(() => setFbGoalSplash(null), 2000);
         } else {
           if (ev.kick) {
             pendingBroadcastEvents.kick = true;
-            playPenaltySfx('kick', mutedRef.current);
+            if (!skipSceneRender) playPenaltySfx('kick', mutedRef.current);
           }
           if (ev.pass) {
             pendingBroadcastEvents.pass = true;
-            playPenaltySfx('lock', mutedRef.current);
+            if (!skipSceneRender) playPenaltySfx('lock', mutedRef.current);
           }
           if (ev.tackle) {
             pendingBroadcastEvents.tackle = true;
-            playPenaltySfx('lock', mutedRef.current);
+            if (!skipSceneRender) playPenaltySfx('lock', mutedRef.current);
           }
           if (ev.save) {
             pendingBroadcastEvents.save = true;
-            playPenaltySfx('saved', mutedRef.current);
+            if (!skipSceneRender) playPenaltySfx('saved', mutedRef.current);
           }
           if (ev.post) {
             pendingBroadcastEvents.post = true;
-            playPenaltySfx('post', mutedRef.current);
+            if (!skipSceneRender) playPenaltySfx('post', mutedRef.current);
           }
           if (ev.whistle) {
             pendingBroadcastEvents.whistle = true;
-            playPenaltySfx('whistle', mutedRef.current);
+            if (!skipSceneRender) playPenaltySfx('whistle', mutedRef.current);
           }
         }
 
@@ -1921,28 +2013,30 @@ export function PenaltyShootoutGame({
           Math.ceil(prev) !== Math.ceil(match.timeRemaining) ? match.timeRemaining : prev
         );
 
-        const renderSnap: RenderPitchSnapshot = {
-          ballX: match.ball.x,
-          ballY: match.ball.y,
-          ballZ: match.ball.z,
-          ballVx: match.ball.vx,
-          ballVz: match.ball.vz,
-          isPowerShot: match.ball.isPowerShot,
-          players: match.players.map((p) => ({
-            id: p.id,
-            isBot: p.isBot,
-            x: p.x,
-            z: p.z,
-            vx: p.vx,
-            vz: p.vz,
-            yaw: p.facingYaw,
-            stamina: p.stamina,
-            shootCharge: p.shootCharge,
-            slideTimer: p.slideTimer,
-            callForPass: p.callForPassTimer > 0.05,
-          })),
-        };
-        sceneCtrl.pushRenderState(renderSnap);
+        if (!skipSceneRender) {
+          const renderSnap: RenderPitchSnapshot = {
+            ballX: match.ball.x,
+            ballY: match.ball.y,
+            ballZ: match.ball.z,
+            ballVx: match.ball.vx,
+            ballVz: match.ball.vz,
+            isPowerShot: match.ball.isPowerShot,
+            players: match.players.map((p) => ({
+              id: p.id,
+              isBot: p.isBot,
+              x: p.x,
+              z: p.z,
+              vx: p.vx,
+              vz: p.vz,
+              yaw: p.facingYaw,
+              stamina: p.stamina,
+              shootCharge: p.shootCharge,
+              slideTimer: p.slideTimer,
+              callForPass: p.callForPassTimer > 0.05,
+            })),
+          };
+          sceneCtrl.pushRenderState(renderSnap);
+        }
 
         // Audible chirp for Host when a same-team human teammate calls for a pass (`🙋 ส่งมา!`)
         const hostMyTeam = getSlotTeam(mySlotIdRef.current);
@@ -1953,12 +2047,12 @@ export function PenaltyShootoutGame({
             pl.id !== mySlotIdRef.current &&
             pl.team === hostMyTeam
         );
-        if (hostTeammateCalling && nowMs - lastTeammateCallSfxMsRef.current > 950) {
+        if (hostTeammateCalling && !skipSceneRender && nowMs - lastTeammateCallSfxMsRef.current > 950) {
           lastTeammateCallSfxMsRef.current = nowMs;
           playPenaltySfx('lock', mutedRef.current);
         }
 
-        // Broadcast at ~18 Hz (every 55 ms) to all Guests!
+        // Broadcast at ~20 Hz (every 50 ms) with per-slot ackSeq to all Guests!
         if (
           !isPracticeRef.current &&
           roomCtrlRef.current &&
@@ -1973,7 +2067,8 @@ export function PenaltyShootoutGame({
             match,
             hostSnapSeq,
             pendingBroadcastEvents,
-            clientIdRef.current
+            clientIdRef.current,
+            fbGuestAckSeqRef.current as Record<string, number>
           );
           pendingBroadcastEvents = {};
           roomCtrlRef.current.broadcastFootballHostState(netSnap);
@@ -1999,11 +2094,12 @@ export function PenaltyShootoutGame({
             decidedByPenalty: false,
           });
         }
-      } else {
+      } else if (!skipSceneRender) {
         const lerped = fbInterpolatorRef.current.sample(nowMs, {
           slot: mySlotIdRef.current,
           input: localFbInputRef.current,
           dt,
+          inputSeq: roomCtrlRef.current?.getLastFootballInputSeq(),
         });
         if (lerped) {
           sceneCtrl.pushRenderState(lerped);
@@ -2011,10 +2107,26 @@ export function PenaltyShootoutGame({
       }
     };
 
+    const loop = (nowMs: number) => {
+      rafId = requestAnimationFrame(loop);
+      if (typeof document !== 'undefined' && document.hidden) {
+        lastTickMs = nowMs;
+        return;
+      }
+      step3v3Tick(nowMs, false);
+    };
+
+    roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
+      if (amIMatchHostRef.current && !isPracticeRef.current) {
+        step3v3Tick(bgNowMs, true);
+      }
+    });
+
     rafId = requestAnimationFrame(loop);
 
     return () => {
       cancelAnimationFrame(rafId);
+      roomCtrlRef.current?.setBackgroundHostTick(null);
       sceneCtrl.dispose();
       fbSceneCtrlRef.current = null;
     };
@@ -2816,6 +2928,7 @@ export function PenaltyShootoutGame({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
                 {!embeddedModal && (
                   <button
                     type="button"
@@ -3066,6 +3179,9 @@ export function PenaltyShootoutGame({
             </div>
 
             <div className="pointer-events-auto flex items-center gap-1.5">
+              {!isPractice && (
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+              )}
               <span
                 className={`hidden md:inline-flex px-2.5 py-1.5 rounded-xl border text-[11px] font-black shadow ${myTeam3v3 === 'blue'
                   ? 'bg-sky-950/90 text-sky-200 border-sky-400'
@@ -3335,13 +3451,18 @@ export function PenaltyShootoutGame({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMuted((v) => !v)}
-              className="pointer-events-auto px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-950/85 border border-slate-600 text-xs font-extrabold cursor-pointer shadow"
-            >
-              {muted ? '🔇' : '🔊'}
-            </button>
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              {!isPractice && (
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+              )}
+              <button
+                type="button"
+                onClick={() => setMuted((v) => !v)}
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-950/85 border border-slate-600 text-xs font-extrabold cursor-pointer shadow"
+              >
+                {muted ? '🔇' : '🔊'}
+              </button>
+            </div>
           </div>
 
           {turnPhase !== 'finished' && (peerReadyBanner || (amIKeeper && turnPhase === 'selecting')) && (

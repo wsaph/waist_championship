@@ -23,14 +23,455 @@ import {
   type TeamControlInput,
 } from '@/engine/physics/soccer_3v3_physics';
 import type { RenderPitchSnapshot, RenderPlayerFrame } from '@/engine/entities/soccer_pitch_entity';
-import type { IslandMovePacket, RemoteEntitySample } from '@/types/network_types';
+import type {
+  CompactIslandMoveTuple,
+  IslandMovePacket,
+  RemoteEntitySample,
+} from '@/types/network_types';
 
 export const HOST_BROADCAST_HZ = 20;
 export const HOST_BROADCAST_INTERVAL_MS = 1000 / HOST_BROADCAST_HZ; // 50 ms
 export const FOOTBALL_BROADCAST_INTERVAL_MS = 50;
+export const ISLAND_MOVE_BROADCAST_INTERVAL_MS = 90; // ~11.1 Hz (10-12 Hz target for main island)
+export const ISLAND_MOVE_TURN_MIN_INTERVAL_MS = 35;
+export const ISLAND_MOVE_TURN_DOT_THRESHOLD = 0.72;
+
+export const MIN_ADAPTIVE_INTERP_DELAY_MS = 60;
+export const DEFAULT_ADAPTIVE_INTERP_DELAY_MS = 72;
+export const MAX_ADAPTIVE_INTERP_DELAY_MS = 150;
+export const DEFAULT_SNAPSHOT_RING_SIZE = 6;
+export const DEFAULT_INPUT_HISTORY_MAX = 60;
+
+export interface AdaptiveDelayMetrics {
+  rttMs?: number;
+  jitterMs?: number;
+}
+
+/**
+ * Adaptive Interpolation Delay Controller (target 60–90ms under normal ping,
+ * scaling smoothly with live RTT/jitter and hard-clamped to [60, 150]ms).
+ */
+export class AdaptiveDelayController {
+  private currentDelayMs = DEFAULT_ADAPTIVE_INTERP_DELAY_MS;
+  private externalRttMs = 0;
+  private externalJitterMs = 0;
+  private measuredGapMs = HOST_BROADCAST_INTERVAL_MS;
+  private measuredJitterMs = 0;
+  private lastArrivalMs = 0;
+
+  setNetworkMetrics(metrics: AdaptiveDelayMetrics): void {
+    if (typeof metrics.rttMs === 'number' && Number.isFinite(metrics.rttMs) && metrics.rttMs >= 0) {
+      this.externalRttMs = metrics.rttMs;
+    }
+    if (
+      typeof metrics.jitterMs === 'number' &&
+      Number.isFinite(metrics.jitterMs) &&
+      metrics.jitterMs >= 0
+    ) {
+      this.externalJitterMs = metrics.jitterMs;
+    }
+    this.recomputeDelay(0.25);
+  }
+
+  recordArrival(nowPerfMs: number): void {
+    if (this.lastArrivalMs > 0) {
+      const gap = nowPerfMs - this.lastArrivalMs;
+      if (gap >= 15 && gap <= 250) {
+        const diff = Math.abs(gap - this.measuredGapMs);
+        this.measuredGapMs = this.measuredGapMs * 0.75 + gap * 0.25;
+        this.measuredJitterMs = this.measuredJitterMs * 0.8 + diff * 0.2;
+      }
+    }
+    this.lastArrivalMs = nowPerfMs;
+    this.recomputeDelay(0.15);
+  }
+
+  private recomputeDelay(slewAlpha: number): void {
+    const effectiveJitter = Math.max(this.externalJitterMs, this.measuredJitterMs);
+    const rttMargin = Math.max(0, this.externalRttMs - 40) * 0.22;
+    const rawTarget = MIN_ADAPTIVE_INTERP_DELAY_MS + effectiveJitter * 1.25 + rttMargin;
+    const clampedTarget = Math.max(
+      MIN_ADAPTIVE_INTERP_DELAY_MS,
+      Math.min(MAX_ADAPTIVE_INTERP_DELAY_MS, rawTarget)
+    );
+    this.currentDelayMs = this.currentDelayMs * (1 - slewAlpha) + clampedTarget * slewAlpha;
+  }
+
+  getDelayMs(): number {
+    return Math.max(
+      MIN_ADAPTIVE_INTERP_DELAY_MS,
+      Math.min(MAX_ADAPTIVE_INTERP_DELAY_MS, this.currentDelayMs)
+    );
+  }
+
+  getExpectedGapMs(): number {
+    return Math.max(35, Math.min(120, this.measuredGapMs));
+  }
+
+  reset(): void {
+    this.currentDelayMs = DEFAULT_ADAPTIVE_INTERP_DELAY_MS;
+    this.measuredGapMs = HOST_BROADCAST_INTERVAL_MS;
+    this.measuredJitterMs = 0;
+    this.lastArrivalMs = 0;
+  }
+}
+
+export interface TimestampedSnapshot<TSnap> {
+  snap: TSnap;
+  recvPerfMs: number;
+  seq: number;
+  hostId?: string;
+}
+
+export interface SnapshotBracket<TSnap> {
+  from: TimestampedSnapshot<TSnap>;
+  to: TimestampedSnapshot<TSnap>;
+  latest: TimestampedSnapshot<TSnap>;
+  alpha: number;
+  extrapolateMs: number;
+  delayMs: number;
+}
+
+/**
+ * Timestamped Snapshot Ring Buffer (stores latest 4–6 snapshots) with Adaptive Interpolation Delay.
+ * Eliminates hitching and micro-stutters when packet arrival jitter occurs on mobile/Wi-Fi.
+ */
+export class SnapshotRingBuffer<TSnap> {
+  private readonly capacity: number;
+  private readonly delayCtrl = new AdaptiveDelayController();
+  private entries: TimestampedSnapshot<TSnap>[] = [];
+  private lastSeq = -1;
+  private lastHostId: string | null = null;
+
+  constructor(capacity = DEFAULT_SNAPSHOT_RING_SIZE) {
+    this.capacity = Math.max(4, Math.min(8, capacity));
+  }
+
+  setNetworkMetrics(metrics: AdaptiveDelayMetrics): void {
+    this.delayCtrl.setNetworkMetrics(metrics);
+  }
+
+  getDelayMs(): number {
+    return this.delayCtrl.getDelayMs();
+  }
+
+  size(): number {
+    return this.entries.length;
+  }
+
+  getLatest(): TimestampedSnapshot<TSnap> | null {
+    return this.entries.length > 0 ? this.entries[this.entries.length - 1] : null;
+  }
+
+  push(snap: TSnap, seq: number, nowPerfMs: number, hostId?: string): boolean {
+    const hostChanged = Boolean(hostId && this.lastHostId && hostId !== this.lastHostId);
+    const seqRestartedOnNewHost = !hostId && seq <= 5 && this.lastSeq > 15;
+    if (hostChanged || seqRestartedOnNewHost) {
+      this.entries.length = 0;
+      this.lastSeq = -1;
+      this.delayCtrl.reset();
+    }
+    if (seq <= this.lastSeq) return false;
+
+    if (hostId) {
+      this.lastHostId = hostId;
+    }
+    this.lastSeq = seq;
+    this.delayCtrl.recordArrival(nowPerfMs);
+
+    this.entries.push({ snap, recvPerfMs: nowPerfMs, seq, hostId });
+    if (this.entries.length > this.capacity) {
+      this.entries.splice(0, this.entries.length - this.capacity);
+    }
+    return true;
+  }
+
+  sampleBracket(nowPerfMs: number): SnapshotBracket<TSnap> | null {
+    const len = this.entries.length;
+    if (len === 0) return null;
+
+    const rawDelayMs = this.delayCtrl.getDelayMs();
+    const latest = this.entries[len - 1];
+    if (len === 1) {
+      return {
+        from: latest,
+        to: latest,
+        latest,
+        alpha: 0,
+        extrapolateMs: 0,
+        delayMs: rawDelayMs,
+      };
+    }
+
+    const oldest = this.entries[0];
+    // During cold-start warmup (only 2 snapshots in ring), cap delay to available span
+    // so playback begins interpolating immediately instead of stalling behind `oldest`.
+    const totalSpanMs = Math.max(1, latest.recvPerfMs - oldest.recvPerfMs);
+    const delayMs = len === 2 ? Math.min(rawDelayMs, totalSpanMs) : rawDelayMs;
+    const renderTimeMs = nowPerfMs - delayMs;
+
+    if (renderTimeMs <= oldest.recvPerfMs) {
+      return {
+        from: oldest,
+        to: oldest,
+        latest,
+        alpha: 0,
+        extrapolateMs: 0,
+        delayMs,
+      };
+    }
+
+    if (renderTimeMs >= latest.recvPerfMs) {
+      const prev = this.entries[len - 2];
+      return {
+        from: prev,
+        to: latest,
+        latest,
+        alpha: 1,
+        extrapolateMs: Math.max(0, renderTimeMs - latest.recvPerfMs),
+        delayMs,
+      };
+    }
+
+    for (let i = len - 2; i >= 0; i--) {
+      const a = this.entries[i];
+      const b = this.entries[i + 1];
+      if (renderTimeMs >= a.recvPerfMs && renderTimeMs <= b.recvPerfMs) {
+        const span = Math.max(1, b.recvPerfMs - a.recvPerfMs);
+        const alpha = Math.max(0, Math.min(1, (renderTimeMs - a.recvPerfMs) / span));
+        return {
+          from: a,
+          to: b,
+          latest,
+          alpha,
+          extrapolateMs: 0,
+          delayMs,
+        };
+      }
+    }
+
+    return {
+      from: latest,
+      to: latest,
+      latest,
+      alpha: 0,
+      extrapolateMs: 0,
+      delayMs,
+    };
+  }
+
+  reset(): void {
+    this.entries.length = 0;
+    this.lastSeq = -1;
+    this.lastHostId = null;
+    this.delayCtrl.reset();
+  }
+}
+
+export interface BufferedInputEntry<TInput> {
+  seq: number;
+  input: TInput;
+  dt: number;
+  sentAtMs: number;
+}
+
+/**
+ * Guest-side Input History Buffer (up to 60 inputs) for authoritative `ackSeq` Reconciliation.
+ */
+export class InputHistoryBuffer<TInput> {
+  private readonly maxEntries: number;
+  private entries: BufferedInputEntry<TInput>[] = [];
+  private lastAckSeq = 0;
+
+  constructor(maxEntries = DEFAULT_INPUT_HISTORY_MAX) {
+    this.maxEntries = Math.max(8, maxEntries);
+  }
+
+  push(seq: number, input: TInput, dt: number, sentAtMs: number): void {
+    if (!Number.isFinite(seq) || seq <= 0 || seq <= this.lastAckSeq) return;
+    const clampedDt = Math.min(0.05, Math.max(0.001, dt));
+    const last = this.entries[this.entries.length - 1];
+    if (last && last.seq === seq) {
+      last.input = input;
+      last.dt = Math.min(0.15, last.dt + clampedDt);
+      last.sentAtMs = sentAtMs;
+      return;
+    }
+    this.entries.push({ seq, input, dt: clampedDt, sentAtMs });
+    if (this.entries.length > this.maxEntries) {
+      this.entries.splice(0, this.entries.length - this.maxEntries);
+    }
+  }
+
+  acknowledge(ackSeq: number): void {
+    if (!Number.isFinite(ackSeq) || ackSeq <= this.lastAckSeq) return;
+    this.lastAckSeq = ackSeq;
+    let keepFrom = 0;
+    while (keepFrom < this.entries.length && this.entries[keepFrom].seq <= ackSeq) {
+      keepFrom++;
+    }
+    if (keepFrom > 0) {
+      this.entries.splice(0, keepFrom);
+    }
+  }
+
+  getPending(): ReadonlyArray<BufferedInputEntry<TInput>> {
+    return this.entries;
+  }
+
+  getLastAckSeq(): number {
+    return this.lastAckSeq;
+  }
+
+  size(): number {
+    return this.entries.length;
+  }
+
+  clear(): void {
+    this.entries.length = 0;
+    this.lastAckSeq = 0;
+  }
+}
 
 const r1 = (n: number): number => Math.round(n * 10) / 10;
 const r2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Encodes an island move packet into the compact 7-element array `[u, x, z, vx, vz, r, w]`
+ * with coordinates, velocities, and facing angle rounded to 2 decimal places.
+ */
+export function encodeCompactIslandMove(pkt: IslandMovePacket): CompactIslandMoveTuple {
+  return [
+    pkt.userId,
+    r2(pkt.x),
+    r2(pkt.z),
+    r2(pkt.vx ?? 0),
+    r2(pkt.vz ?? 0),
+    r2(pkt.rotY ?? 0),
+    pkt.isWalking ? 1 : 0,
+  ];
+}
+
+/**
+ * Decodes either:
+ * 1. Compact array `[u, x, z, vx, vz, r, w]`
+ * 2. Envelope `{ d: [u, x, z, vx, vz, r, w] }`
+ * 3. Legacy object `{ userId, x, y?, z, vx?, vz?, rotY?, isWalking }`
+ */
+export function decodeCompactIslandMove(raw: unknown): IslandMovePacket | null {
+  if (!raw) return null;
+
+  const tupleCandidate = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'object' && Array.isArray((raw as { d?: unknown }).d)
+      ? (raw as { d: unknown[] }).d
+      : null;
+
+  if (tupleCandidate && tupleCandidate.length >= 7) {
+    const userId = Number(tupleCandidate[0]);
+    const x = Number(tupleCandidate[1]);
+    const z = Number(tupleCandidate[2]);
+    const vx = Number(tupleCandidate[3]);
+    const vz = Number(tupleCandidate[4]);
+    const rotY = Number(tupleCandidate[5]);
+    const isWalking = Number(tupleCandidate[6]) === 1 || tupleCandidate[6] === true;
+    if (
+      !Number.isFinite(userId) ||
+      userId <= 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(z)
+    ) {
+      return null;
+    }
+    return {
+      userId,
+      x,
+      z,
+      vx: Number.isFinite(vx) ? vx : 0,
+      vz: Number.isFinite(vz) ? vz : 0,
+      rotY: Number.isFinite(rotY) ? rotY : 0,
+      isWalking,
+    };
+  }
+
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.userId !== 'number' || !Number.isFinite(obj.userId)) return null;
+    const x = Number(obj.x);
+    const z = Number(obj.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    const y = typeof obj.y === 'number' && Number.isFinite(obj.y) ? obj.y : undefined;
+    return {
+      userId: obj.userId,
+      x,
+      y,
+      z,
+      vx: typeof obj.vx === 'number' && Number.isFinite(obj.vx) ? obj.vx : 0,
+      vz: typeof obj.vz === 'number' && Number.isFinite(obj.vz) ? obj.vz : 0,
+      rotY: typeof obj.rotY === 'number' && Number.isFinite(obj.rotY) ? obj.rotY : 0,
+      isWalking: Boolean(obj.isWalking),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Decides whether to emit an island `move` broadcast at 10-12 Hz (90ms) while sending
+ * immediately on start-walk, stop-walk, or sudden direction turn.
+ */
+export function shouldSendIslandMoveBroadcast(params: {
+  nowMs: number;
+  lastSentAtMs: number;
+  isWalking: boolean;
+  wasWalking: boolean;
+  dx: number;
+  dz: number;
+  lastDx: number;
+  lastDz: number;
+  intervalMs?: number;
+}): boolean {
+  const {
+    nowMs,
+    lastSentAtMs,
+    isWalking,
+    wasWalking,
+    dx,
+    dz,
+    lastDx,
+    lastDz,
+    intervalMs = ISLAND_MOVE_BROADCAST_INTERVAL_MS,
+  } = params;
+
+  if (!isWalking && !wasWalking) return false;
+  // Immediate transmit when stopping or starting movement
+  if (isWalking !== wasWalking) return true;
+
+  const elapsed = nowMs - lastSentAtMs;
+  if (elapsed >= intervalMs) return true;
+
+  // Immediate transmit on sudden direction turn (dot product < 0.72, i.e. > ~44 deg)
+  if (elapsed >= ISLAND_MOVE_TURN_MIN_INTERVAL_MS) {
+    const curLen = Math.hypot(dx, dz);
+    const prevLen = Math.hypot(lastDx, lastDz);
+    if (curLen > 0.01 && prevLen > 0.01) {
+      const dot = (dx * lastDx + dz * lastDz) / (curLen * prevLen);
+      if (dot < ISLAND_MOVE_TURN_DOT_THRESHOLD) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Random 50-350ms jitter delay to prevent simultaneous `hello` reply broadcast storms.
+ */
+export function computeHelloReplyJitterMs(rng: () => number = Math.random): number {
+  const r = Math.max(0, Math.min(0.999999, rng()));
+  return 50 + Math.floor(r * 301);
+}
 
 export function lerpScalar(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -51,7 +492,7 @@ export class IslandEntityInterpolator {
   private readonly samples = new Map<number, RemoteEntitySample>();
   private readonly broadcastIntervalMs: number;
 
-  constructor(broadcastIntervalMs = 100) {
+  constructor(broadcastIntervalMs = ISLAND_MOVE_BROADCAST_INTERVAL_MS) {
     this.broadcastIntervalMs = broadcastIntervalMs;
   }
 
@@ -167,6 +608,7 @@ export interface NetStateSnapshot {
   br: number;
   bsp: 0 | 1;
   pl: NetPlayerSnapshot[];
+  ackSeq?: Record<string, number>;
   ev?: GameEvents;
 }
 
@@ -174,11 +616,13 @@ export function packNetState(
   state: MatchState,
   seq: number,
   events?: GameEvents,
-  hostId?: string
+  hostId?: string,
+  ackSeq?: Record<string, number>
 ): NetStateSnapshot {
   const hasEv =
     events &&
     Boolean(events.hit || events.spike || events.dive || events.scored || events.matchWon);
+  const hasAck = Boolean(ackSeq && Object.keys(ackSeq).length > 0);
 
   return {
     seq,
@@ -211,53 +655,52 @@ export function packNetState(
       ap: r2(p.animPhase),
       bot: p.isBot ? 1 : undefined,
     })),
+    ackSeq: hasAck ? { ...ackSeq } : undefined,
     ev: hasEv ? events : undefined,
   };
 }
 
 /**
- * Client-Side Linear Interpolation (Lerp) + Local Client-Side Prediction Buffer for 2D Volleyball.
+ * Timestamped Ring-Buffer Interpolator (6 snapshots + Adaptive 60–90ms Delay, clamped <=150ms)
+ * + Local Client-Side Prediction with `ackSeq` Input History Replay & Smooth Reconciliation for 2D Volleyball.
  */
 export class ClientStateInterpolator {
-  private prevSnap: NetStateSnapshot | null = null;
-  private currSnap: NetStateSnapshot | null = null;
-  private currRecvPerfMs = 0;
-  private expectedIntervalMs = HOST_BROADCAST_INTERVAL_MS;
-  private lastSeq = -1;
-  private lastHostId: string | null = null;
+  private readonly ring = new SnapshotRingBuffer<NetStateSnapshot>(DEFAULT_SNAPSHOT_RING_SIZE);
+  private readonly inputHistory = new InputHistoryBuffer<PlayerInput>(DEFAULT_INPUT_HISTORY_MAX);
+  private prevPhase: MatchPhase | null = null;
+  private lastLocalInputSeq = 0;
+
+  setNetworkMetrics(metrics: AdaptiveDelayMetrics): void {
+    this.ring.setNetworkMetrics(metrics);
+  }
+
+  getInterpolationDelayMs(): number {
+    return this.ring.getDelayMs();
+  }
+
+  getPendingInputCount(): number {
+    return this.inputHistory.size();
+  }
+
+  recordLocalInput(seq: number, input: PlayerInput, dt: number, nowPerfMs: number): void {
+    this.lastLocalInputSeq = Math.max(this.lastLocalInputSeq, seq);
+    this.inputHistory.push(seq, { ...input }, dt, nowPerfMs);
+  }
 
   reset(): void {
-    this.prevSnap = null;
-    this.currSnap = null;
-    this.currRecvPerfMs = 0;
-    this.lastSeq = -1;
-    this.lastHostId = null;
+    this.ring.reset();
+    this.inputHistory.clear();
+    this.prevPhase = null;
+    this.lastLocalInputSeq = 0;
   }
 
   pushSnapshot(snap: NetStateSnapshot, nowPerfMs: number): boolean {
-    const hostChanged = Boolean(snap.hid && this.lastHostId && snap.hid !== this.lastHostId);
-    const seqRestartedOnNewHost = !snap.hid && snap.seq <= 5 && this.lastSeq > 15;
-    if (hostChanged || seqRestartedOnNewHost) {
-      this.lastSeq = -1;
+    const prevLatest = this.ring.getLatest()?.snap ?? null;
+    const accepted = this.ring.push(snap, snap.seq, nowPerfMs, snap.hid);
+    if (!accepted) return false;
+    if (prevLatest) {
+      this.prevPhase = prevLatest.ph;
     }
-    if (snap.seq <= this.lastSeq) return false;
-    if (snap.hid) {
-      this.lastHostId = snap.hid;
-    }
-
-    if (this.currSnap) {
-      const measuredGap = nowPerfMs - this.currRecvPerfMs;
-      if (measuredGap >= 25 && measuredGap <= 130) {
-        this.expectedIntervalMs = this.expectedIntervalMs * 0.75 + measuredGap * 0.25;
-      }
-      this.prevSnap = this.currSnap;
-    } else {
-      this.prevSnap = snap;
-    }
-
-    this.currSnap = snap;
-    this.currRecvPerfMs = nowPerfMs;
-    this.lastSeq = snap.seq;
     return true;
   }
 
@@ -265,7 +708,7 @@ export class ClientStateInterpolator {
     target: MatchState,
     nowPerfMs: number,
     dt: number,
-    localPrediction?: { slot: PlayerSlot; input: PlayerInput }
+    localPrediction?: { slot: PlayerSlot; input: PlayerInput; inputSeq?: number }
   ): boolean {
     let localDived = false;
     if (
@@ -273,6 +716,9 @@ export class ClientStateInterpolator {
       target.phase !== 'finished' &&
       target.phase !== 'point_pause'
     ) {
+      if (typeof localPrediction.inputSeq === 'number' && localPrediction.inputSeq > 0) {
+        this.recordLocalInput(localPrediction.inputSeq, localPrediction.input, dt, nowPerfMs);
+      }
       const mePl = target.players.find(
         (p) => p.slot === localPrediction.slot && !p.isBot
       );
@@ -281,104 +727,140 @@ export class ClientStateInterpolator {
       }
     }
 
-    const curr = this.currSnap;
-    if (!curr) return localDived;
-    const prev = this.prevSnap || curr;
+    const bracket = this.ring.sampleBracket(nowPerfMs);
+    if (!bracket) return localDived;
+
+    const latestSnap = bracket.latest.snap;
+    const a = bracket.from.snap;
+    const b = bracket.to.snap;
+    const alpha = bracket.alpha;
+    const extraSec = Math.min(0.055, bracket.extrapolateMs / 1000);
 
     if (target.screenShake > 0) {
       target.screenShake = Math.max(0, target.screenShake - dt * 3.5);
     }
 
-    target.phase = curr.ph;
-    target.phaseTimer = curr.pt;
-    target.scoreBlue = curr.sb;
-    target.scoreRed = curr.sr;
-    target.servingTeam = curr.sv;
-    target.lastScoringTeam = curr.ls;
-    target.winner = curr.w;
-    target.rallyHits = curr.rh;
-
-    const elapsedMs = Math.max(0, nowPerfMs - this.currRecvPerfMs);
-    const windowMs = Math.max(42, Math.min(85, this.expectedIntervalMs));
-    const rawAlpha = elapsedMs / windowMs;
+    // Apply discrete authoritative match state from newest snapshot immediately
+    target.phase = latestSnap.ph;
+    target.phaseTimer = latestSnap.pt;
+    target.scoreBlue = latestSnap.sb;
+    target.scoreRed = latestSnap.sr;
+    target.servingTeam = latestSnap.sv;
+    target.lastScoringTeam = latestSnap.ls;
+    target.winner = latestSnap.w;
+    target.rallyHits = latestSnap.rh;
 
     const ballTeleported =
-      Math.hypot(curr.bx - prev.bx, curr.by - prev.by) > 280 ||
-      (curr.ph === 'serve_wait' && prev.ph !== 'serve_wait');
+      Math.hypot(b.bx - a.bx, b.by - a.by) > 280 ||
+      (b.ph === 'serve_wait' && a.ph !== 'serve_wait');
 
     if (ballTeleported) {
-      target.ball.x = curr.bx;
-      target.ball.y = curr.by;
-    } else if (rawAlpha <= 1.0) {
-      target.ball.x = prev.bx + (curr.bx - prev.bx) * rawAlpha;
-      target.ball.y = prev.by + (curr.by - prev.by) * rawAlpha;
+      target.ball.x = b.bx;
+      target.ball.y = b.by;
+    } else if (extraSec <= 0) {
+      target.ball.x = a.bx + (b.bx - a.bx) * alpha;
+      target.ball.y = a.by + (b.by - a.by) * alpha;
     } else {
-      const extraSec = Math.min(0.06, (elapsedMs - windowMs) / 1000);
       target.ball.x = Math.max(
         31,
-        Math.min(COURT_WIDTH - 31, curr.bx + curr.bvx * extraSec)
+        Math.min(COURT_WIDTH - 31, b.bx + b.bvx * extraSec)
       );
-      target.ball.y = Math.min(GROUND_Y - 31, curr.by + curr.bvy * extraSec);
+      target.ball.y = Math.min(GROUND_Y - 31, b.by + b.bvy * extraSec);
     }
 
-    target.ball.vx = curr.bvx;
-    target.ball.vy = curr.bvy;
-    target.ball.isSpiked = curr.bsp === 1;
-    target.ball.rotation += (curr.bvx * 0.014) * dt;
+    target.ball.vx = latestSnap.bvx;
+    target.ball.vy = latestSnap.bvy;
+    target.ball.isSpiked = latestSnap.bsp === 1;
+    target.ball.rotation += latestSnap.bvx * 0.014 * dt;
 
-    for (const np of curr.pl) {
-      const lp = target.players.find((p) => p.slot === np.s);
+    const isRallyReset =
+      latestSnap.ph === 'serve_wait' && this.prevPhase !== null && this.prevPhase !== 'serve_wait';
+
+    for (const latestP of latestSnap.pl) {
+      const lp = target.players.find((p) => p.slot === latestP.s);
       if (!lp) continue;
-      lp.isBot = np.bot === 1;
-      lp.spikeTimer = np.sp;
+      lp.isBot = latestP.bot === 1;
+      lp.spikeTimer = latestP.sp;
 
       if (localPrediction && lp.slot === localPrediction.slot && !lp.isBot) {
-        const extraHostSec = Math.min(0.05, elapsedMs / 1000);
-        const minX =
-          lp.team === 'blue' ? PLAYER_RADIUS : NET_X + NET_HALF_WIDTH + PLAYER_RADIUS;
-        const maxX =
-          lp.team === 'blue'
-            ? NET_X - NET_HALF_WIDTH - PLAYER_RADIUS
-            : COURT_WIDTH - PLAYER_RADIUS;
-        const authX = Math.max(minX, Math.min(maxX, np.x + np.vx * extraHostSec));
-        const authY = Math.min(GROUND_Y, np.y + np.vy * extraHostSec);
-        const errPx = Math.hypot(authX - lp.x, authY - lp.y);
-        const isRallyReset = curr.ph === 'serve_wait' && prev.ph !== 'serve_wait';
+        const ackVal = latestSnap.ackSeq?.[localPrediction.slot];
+        let authX = latestP.x;
+        let authY = latestP.y;
+        let authVx = latestP.vx;
+        let authVy = latestP.vy;
 
+        if (typeof ackVal === 'number' && ackVal > 0) {
+          this.inputHistory.acknowledge(ackVal);
+          // Replay unacknowledged local inputs on top of authoritative Host state
+          const simPlayer = {
+            ...lp,
+            x: latestP.x,
+            y: latestP.y,
+            vx: latestP.vx,
+            vy: latestP.vy,
+            facing: latestP.f,
+            diveTimer: latestP.dt,
+            diveDir: latestP.dd,
+            spikeTimer: latestP.sp,
+          };
+          for (const pending of this.inputHistory.getPending()) {
+            stepLocal2dPlayer(simPlayer, pending.input, pending.dt);
+          }
+          authX = simPlayer.x;
+          authY = simPlayer.y;
+          authVx = simPlayer.vx;
+          authVy = simPlayer.vy;
+        } else {
+          const sinceLatestSec = Math.min(0.05, Math.max(0, (nowPerfMs - bracket.latest.recvPerfMs) / 1000));
+          const minX =
+            lp.team === 'blue' ? PLAYER_RADIUS : NET_X + NET_HALF_WIDTH + PLAYER_RADIUS;
+          const maxX =
+            lp.team === 'blue'
+              ? NET_X - NET_HALF_WIDTH - PLAYER_RADIUS
+              : COURT_WIDTH - PLAYER_RADIUS;
+          authX = Math.max(minX, Math.min(maxX, latestP.x + latestP.vx * sinceLatestSec));
+          authY = Math.min(GROUND_Y, latestP.y + latestP.vy * sinceLatestSec);
+        }
+
+        const errPx = Math.hypot(authX - lp.x, authY - lp.y);
         if (isRallyReset || errPx > 160) {
-          lp.x = np.x;
-          lp.y = np.y;
-          lp.vx = np.vx;
-          lp.vy = np.vy;
-        } else if (errPx > 8) {
-          const corr = 1 - Math.exp(-12 * dt);
+          lp.x = authX;
+          lp.y = authY;
+          lp.vx = authVx;
+          lp.vy = authVy;
+          if (isRallyReset) {
+            this.inputHistory.clear();
+          }
+        } else if (errPx > 5) {
+          // Smooth reconciliation within ~60ms (50–80ms window) to prevent jarring snap-backs
+          const corr = 1 - Math.exp(-dt / 0.06);
           lp.x += (authX - lp.x) * corr;
           lp.y = Math.min(GROUND_Y, lp.y + (authY - lp.y) * corr);
         }
         continue;
       }
 
-      const pp = prev.pl.find((p) => p.s === np.s) || np;
-      const jumpedFar = Math.hypot(np.x - pp.x, np.y - pp.y) > 240;
+      const bp = b.pl.find((p) => p.s === latestP.s) || latestP;
+      const ap = a.pl.find((p) => p.s === latestP.s) || bp;
+      const jumpedFar = Math.hypot(bp.x - ap.x, bp.y - ap.y) > 240;
 
-      if (jumpedFar || (curr.ph === 'serve_wait' && prev.ph !== 'serve_wait')) {
-        lp.x = np.x;
-        lp.y = np.y;
-      } else if (rawAlpha <= 1.0) {
-        lp.x = pp.x + (np.x - pp.x) * rawAlpha;
-        lp.y = pp.y + (np.y - pp.y) * rawAlpha;
+      if (jumpedFar || (b.ph === 'serve_wait' && a.ph !== 'serve_wait')) {
+        lp.x = bp.x;
+        lp.y = bp.y;
+      } else if (extraSec <= 0) {
+        lp.x = ap.x + (bp.x - ap.x) * alpha;
+        lp.y = ap.y + (bp.y - ap.y) * alpha;
       } else {
-        const extraSec = Math.min(0.05, (elapsedMs - windowMs) / 1000);
-        lp.x = np.x + np.vx * extraSec;
-        lp.y = Math.min(GROUND_Y, np.y + np.vy * extraSec);
+        lp.x = bp.x + bp.vx * extraSec;
+        lp.y = Math.min(GROUND_Y, bp.y + bp.vy * extraSec);
       }
 
-      lp.vx = np.vx;
-      lp.vy = np.vy;
-      lp.facing = np.f;
-      lp.diveTimer = np.dt;
-      lp.diveDir = np.dd;
-      if (Math.abs(np.vx) > 20) {
+      lp.vx = bp.vx;
+      lp.vy = bp.vy;
+      lp.facing = bp.f;
+      lp.diveTimer = bp.dt;
+      lp.diveDir = bp.dd;
+      if (Math.abs(bp.vx) > 20) {
         lp.animPhase += dt * 15;
       } else {
         lp.animPhase += dt * 3.5;
@@ -418,6 +900,7 @@ export interface FootballNetSnapshot {
   bvz: number;
   pw: 0 | 1;
   pl: FootballCompactPlayerSnap[];
+  ackSeq?: Record<string, number>;
   gs?: Partial<Record<FootballSlotId, number>>;
   ev?: FootballFrameEvents;
 }
@@ -426,10 +909,12 @@ export function serializeFootballSnapshot(
   state: FootballMatchState,
   seq: number,
   accumEvents?: FootballFrameEvents,
-  hostId?: string
+  hostId?: string,
+  ackSeq?: Record<string, number>
 ): FootballNetSnapshot {
   const includeGoalsMap =
     Boolean(accumEvents?.goalTeam) || state.phase === 'finished' || state.phase === 'tie_to_penalty';
+  const hasAck = Boolean(ackSeq && Object.keys(ackSeq).length > 0);
   return {
     seq,
     hid: hostId,
@@ -458,70 +943,116 @@ export function serializeFootballSnapshot(
       ch: Math.round(p.shootCharge),
       sl: r2(p.slideTimer),
     })),
+    ackSeq: hasAck ? { ...ackSeq } : undefined,
     gs: includeGoalsMap ? { ...state.goalsBySlot } : undefined,
     ev: accumEvents && Object.keys(accumEvents).length > 0 ? accumEvents : undefined,
   };
 }
 
+interface PredictedFootballLocalState {
+  slot: FootballSlotId;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  stamina: number;
+  shootCharge: number;
+  slideTimer: number;
+}
+
+function stepPredictedFootballPlayer(
+  pm: PredictedFootballLocalState,
+  inp: TeamControlInput,
+  dt: number,
+  hostSlideTimer: number,
+  hostVx: number,
+  hostVz: number,
+  hostCharge: number
+): void {
+  const clampedDt = Math.min(0.05, Math.max(0.001, dt));
+  const moveLen = Math.hypot(inp.moveX, inp.moveZ);
+  if (hostSlideTimer > 0.02) {
+    pm.vx = hostVx;
+    pm.vz = hostVz;
+  } else if (moveLen > 0.08) {
+    const nx = inp.moveX / Math.max(1, moveLen);
+    const nz = inp.moveZ / Math.max(1, moveLen);
+    const canSprint = inp.sprint && pm.stamina > 6;
+    const speed = canSprint ? 7.05 * 1.38 : 7.05;
+    pm.vx = nx * speed;
+    pm.vz = nz * speed;
+    pm.yaw = Math.atan2(nz, nx);
+    pm.stamina = canSprint
+      ? Math.max(0, pm.stamina - clampedDt * 26)
+      : Math.min(100, pm.stamina + clampedDt * 14);
+  } else {
+    pm.vx *= 0.72;
+    pm.vz *= 0.72;
+    pm.stamina = Math.min(100, pm.stamina + clampedDt * 20);
+  }
+  pm.x = Math.max(-PITCH_HALF_W + 0.45, Math.min(PITCH_HALF_W - 0.45, pm.x + pm.vx * clampedDt));
+  pm.z = Math.max(-PITCH_HALF_D + 0.45, Math.min(PITCH_HALF_D - 0.45, pm.z + pm.vz * clampedDt));
+  pm.shootCharge = inp.shootCharging
+    ? Math.min(100, pm.shootCharge + clampedDt * 118)
+    : hostCharge;
+}
+
 /**
- * 60 FPS Client-side Linear Interpolation (Lerp) + Guest Prediction & Reconciliation
- * for 6-Player Street Football (`match_3v3`).
+ * 60 FPS Timestamped Ring-Buffer Interpolator (6 frames + Adaptive 60–90ms Delay, clamped <=150ms)
+ * + Guest Prediction & `ackSeq` Input History Replay Reconciliation for 6-Player Street Football (`match_3v3`).
  */
 export class FootballStateInterpolator {
-  private prev: FootballNetSnapshot | null = null;
-  private curr: FootballNetSnapshot | null = null;
-  private recvPerfMs = 0;
-  private expectedIntervalMs = FOOTBALL_BROADCAST_INTERVAL_MS;
-  private lastSeq = 0;
-  private lastHostId: string | null = null;
-  private predictedMe: {
-    slot: FootballSlotId;
-    x: number;
-    z: number;
-    vx: number;
-    vz: number;
-    yaw: number;
-    stamina: number;
-    shootCharge: number;
-    slideTimer: number;
-  } | null = null;
+  private readonly ring = new SnapshotRingBuffer<FootballNetSnapshot>(DEFAULT_SNAPSHOT_RING_SIZE);
+  private readonly inputHistory = new InputHistoryBuffer<TeamControlInput>(
+    DEFAULT_INPUT_HISTORY_MAX
+  );
+  private predictedMe: PredictedFootballLocalState | null = null;
+  private prevPhase: FootballMatchPhase | null = null;
+
+  setNetworkMetrics(metrics: AdaptiveDelayMetrics): void {
+    this.ring.setNetworkMetrics(metrics);
+  }
+
+  getInterpolationDelayMs(): number {
+    return this.ring.getDelayMs();
+  }
+
+  getPendingInputCount(): number {
+    return this.inputHistory.size();
+  }
+
+  recordLocalInput(seq: number, input: TeamControlInput, dt: number, nowPerfMs: number): void {
+    this.inputHistory.push(seq, { ...input }, dt, nowPerfMs);
+  }
 
   pushSnapshot(snap: FootballNetSnapshot, nowPerfMs: number): boolean {
-    const hostChanged = Boolean(snap.hid && this.lastHostId && snap.hid !== this.lastHostId);
-    const seqRestartedOnNewHost = !snap.hid && snap.seq <= 5 && this.lastSeq > 15;
-    if (hostChanged || seqRestartedOnNewHost) {
-      this.lastSeq = 0;
+    const prevLatest = this.ring.getLatest()?.snap ?? null;
+    const accepted = this.ring.push(snap, snap.seq, nowPerfMs, snap.hid);
+    if (!accepted) return false;
+    if (prevLatest) {
+      this.prevPhase = prevLatest.ph;
     }
-    if (snap.seq <= this.lastSeq) return false;
-    if (snap.hid) {
-      this.lastHostId = snap.hid;
-    }
-    if (this.curr) {
-      const gap = nowPerfMs - this.recvPerfMs;
-      if (gap >= 25 && gap <= 130) {
-        this.expectedIntervalMs = this.expectedIntervalMs * 0.75 + gap * 0.25;
-      }
-      this.prev = this.curr;
-    } else {
-      this.prev = snap;
-    }
-    this.lastSeq = snap.seq;
-    this.curr = snap;
-    this.recvPerfMs = nowPerfMs;
     return true;
   }
 
   sample(
     nowPerfMs: number,
-    localPrediction?: { slot: FootballSlotId; input: TeamControlInput; dt: number }
+    localPrediction?: {
+      slot: FootballSlotId;
+      input: TeamControlInput;
+      dt: number;
+      inputSeq?: number;
+    }
   ): RenderPitchSnapshot | null {
-    if (!this.curr) return null;
-    const a = this.prev || this.curr;
-    const b = this.curr;
-    const windowMs = Math.max(42, Math.min(85, this.expectedIntervalMs));
-    const elapsedMs = Math.max(0, nowPerfMs - this.recvPerfMs);
-    const rawAlpha = elapsedMs / windowMs;
-    const t = Math.min(1, rawAlpha);
+    const bracket = this.ring.sampleBracket(nowPerfMs);
+    if (!bracket) return null;
+
+    const latestSnap = bracket.latest.snap;
+    const a = bracket.from.snap;
+    const b = bracket.to.snap;
+    const t = bracket.alpha;
+    const extraSec = Math.min(0.05, bracket.extrapolateMs / 1000);
 
     const ballJump =
       Math.hypot(b.bx - a.bx, b.bz - a.bz) > 8.5 ||
@@ -534,91 +1065,117 @@ export class FootballStateInterpolator {
       ballX = b.bx;
       ballY = b.by;
       ballZ = b.bz;
-    } else if (rawAlpha <= 1.0) {
+    } else if (extraSec <= 0) {
       ballX = a.bx + (b.bx - a.bx) * t;
       ballY = a.by + (b.by - a.by) * t;
       ballZ = a.bz + (b.bz - a.bz) * t;
     } else {
-      const extraSec = Math.min(0.05, (elapsedMs - windowMs) / 1000);
       ballX = Math.max(-PITCH_HALF_W, Math.min(PITCH_HALF_W, b.bx + b.bvx * extraSec));
       ballY = b.by;
       ballZ = Math.max(-PITCH_HALF_D, Math.min(PITCH_HALF_D, b.bz + b.bvz * extraSec));
     }
 
-    const players: RenderPlayerFrame[] = b.pl.map((bp) => {
+    const isGoalReset =
+      latestSnap.ph === 'goal_celebration' &&
+      this.prevPhase !== null &&
+      this.prevPhase !== 'goal_celebration';
+
+    const players: RenderPlayerFrame[] = latestSnap.pl.map((latestP) => {
       if (
         localPrediction &&
-        bp.id === localPrediction.slot &&
-        bp.b !== 1 &&
-        b.ph === 'playing'
+        latestP.id === localPrediction.slot &&
+        latestP.b !== 1 &&
+        latestSnap.ph === 'playing'
       ) {
         const dt = Math.min(0.05, Math.max(0.001, localPrediction.dt));
         const inp = localPrediction.input;
-        if (!this.predictedMe || this.predictedMe.slot !== bp.id) {
+        if (typeof localPrediction.inputSeq === 'number' && localPrediction.inputSeq > 0) {
+          this.recordLocalInput(localPrediction.inputSeq, inp, dt, nowPerfMs);
+        }
+
+        if (!this.predictedMe || this.predictedMe.slot !== latestP.id) {
           this.predictedMe = {
-            slot: bp.id,
-            x: bp.x,
-            z: bp.z,
-            vx: bp.vx,
-            vz: bp.vz,
-            yaw: bp.y,
-            stamina: bp.st,
-            shootCharge: bp.ch,
-            slideTimer: bp.sl,
+            slot: latestP.id,
+            x: latestP.x,
+            z: latestP.z,
+            vx: latestP.vx,
+            vz: latestP.vz,
+            yaw: latestP.y,
+            stamina: latestP.st,
+            shootCharge: latestP.ch,
+            slideTimer: latestP.sl,
           };
         }
         const pm = this.predictedMe;
+        stepPredictedFootballPlayer(pm, inp, dt, latestP.sl, latestP.vx, latestP.vz, latestP.ch);
 
-        const moveLen = Math.hypot(inp.moveX, inp.moveZ);
-        if (bp.sl > 0.02) {
-          pm.vx = bp.vx;
-          pm.vz = bp.vz;
-        } else if (moveLen > 0.08) {
-          const nx = inp.moveX / Math.max(1, moveLen);
-          const nz = inp.moveZ / Math.max(1, moveLen);
-          const canSprint = inp.sprint && pm.stamina > 6;
-          const speed = canSprint ? 7.05 * 1.38 : 7.05;
-          pm.vx = nx * speed;
-          pm.vz = nz * speed;
-          pm.yaw = Math.atan2(nz, nx);
-          pm.stamina = canSprint
-            ? Math.max(0, pm.stamina - dt * 26)
-            : Math.min(100, pm.stamina + dt * 14);
+        // Authoritative Reconciliation: prune inputs <= ackSeq[mySlot], then replay pending inputs
+        const ackVal = latestSnap.ackSeq?.[localPrediction.slot];
+        let authX = latestP.x;
+        let authZ = latestP.z;
+        let authVx = latestP.vx;
+        let authVz = latestP.vz;
+
+        if (typeof ackVal === 'number' && ackVal > 0) {
+          this.inputHistory.acknowledge(ackVal);
+          const replayState: PredictedFootballLocalState = {
+            slot: latestP.id,
+            x: latestP.x,
+            z: latestP.z,
+            vx: latestP.vx,
+            vz: latestP.vz,
+            yaw: latestP.y,
+            stamina: latestP.st,
+            shootCharge: latestP.ch,
+            slideTimer: latestP.sl,
+          };
+          for (const pending of this.inputHistory.getPending()) {
+            stepPredictedFootballPlayer(
+              replayState,
+              pending.input,
+              pending.dt,
+              latestP.sl,
+              latestP.vx,
+              latestP.vz,
+              latestP.ch
+            );
+          }
+          authX = replayState.x;
+          authZ = replayState.z;
+          authVx = replayState.vx;
+          authVz = replayState.vz;
         } else {
-          pm.vx *= 0.72;
-          pm.vz *= 0.72;
-          pm.stamina = Math.min(100, pm.stamina + dt * 20);
+          const sinceLatestSec = Math.min(
+            0.05,
+            Math.max(0, (nowPerfMs - bracket.latest.recvPerfMs) / 1000)
+          );
+          authX = Math.max(
+            -PITCH_HALF_W + 0.45,
+            Math.min(PITCH_HALF_W - 0.45, latestP.x + latestP.vx * sinceLatestSec)
+          );
+          authZ = Math.max(
+            -PITCH_HALF_D + 0.45,
+            Math.min(PITCH_HALF_D - 0.45, latestP.z + latestP.vz * sinceLatestSec)
+          );
         }
-        pm.x = Math.max(-PITCH_HALF_W + 0.45, Math.min(PITCH_HALF_W - 0.45, pm.x + pm.vx * dt));
-        pm.z = Math.max(-PITCH_HALF_D + 0.45, Math.min(PITCH_HALF_D - 0.45, pm.z + pm.vz * dt));
-        pm.shootCharge = inp.shootCharging
-          ? Math.min(100, pm.shootCharge + dt * 118)
-          : bp.ch;
 
-        const extraHostSec = Math.min(0.05, elapsedMs / 1000);
-        const authX = Math.max(
-          -PITCH_HALF_W + 0.45,
-          Math.min(PITCH_HALF_W - 0.45, bp.x + bp.vx * extraHostSec)
-        );
-        const authZ = Math.max(
-          -PITCH_HALF_D + 0.45,
-          Math.min(PITCH_HALF_D - 0.45, bp.z + bp.vz * extraHostSec)
-        );
         const errDist = Math.hypot(authX - pm.x, authZ - pm.z);
-        if (errDist > 3.2) {
-          pm.x = bp.x;
-          pm.z = bp.z;
-          pm.vx = bp.vx;
-          pm.vz = bp.vz;
-        } else if (errDist > 0.14) {
-          const corr = 1 - Math.exp(-11 * dt);
+        if (isGoalReset || errDist > 3.2) {
+          pm.x = authX;
+          pm.z = authZ;
+          pm.vx = authVx;
+          pm.vz = authVz;
+          if (isGoalReset) this.inputHistory.clear();
+        } else if (errDist > 0.1) {
+          // Smooth error correction within ~65ms (50–80ms window)
+          const corr = 1 - Math.exp(-dt / 0.065);
           pm.x += (authX - pm.x) * corr;
           pm.z += (authZ - pm.z) * corr;
         }
-        pm.stamina += (bp.st - pm.stamina) * 0.18;
+        pm.stamina += (latestP.st - pm.stamina) * 0.18;
 
         return {
-          id: bp.id,
+          id: latestP.id,
           isBot: false,
           x: pm.x,
           z: pm.z,
@@ -627,25 +1184,26 @@ export class FootballStateInterpolator {
           yaw: pm.yaw,
           stamina: Math.round(pm.stamina),
           shootCharge: Math.round(pm.shootCharge),
-          slideTimer: bp.sl,
-          callForPass: bp.cp === 1,
+          slideTimer: latestP.sl,
+          callForPass: latestP.cp === 1,
         };
       }
 
-      const ap = a.pl.find((x) => x.id === bp.id) || bp;
+      const bp = b.pl.find((x) => x.id === latestP.id) || latestP;
+      const ap = a.pl.find((x) => x.id === latestP.id) || bp;
       const pJump = Math.hypot(bp.x - ap.x, bp.z - ap.z) > 6.5;
       let px: number;
       let pz: number;
       if (pJump) {
         px = bp.x;
         pz = bp.z;
-      } else if (rawAlpha <= 1.0) {
+      } else if (extraSec <= 0) {
         px = ap.x + (bp.x - ap.x) * t;
         pz = ap.z + (bp.z - ap.z) * t;
       } else {
-        const extraSec = Math.min(0.045, (elapsedMs - windowMs) / 1000);
-        px = Math.max(-PITCH_HALF_W + 0.45, Math.min(PITCH_HALF_W - 0.45, bp.x + bp.vx * extraSec));
-        pz = Math.max(-PITCH_HALF_D + 0.45, Math.min(PITCH_HALF_D - 0.45, bp.z + bp.vz * extraSec));
+        const extraP = Math.min(0.045, extraSec);
+        px = Math.max(-PITCH_HALF_W + 0.45, Math.min(PITCH_HALF_W - 0.45, bp.x + bp.vx * extraP));
+        pz = Math.max(-PITCH_HALF_D + 0.45, Math.min(PITCH_HALF_D - 0.45, bp.z + bp.vz * extraP));
       }
       return {
         id: bp.id,
@@ -666,18 +1224,17 @@ export class FootballStateInterpolator {
       ballX,
       ballY,
       ballZ,
-      ballVx: b.bvx,
-      ballVz: b.bvz,
-      isPowerShot: b.pw === 1,
+      ballVx: latestSnap.bvx,
+      ballVz: latestSnap.bvz,
+      isPowerShot: latestSnap.pw === 1,
       players,
     };
   }
 
   reset(): void {
-    this.prev = null;
-    this.curr = null;
-    this.lastSeq = 0;
-    this.lastHostId = null;
+    this.ring.reset();
+    this.inputHistory.clear();
     this.predictedMe = null;
+    this.prevPhase = null;
   }
 }

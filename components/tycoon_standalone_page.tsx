@@ -2,7 +2,12 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { createClient } from '@/network/supabase_client';
+import {
+  awaitPendingChannelRemoval,
+  getSharedSupabaseClient,
+  removeSharedChannel,
+  type RealtimeChannel,
+} from '@/network/supabase_client';
 import { restoreTabSessionFromStorage } from '@/lib/client_session';
 import { createTycoonBoardScene, type TycoonSceneController } from '@/engine/entities/tycoon_standalone_scene';
 import type {
@@ -111,35 +116,40 @@ export function TycoonStandalonePage() {
       };
     }
 
-    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const sbKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    if (!sbUrl || !sbKey) {
+    const sb = getSharedSupabaseClient();
+    if (!sb) {
       return () => bc?.close();
     }
 
-    const sb = createClient(sbUrl, sbKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    let disposed = false;
+    let activeChannel: RealtimeChannel | null = null;
+    const topic = 'waist-tycoon-live';
+
+    void awaitPendingChannelRemoval(topic).then(() => {
+      if (disposed) return;
+      const ch = sb.channel(topic);
+      ch.on('broadcast', { event: 'tycoon_roll' }, async ({ payload }) => {
+        const roll = payload?.roll as TycoonRollSummary | undefined;
+        if (roll && roll.actorId !== activeUserId && sceneCtrlRef.current) {
+          showToast(roll.headline, roll.detail);
+          await sceneCtrlRef.current.playRollAnimation(roll);
+        }
+        void fetchBoardState();
+      });
+      ch.on('broadcast', { event: 'tycoon_sync' }, ({ payload }) => {
+        if (payload?.message && payload?.actorId !== activeUserId) {
+          showToast(String(payload.message), '');
+        }
+        void fetchBoardState();
+      });
+      ch.subscribe();
+      activeChannel = ch;
     });
-    const ch = sb.channel('waist-tycoon-live');
-    ch.on('broadcast', { event: 'tycoon_roll' }, async ({ payload }) => {
-      const roll = payload?.roll as TycoonRollSummary | undefined;
-      if (roll && roll.actorId !== activeUserId && sceneCtrlRef.current) {
-        showToast(roll.headline, roll.detail);
-        await sceneCtrlRef.current.playRollAnimation(roll);
-      }
-      void fetchBoardState();
-    });
-    ch.on('broadcast', { event: 'tycoon_sync' }, ({ payload }) => {
-      if (payload?.message && payload?.actorId !== activeUserId) {
-        showToast(String(payload.message), '');
-      }
-      void fetchBoardState();
-    });
-    ch.subscribe();
 
     return () => {
+      disposed = true;
       bc?.close();
-      void sb.removeChannel(ch);
+      void removeSharedChannel(sb, activeChannel);
     };
   }, [activeUserId, fetchBoardState, showToast]);
 

@@ -4,14 +4,36 @@
  */
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
+import type { IslandTagLayoutManager } from '@/engine/scene/tag_layout_manager';
+import { createRoundedBoxGeometry } from '@/engine/scene/procedural_art';
+import {
+  CONTACT_SHADOW_DEFAULT_Y,
+  createOrganicRock,
+  createPaintedWoodTexture,
+  createScallopedSnowPine,
+  createSnowRoofOverhang,
+  createSoftContactShadowMesh,
+  getCachedSharedGeometry,
+  getCachedToonMaterial,
+} from '@/engine/scene/toon_art_system';
 import type { IslandObstacle } from '@/engine/physics/island_collision';
 import {
+  buildGhibliForSaleSignMesh,
+  buildGhibliHouseExteriorMesh,
+  buildPorchLanternMesh,
+} from '@/engine/entities/village_house_mesh';
+import {
+  computeVillageTotalPlotCount,
   getFurnitureDef,
   getHouseThemeDef,
+  getHouseTierDef,
   getRotatedFootprint,
+  getVacantPlotMeta,
   type HousePlacementRecord,
   type HouseTierLevel,
   type PublicIslandHouse,
+  type VacantPlotKind,
 } from '@/lib/housing_catalog';
 
 export const HOUSE_TILE_SIZE = 1.25;
@@ -25,12 +47,36 @@ export interface VillagePlotLayout {
   obstacle: IslandObstacle;
 }
 
-export interface VillageProximityResult {
-  house: PublicIslandHouse;
-  isOwner: boolean;
+export interface VillageSlotLayout {
+  plotIndex: number;
+  status: 'owned' | 'vacant';
+  house: PublicIslandHouse | null;
+  vacantKind?: VacantPlotKind;
+  vacantRoofColor?: string;
+  vacantWallColor?: string;
+  position: { x: number; y: number; z: number };
   doorPos: { x: number; z: number };
-  distance: number;
+  halfW: number;
+  halfD: number;
+  obstacle: IslandObstacle;
 }
+
+export type VillageProximityResult =
+  | {
+      kind: 'owned';
+      plotIndex: number;
+      house: PublicIslandHouse;
+      isOwner: boolean;
+      doorPos: { x: number; z: number };
+      distance: number;
+    }
+  | {
+      kind: 'vacant';
+      plotIndex: number;
+      vacantKind: VacantPlotKind;
+      doorPos: { x: number; z: number };
+      distance: number;
+    };
 
 export interface IslandVillageContext {
   scene: THREE.Scene;
@@ -40,11 +86,17 @@ export interface IslandVillageContext {
   sportsPlazaX: number;
   trackStartX: number;
   onSelectHouse: (house: PublicIslandHouse, doorPos: THREE.Vector3) => void;
+  onSelectVacantPlot?: (
+    plotIndex: number,
+    vacantKind: VacantPlotKind,
+    doorPos: THREE.Vector3
+  ) => void;
 }
 
 export interface IslandVillageController {
   group: THREE.Group;
   plots: VillagePlotLayout[];
+  slots: VillageSlotLayout[];
   getObstacles: () => IslandObstacle[];
   update: (
     elapsed: number,
@@ -52,22 +104,30 @@ export interface IslandVillageController {
     viewportWidth: number,
     viewportHeight: number,
     activeWalkerPos: THREE.Vector3 | null,
-    currentUserId: number | null
+    currentUserId: number | null,
+    minVisibleY?: number,
+    tagLayout?: IslandTagLayoutManager
   ) => VillageProximityResult | null;
   onPointerTap: (raycaster: THREE.Raycaster) => boolean;
   dispose: () => void;
 }
 
 function getTierHalfExtents(tier: HouseTierLevel): { halfW: number; halfD: number } {
-  if (tier === 3) return { halfW: 3.15, halfD: 2.55 };
-  if (tier === 2) return { halfW: 2.75, halfD: 2.3 };
-  return { halfW: 2.35, halfD: 2.0 };
+  // Hero-Scale RPG house footprints: Lv.1 9.5x8.0, Lv.2 11.2x9.2, Lv.3 13.0x10.5
+  if (tier === 3) return { halfW: 6.5, halfD: 5.25 };
+  if (tier === 2) return { halfW: 5.6, halfD: 4.6 };
+  return { halfW: 4.75, halfD: 4.0 };
 }
+
+export const VILLAGE_ROW_START_X = -2.0;
+export const VILLAGE_ROW_BASE_Z = -36.0;
+export const VILLAGE_COL_SPACING_X = 14.2;
+export const VILLAGE_ROW_SPACING_Z = 15.5;
+export const VILLAGE_SLOTS_PER_ROW = 5;
 
 /**
  * Deterministically arranges purchased player houses along the North Village Row
- * east of the Hokkaido Onsen and cleanly west of the Sports Park, with wide
- * streets between rows and zero overlap with Onsen, Track, Sports Park, or Shore Gazebos.
+ * starting at X = +3.0 (+3, +14, +25, +36, +47) at Z = -35.0 (row 2+ steps north by -12.0).
  */
 export function computeNorthVillagePlotPositions(params: {
   houses: readonly PublicIslandHouse[];
@@ -75,15 +135,14 @@ export function computeNorthVillagePlotPositions(params: {
   sportsPlazaX: number;
   trackStartX: number;
 }): VillagePlotLayout[] {
-  const { houses, onsenCenter, sportsPlazaX } = params;
+  const { houses } = params;
   if (houses.length === 0) return [];
 
-  const rowStartX = Math.max(-7.0, onsenCenter.x + 11.5);
-  const rowMaxX = Math.max(rowStartX + 9.0, sportsPlazaX - 11.5);
-  const spacingX = 9.0;
-  const perRow = Math.max(2, Math.floor((rowMaxX - rowStartX) / spacingX) + 1);
-  const baseRowZ = Math.min(-23.8, onsenCenter.z - 0.3);
-  const rowSpacingZ = 9.8;
+  const rowStartX = VILLAGE_ROW_START_X;
+  const spacingX = VILLAGE_COL_SPACING_X;
+  const perRow = VILLAGE_SLOTS_PER_ROW;
+  const baseRowZ = VILLAGE_ROW_BASE_Z;
+  const rowSpacingZ = VILLAGE_ROW_SPACING_Z;
 
   return houses.map((house, idx) => {
     const rowIdx = Math.floor(idx / perRow);
@@ -92,11 +151,11 @@ export function computeNorthVillagePlotPositions(params: {
     const z = baseRowZ - rowIdx * rowSpacingZ;
 
     const { halfW, halfD } = getTierHalfExtents(house.tier);
-    const doorPos = { x, z: z + halfD + 1.45 };
+    const doorPos = { x, z: z + halfD + 2.2 };
 
     return {
       house,
-      position: { x, y: 0.2, z },
+      position: { x, y: 0, z },
       doorPos,
       halfW,
       halfD,
@@ -105,17 +164,386 @@ export function computeNorthVillagePlotPositions(params: {
         kind: 'box',
         cx: x,
         cz: z,
-        halfW: halfW + 0.12,
-        halfD: halfD + 0.12,
+        halfW: halfW + 0.15,
+        halfD: halfD + 0.15,
         label: house.houseName || `บ้านของ ${house.ownerName}`,
       },
     };
   });
 }
 
+/**
+ * Computes the full Sims-style North Village neighborhood grid containing both
+ * purchased player houses (at their chosen plotIndex) and pre-placed FOR SALE
+ * ready-built cabins (#1–#2) + fenced empty land lots (#3+) that auto-expand.
+ * 5 houses per row: X = +3, +14, +25, +36, +47 at Z = -35.0 (row 2+ at -47.0, -59.0...).
+ */
+export function computeNorthVillageSlotLayouts(params: {
+  houses: readonly PublicIslandHouse[];
+  onsenCenter: { x: number; z: number };
+  sportsPlazaX: number;
+  trackStartX: number;
+}): VillageSlotLayout[] {
+  const { houses } = params;
+
+  const rowStartX = VILLAGE_ROW_START_X;
+  const spacingX = VILLAGE_COL_SPACING_X;
+  const perRow = VILLAGE_SLOTS_PER_ROW;
+  const baseRowZ = VILLAGE_ROW_BASE_Z;
+  const rowSpacingZ = VILLAGE_ROW_SPACING_Z;
+
+  // Map owned houses deterministically by plotIndex (deduplicating any legacy collisions)
+  const houseByPlot = new Map<number, PublicIslandHouse>();
+  const overflowHouses: PublicIslandHouse[] = [];
+  for (const h of houses) {
+    const idx = Number(h.plotIndex);
+    if (Number.isInteger(idx) && idx >= 0 && !houseByPlot.has(idx)) {
+      houseByPlot.set(idx, h);
+    } else {
+      overflowHouses.push(h);
+    }
+  }
+  let nextFallback = 0;
+  for (const h of overflowHouses) {
+    while (houseByPlot.has(nextFallback)) nextFallback += 1;
+    houseByPlot.set(nextFallback, { ...h, plotIndex: nextFallback });
+  }
+
+  const totalSlots = computeVillageTotalPlotCount(Array.from(houseByPlot.keys()));
+  const slots: VillageSlotLayout[] = [];
+
+  for (let plotIdx = 0; plotIdx < totalSlots; plotIdx++) {
+    const rowIdx = Math.floor(plotIdx / perRow);
+    const colIdx = plotIdx % perRow;
+    const x = rowStartX + colIdx * spacingX;
+    const z = baseRowZ - rowIdx * rowSpacingZ;
+    const owned = houseByPlot.get(plotIdx) ?? null;
+
+    if (owned) {
+      const { halfW, halfD } = getTierHalfExtents(owned.tier);
+      const doorPos = { x, z: z + halfD + 2.2 };
+      slots.push({
+        plotIndex: plotIdx,
+        status: 'owned',
+        house: owned,
+        position: { x, y: 0, z },
+        doorPos,
+        halfW,
+        halfD,
+        obstacle: {
+          id: `house_plot_${owned.userId}`,
+          kind: 'box',
+          cx: x,
+          cz: z,
+          halfW: halfW + 0.15,
+          halfD: halfD + 0.15,
+          label: owned.houseName || `บ้านของ ${owned.ownerName}`,
+        },
+      });
+    } else {
+      const meta = getVacantPlotMeta(plotIdx);
+      const { halfW, halfD } = getTierHalfExtents(1);
+      const doorPos = { x, z: z + halfD + 2.2 };
+      slots.push({
+        plotIndex: plotIdx,
+        status: 'vacant',
+        house: null,
+        vacantKind: meta.kind,
+        vacantRoofColor: meta.roofColor,
+        vacantWallColor: meta.wallColor,
+        position: { x, y: 0, z },
+        doorPos,
+        halfW,
+        halfD,
+        obstacle: {
+          id: `vacant_plot_${plotIdx}`,
+          kind: 'box',
+          cx: x,
+          cz: z,
+          halfW: halfW + 0.15,
+          halfD: halfD + 0.15,
+          label: meta.label,
+        },
+      });
+    }
+  }
+
+  return slots;
+}
+
+/**
+ * Computes the required north island half-depth (default 56, expanding +16 per extra village row > 1)
+ * and keeps north pine/gazebo buffer cleanly behind the northernmost house row.
+ */
+export function computeDynamicNorthEdgeMetrics(
+  slots: readonly VillageSlotLayout[],
+  baseHalfD = 56
+): {
+  rowCount: number;
+  topHouseBackZ: number;
+  northGazeboZ: number;
+  northPineZ: number;
+  northHalfD: number;
+} {
+  let minBackZ = VILLAGE_ROW_BASE_Z - 5.25;
+  let minCenterZ = VILLAGE_ROW_BASE_Z;
+  for (const s of slots) {
+    const backZ = s.position.z - s.halfD;
+    if (backZ < minBackZ) minBackZ = backZ;
+    if (s.position.z < minCenterZ) minCenterZ = s.position.z;
+  }
+  const rowCount = Math.max(
+    1,
+    Math.round((VILLAGE_ROW_BASE_Z - minCenterZ) / VILLAGE_ROW_SPACING_Z) + 1
+  );
+  // Base island north half-depth = 56; each extra village row (> 1) expands north edge -Z by 18 units
+  const northHalfD = baseHalfD + Math.max(0, rowCount - 1) * 18;
+  const northPineZ = -(northHalfD - 6.0);
+  const northGazeboZ = Math.min(-(northHalfD - 10.0), minBackZ - 6.5);
+  return {
+    rowCount,
+    topHouseBackZ: minBackZ,
+    northGazeboZ,
+    northPineZ,
+    northHalfD,
+  };
+}
+
 function parseColorSafe(hex: string, fallback: number): THREE.Color {
   if (/^#[0-9A-Fa-f]{6}$/.test(hex)) return new THREE.Color(hex);
   return new THREE.Color(fallback);
+}
+
+/**
+ * Builds a cute Sims-style L-post "FOR SALE" real-estate hanging signpost.
+ */
+export function buildForSaleSignMesh(): THREE.Group {
+  const signGroup = new THREE.Group();
+  const postMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.78 });
+  const boardMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.32,
+    roughness: 0.38,
+  });
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x059669,
+    emissiveIntensity: 0.25,
+    roughness: 0.4,
+  });
+
+  const vPost = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.45, 0.11), postMat);
+  vPost.position.set(0, 0.72, 0);
+  vPost.castShadow = true;
+  const hArm = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.1, 0.1), postMat);
+  hArm.position.set(-0.42, 1.38, 0);
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.16), trimMat);
+  cap.position.set(0, 1.48, 0);
+
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.46, 0.07), boardMat);
+  board.position.set(-0.46, 1.04, 0);
+  board.castShadow = true;
+  const topRibbon = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.11, 0.08), stripeMat);
+  topRibbon.position.set(-0.46, 1.24, 0);
+
+  signGroup.add(vPost, hArm, cap, board, topRibbon);
+  return signGroup;
+}
+
+/**
+ * Builds a cozy Organic Stylized snowy empty land lot (#f3f8fd snow ground, zero grey concrete slab)
+ * surrounded by warm honey-brown wooden fences (RoundedBoxGeometry), wide open front entrance,
+ * a hanging wooden house-shaped signpost, and plump snow-draped corner bushes.
+ */
+export function buildVacantEmptyLotMesh(): {
+  group: THREE.Group;
+  glowAccent: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+  const woodTex = createPaintedWoodTexture();
+
+  const snowGroundMat = getCachedToonMaterial('vacant_lot_snow_ground', {
+    color: '#f3f8fd',
+    outline: false,
+  });
+  const snowPuffMat = getCachedToonMaterial('vacant_lot_snow_puff', {
+    color: '#ffffff',
+    emissive: '#dff1ff',
+    emissiveIntensity: 0.08,
+    outline: true,
+    outlineThickness: 0.0028,
+  });
+  const honeyWoodMat = getCachedToonMaterial('vacant_lot_fence_honey', {
+    color: woodTex ? '#ffffff' : '#b97c4c',
+    map: woodTex,
+    outline: true,
+    outlineThickness: 0.0034,
+  });
+  const warmWoodTrimMat = getCachedToonMaterial('vacant_lot_fence_oak', {
+    color: '#8f5832',
+    outline: true,
+    outlineThickness: 0.0034,
+  });
+  const bushMat = getCachedToonMaterial('vacant_lot_bush_green', {
+    color: '#5fa085',
+    outline: true,
+    outlineThickness: 0.0032,
+  });
+  const crystalMat = getCachedToonMaterial('vacant_lot_beacon_crystal', {
+    color: '#7dd3fc',
+    emissive: '#38bdf8',
+    emissiveIntensity: 0.45,
+    outline: true,
+    outlineThickness: 0.0028,
+  });
+
+  // Soft rounded snowy clearing blending naturally into island snow (zero grey concrete slab)
+  const clearingGeo = getCachedSharedGeometry('vacant_lot_snow_clearing', () =>
+    createRoundedBoxGeometry(4.5, 0.08, 3.8, 2, 0.038)
+  );
+  const snowClearing = new THREE.Mesh(clearingGeo, snowGroundMat);
+  snowClearing.position.y = 0.04;
+  snowClearing.receiveShadow = true;
+  group.add(snowClearing);
+
+  // Low warm brown wooden fence posts built with RoundedBoxGeometry + plump snow caps
+  const postGeo = getCachedSharedGeometry('vacant_lot_fence_post', () =>
+    createRoundedBoxGeometry(0.18, 0.74, 0.18, 2, 0.045)
+  );
+  const postCapGeo = getCachedSharedGeometry('vacant_lot_post_snow_cap', () => {
+    const g = new THREE.SphereGeometry(0.13, 8, 6);
+    g.scale(1.08, 0.54, 1.08);
+    return g;
+  });
+
+  const posts: Array<[number, number]> = [
+    [-2.2, -1.85],
+    [0, -1.85],
+    [2.2, -1.85],
+    [-2.2, 0],
+    [2.2, 0],
+    [-2.2, 1.85],
+    [2.2, 1.85],
+    [-0.95, 1.85],
+    [0.95, 1.85],
+  ];
+  for (const [cx, cz] of posts) {
+    const post = new THREE.Mesh(postGeo, warmWoodTrimMat);
+    post.position.set(cx, 0.37, cz);
+    post.castShadow = true;
+    const cap = new THREE.Mesh(postCapGeo, snowPuffMat);
+    cap.position.set(cx, 0.77, cz);
+    group.add(post, cap);
+  }
+
+  // Horizontal warm honey-brown wooden fence rails using RoundedBoxGeometry (open front entrance)
+  const railSpecs: Array<[string, number, number, number, number]> = [
+    ['back', 0, -1.85, 4.42, 0.1],
+    ['left', -2.2, 0, 0.1, 3.72],
+    ['right', 2.2, 0, 0.1, 3.72],
+    ['front_l', -1.58, 1.85, 1.28, 0.1],
+    ['front_r', 1.58, 1.85, 1.28, 0.1],
+  ];
+  for (const [key, rx, rz, rw, rd] of railSpecs) {
+    const railGeo = getCachedSharedGeometry(`vacant_lot_rail_${key}`, () =>
+      createRoundedBoxGeometry(rw, 0.105, rd, 2, 0.03)
+    );
+    for (const ry of [0.27, 0.54]) {
+      const rail = new THREE.Mesh(railGeo, honeyWoodMat);
+      rail.position.set(rx, ry, rz);
+      rail.castShadow = true;
+      group.add(rail);
+    }
+  }
+
+  // Plump rounded snow-topped bushes & organic stones nestled inside fence corners
+  const unitSphereGeo = getCachedSharedGeometry('vacant_lot_unit_sphere', () =>
+    new THREE.SphereGeometry(1, 10, 8)
+  );
+  const cornerBushes: Array<[number, number, number]> = [
+    [-1.78, -1.42, 0.45],
+    [-1.38, -1.52, 0.32],
+    [1.76, -1.42, 0.44],
+    [1.4, -1.5, 0.3],
+    [-1.74, 1.48, 0.35],
+    [1.76, 1.44, 0.34],
+  ];
+  for (const [bx, bz, br] of cornerBushes) {
+    const bush = new THREE.Mesh(unitSphereGeo, bushMat);
+    bush.scale.set(br * 1.14, br * 0.84, br * 1.14);
+    bush.position.set(bx, br * 0.55, bz);
+    bush.castShadow = true;
+    const bushSnow = new THREE.Mesh(unitSphereGeo, snowPuffMat);
+    bushSnow.scale.set(br * 0.9, br * 0.38, br * 0.9);
+    bushSnow.position.set(bx, br * 0.94, bz);
+    group.add(bush, bushSnow);
+  }
+
+  // Two cute snow-capped organic accent rocks flanking the open entrance posts
+  const leftRock = createOrganicRock(0.24, 301, { snowCap: true });
+  leftRock.position.set(-1.12, -0.01, 2.02);
+  const rightRock = createOrganicRock(0.22, 307, { snowCap: true });
+  rightRock.position.set(1.12, -0.01, 2.02);
+  group.add(leftRock, rightRock);
+
+  // Lush scalloped mini snow-pines anchoring back fence corners + covered wooden signboard kiosk w/ lantern
+  const cornerPineL = createScallopedSnowPine(2.35, 311);
+  cornerPineL.position.set(-1.68, 0.02, -1.32);
+  const cornerPineR = createScallopedSnowPine(2.15, 319);
+  cornerPineR.position.set(1.68, 0.02, -1.32);
+  group.add(cornerPineL, cornerPineR);
+
+  // Small covered wooden real-estate kiosk roof + warm hanging porch lantern at front right entrance
+  const kioskGroup = new THREE.Group();
+  const kioskRoof = createSnowRoofOverhang(1.32, 0.92, 0.65, {
+    roofColorHex: '#9a432b',
+    includeIcicles: false,
+    seed: 351,
+  });
+  kioskRoof.position.set(0, 1.56, 0);
+  [-0.5, 0.5].forEach((kx) => {
+    const kp = new THREE.Mesh(postGeo, warmWoodTrimMat);
+    kp.scale.set(0.85, 2.15, 0.85);
+    kp.position.set(kx, 0.8, 0);
+    kp.castShadow = true;
+    kioskGroup.add(kp);
+  });
+  const kioskLantern = buildPorchLanternMesh(0.72);
+  kioskLantern.position.set(-0.56, 1.38, 0.24);
+  kioskGroup.add(kioskRoof, kioskLantern);
+  kioskGroup.position.set(1.38, 0.02, 1.48);
+  kioskGroup.rotation.y = -0.18;
+  group.add(kioskGroup);
+
+  // Hanging carved wooden house-shaped signpost standing inside the covered kiosk
+  const hangingHouseSign = buildGhibliForSaleSignMesh();
+  hangingHouseSign.position.set(1.38, 0.04, 1.48);
+  hangingHouseSign.rotation.y = -0.18;
+  hangingHouseSign.scale.setScalar(0.84);
+  group.add(hangingHouseSign);
+
+  // Grounded contact shadow framing the full Hero empty plot (9.5 x 8.0)
+  group.add(
+    createSoftContactShadowMesh(2.55, 2.2, {
+      y: CONTACT_SHADOW_DEFAULT_Y / 1.72,
+      opacity: 0.30,
+    })
+  );
+
+  // Subtle floating pastel crystal beacon at center of lot
+  const beaconGeo = getCachedSharedGeometry('vacant_lot_beacon_octa', () =>
+    new THREE.OctahedronGeometry(0.24, 0)
+  );
+  const beacon = new THREE.Mesh(beaconGeo, crystalMat);
+  beacon.position.set(0, 1.42, 0);
+  group.add(beacon);
+
+  // Hero Lv.1 empty plot scale matching Lv.1 Cottage (9.5 x 8.0)
+  group.scale.set(2.08, 1.72, 2.08);
+
+  return { group, glowAccent: beacon };
 }
 
 /**
@@ -125,12 +553,14 @@ function parseColorSafe(hex: string, fallback: number): THREE.Color {
 export function buildHouseExteriorMesh(
   tier: HouseTierLevel,
   roofColorHex: string,
-  wallColorHex: string
+  wallColorHex: string,
+  opts?: { forSale?: boolean }
 ): {
   group: THREE.Group;
   smokePuffs: THREE.Mesh[];
   glowAccent: THREE.Mesh | null;
 } {
+  const isForSale = Boolean(opts?.forSale);
   const group = new THREE.Group();
   const smokePuffs: THREE.Mesh[] = [];
   let glowAccent: THREE.Mesh | null = null;
@@ -159,12 +589,21 @@ export function buildHouseExteriorMesh(
     metalness: 0.78,
     roughness: 0.2,
   });
-  const windowMat = new THREE.MeshStandardMaterial({
-    color: 0xfef08a,
-    emissive: 0xfbbf24,
-    emissiveIntensity: 0.75,
-    roughness: 0.2,
-  });
+  const windowMat = new THREE.MeshStandardMaterial(
+    isForSale
+      ? {
+          color: 0x94a3b8,
+          emissive: 0x38bdf8,
+          emissiveIntensity: 0.18,
+          roughness: 0.28,
+        }
+      : {
+          color: 0xfef08a,
+          emissive: 0xfbbf24,
+          emissiveIntensity: 0.75,
+          roughness: 0.2,
+        }
+  );
   const smokeMat = new THREE.MeshBasicMaterial({
     color: 0xf1f5f9,
     transparent: true,
@@ -194,7 +633,7 @@ export function buildHouseExteriorMesh(
     roofSnow.position.set(0, 3.55, -0.15);
     group.add(roof, roofSnow);
 
-    // Door & warm glowing window
+    // Door & window
     const door = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.45, 0.12), darkWoodMat);
     door.position.set(-0.55, 0.96, 1.36);
     const knob = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), goldMat);
@@ -205,27 +644,35 @@ export function buildHouseExteriorMesh(
     step.position.set(-0.55, 0.07, 1.98);
     group.add(door, knob, win, step);
 
-    // Chimney + smoke puffs
+    // Chimney + smoke puffs (smoke only when occupied)
     const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.15, 0.55), stoneMat);
     chimney.position.set(1.1, 3.45, -0.65);
     group.add(chimney);
-    for (let i = 0; i < 3; i++) {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.18 + i * 0.05, 8, 8), smokeMat);
-      puff.position.set(1.1, 4.2 + i * 0.45, -0.65);
-      puff.userData.baseX = 1.1;
-      puff.userData.baseY = 4.15;
-      puff.userData.baseZ = -0.65;
-      puff.userData.phase = i * 2.1;
-      smokePuffs.push(puff);
-      group.add(puff);
+    if (!isForSale) {
+      for (let i = 0; i < 3; i++) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(0.18 + i * 0.05, 8, 8), smokeMat);
+        puff.position.set(1.1, 4.2 + i * 0.45, -0.65);
+        puff.userData.baseX = 1.1;
+        puff.userData.baseY = 4.15;
+        puff.userData.baseZ = -0.65;
+        puff.userData.phase = i * 2.1;
+        smokePuffs.push(puff);
+        group.add(puff);
+      }
     }
 
-    // Cute mailbox
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.8, 6), woodMat);
-    post.position.set(1.85, 0.4, 1.55);
-    const box = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.42), roofMat);
-    box.position.set(1.85, 0.86, 1.55);
-    group.add(post, box);
+    // Mailbox when owned, OR Sims-style FOR SALE signpost when vacant!
+    if (isForSale) {
+      const sign = buildForSaleSignMesh();
+      sign.position.set(1.85, 0.24, 1.6);
+      group.add(sign);
+    } else {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.8, 6), woodMat);
+      post.position.set(1.85, 0.4, 1.55);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.42), roofMat);
+      box.position.set(1.85, 0.86, 1.55);
+      group.add(post, box);
+    }
   } else if (tier === 2) {
     // Lv.2 บ้านชาเล่ต์สองชั้น
     const foundation = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.3, 4.5), stoneMat);
@@ -380,65 +827,130 @@ function escapeHtmlSafe(s: string): string {
 
 /**
  * Mounts, animates, projects floating tags, checks doorway proximity, and disposes
- * all purchased player houses in the North Village Row on the 3D Island.
+ * both purchased player houses and Sims-style FOR SALE vacant houses/empty lots
+ * in the North Village Row on the 3D Island.
  */
 export function createIslandVillageController(
   ctx: IslandVillageContext
 ): IslandVillageController {
   const group = new THREE.Group();
-  const plots = computeNorthVillagePlotPositions({
+  const slots = computeNorthVillageSlotLayouts({
     houses: ctx.houses,
     onsenCenter: ctx.onsenCenter,
     sportsPlazaX: ctx.sportsPlazaX,
     trackStartX: ctx.trackStartX,
   });
+  const ownedPlots: VillagePlotLayout[] = slots
+    .filter((s): s is VillageSlotLayout & { house: PublicIslandHouse } => s.status === 'owned' && s.house !== null)
+    .map((s) => ({
+      house: s.house,
+      position: s.position,
+      doorPos: s.doorPos,
+      halfW: s.halfW,
+      halfD: s.halfD,
+      obstacle: s.obstacle,
+    }));
 
   const entries: Array<{
-    plot: VillagePlotLayout;
-    houseGroup: THREE.Group;
+    slot: VillageSlotLayout;
+    slotGroup: THREE.Group;
     smokePuffs: THREE.Mesh[];
     glowAccent: THREE.Mesh | null;
     tagEl: HTMLElement;
     tagHeight: number;
   }> = [];
 
-  for (const plot of plots) {
-    const built = buildHouseExteriorMesh(
-      plot.house.tier,
-      plot.house.roofColor,
-      plot.house.wallColor
-    );
-    built.group.position.set(plot.position.x, plot.position.y, plot.position.z);
-    built.group.userData.houseOwnerId = plot.house.userId;
-    built.group.traverse((child) => {
-      child.userData.houseOwnerId = plot.house.userId;
-    });
-    group.add(built.group);
+  for (const slot of slots) {
+    let slotGroup: THREE.Group;
+    let smokePuffs: THREE.Mesh[] = [];
+    let glowAccent: THREE.Mesh | null = null;
+    let tagHeight = 4.55;
 
     const tagEl = document.createElement('div');
     tagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
-    tagEl.onclick = () => {
-      ctx.onSelectHouse(
-        plot.house,
-        new THREE.Vector3(plot.doorPos.x, 0.2, plot.doorPos.z)
+
+    if (slot.status === 'owned' && slot.house) {
+      const ownedHouse = slot.house;
+      const built = buildGhibliHouseExteriorMesh(
+        ownedHouse.tier,
+        ownedHouse.roofColor,
+        ownedHouse.wallColor,
+        { seed: ownedHouse.userId * 13 + slot.plotIndex }
       );
-    };
-    const displayName = plot.house.houseName || `บ้านของ ${plot.house.ownerName}`;
-    const tierBadge =
-      plot.house.tier === 3 ? '🏰 Lv.3' : plot.house.tier === 2 ? '🏘️ Lv.2' : '🏡 Lv.1';
-    tagEl.innerHTML = `
-      <div class="bg-amber-950/92 text-amber-100 border-2 border-amber-300 rounded-xl px-2.5 py-0.5 shadow-md text-[10px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-        ${tierBadge} ${plot.house.ownerEmoji} ${escapeHtmlSafe(displayName)}
-      </div>
-    `;
+      slotGroup = built.group;
+      smokePuffs = built.smokePuffs;
+      glowAccent = built.glowAccent;
+      tagHeight = ownedHouse.tier === 3 ? 14.4 : ownedHouse.tier === 2 ? 11.4 : 9.2;
+
+      tagEl.onclick = () => {
+        ctx.onSelectHouse(
+          ownedHouse,
+          new THREE.Vector3(slot.doorPos.x, 0.2, slot.doorPos.z)
+        );
+      };
+      const displayName = ownedHouse.houseName || ownedHouse.ownerName;
+      const tierIcon =
+        ownedHouse.tier === 3 ? '🏰' : ownedHouse.tier === 2 ? '🏘️' : '🏡';
+      tagEl.innerHTML = `
+        <div class="player-tag-pill">
+          ${tierIcon} <span class="max-w-[96px] truncate">${escapeHtmlSafe(displayName)}</span><span class="tag-detail text-[#9a5b13]">• Lv.${ownedHouse.tier} ${ownedHouse.ownerEmoji}</span>
+        </div>
+      `;
+    } else {
+      const vKind: VacantPlotKind = slot.vacantKind || 'empty_lot';
+      if (vKind === 'ready_built') {
+        const built = buildGhibliHouseExteriorMesh(
+          1,
+          slot.vacantRoofColor || '#9a3412',
+          slot.vacantWallColor || '#fef3c7',
+          { forSale: true, seed: 300 + slot.plotIndex }
+        );
+        slotGroup = built.group;
+        smokePuffs = built.smokePuffs;
+        glowAccent = built.glowAccent;
+        tagHeight = 9.2;
+      } else {
+        const lot = buildVacantEmptyLotMesh();
+        slotGroup = lot.group;
+        glowAccent = lot.glowAccent;
+        tagHeight = 4.6;
+      }
+
+      tagEl.onclick = () => {
+        ctx.onSelectVacantPlot?.(
+          slot.plotIndex,
+          vKind,
+          new THREE.Vector3(slot.doorPos.x, 0.2, slot.doorPos.z)
+        );
+      };
+      const plotNo = slot.plotIndex + 1;
+      const starterPrice = getHouseTierDef(1).cost.toLocaleString();
+      tagEl.innerHTML = `
+        <div class="player-tag-pill player-tag-pill--mini">
+          🏡 แปลง #${plotNo}<span class="tag-detail text-[#9a5b13]"> • ${starterPrice} 🪙</span>
+        </div>
+      `;
+    }
+
+    slotGroup.position.set(slot.position.x, slot.position.y, slot.position.z);
+    slotGroup.userData.villagePlotIndex = slot.plotIndex;
+    if (slot.house) {
+      slotGroup.userData.houseOwnerId = slot.house.userId;
+    }
+    slotGroup.traverse((child) => {
+      child.userData.villagePlotIndex = slot.plotIndex;
+      if (slot.house) {
+        child.userData.houseOwnerId = slot.house.userId;
+      }
+    });
+    group.add(slotGroup);
     ctx.labelsContainer.appendChild(tagEl);
 
-    const tagHeight = plot.house.tier === 3 ? 6.8 : plot.house.tier === 2 ? 6.0 : 4.55;
     entries.push({
-      plot,
-      houseGroup: built.group,
-      smokePuffs: built.smokePuffs,
-      glowAccent: built.glowAccent,
+      slot,
+      slotGroup,
+      smokePuffs,
+      glowAccent,
       tagEl,
       tagHeight,
     });
@@ -449,18 +961,21 @@ export function createIslandVillageController(
 
   return {
     group,
-    plots,
-    getObstacles: () => plots.map((p) => p.obstacle),
+    plots: ownedPlots,
+    slots,
+    getObstacles: () => slots.map((s) => s.obstacle),
     update: (
       elapsed,
       camera,
       viewportWidth,
       viewportHeight,
       activeWalkerPos,
-      currentUserId
+      currentUserId,
+      minVisibleY = 0,
+      tagLayout
     ) => {
       let nearest: VillageProximityResult | null = null;
-      let minDist = 4.2;
+      let minDist = 6.2;
 
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
@@ -478,46 +993,68 @@ export function createIslandVillageController(
         }
         if (entry.glowAccent) {
           entry.glowAccent.rotation.y = elapsed * 1.6 + i;
+          if (entry.slot.status === 'vacant') {
+            entry.glowAccent.position.y = 1.45 + Math.sin(elapsed * 2.8 + i) * 0.14;
+          }
         }
 
-        // Project floating house name plaque
-        tempVec.set(
-          entry.plot.position.x,
-          entry.plot.position.y + entry.tagHeight,
-          entry.plot.position.z
-        );
-        tempVec.project(camera);
-        if (tempVec.z < 1) {
-          entry.tagEl.style.setProperty(
-            '--tag-x',
-            `${((tempVec.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-          );
-          entry.tagEl.style.setProperty(
-            '--tag-y',
-            `${((-tempVec.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-          );
-          entry.tagEl.style.opacity = '1';
-          entry.tagEl.style.zIndex = String(Math.max(1, Math.round((1 - tempVec.z) * 90)));
+        // Project floating house / vacant plot plaque via unified LOD + anti-overlap manager
+        if (tagLayout) {
+          const isOwned = entry.slot.status === 'owned';
+          tagLayout.submit({
+            el: entry.tagEl,
+            worldX: entry.slot.position.x,
+            worldY: entry.slot.position.y + entry.tagHeight,
+            worldZ: entry.slot.position.z,
+            category: isOwned ? 'house' : 'vacant_house',
+            fullWidth: isOwned ? 168 : 148,
+            compactWidth: isOwned ? 104 : 88,
+            height: 25,
+            nearWalkerRadius: 11,
+          });
         } else {
-          entry.tagEl.style.opacity = '0';
+          projectAndPositionFloatingTag({
+            tagEl: entry.tagEl,
+            worldX: entry.slot.position.x,
+            worldY: entry.slot.position.y + entry.tagHeight,
+            worldZ: entry.slot.position.z,
+            camera,
+            viewportWidth,
+            viewportHeight,
+            minVisibleY,
+            zIndexScale: 90,
+            tempVec,
+          });
         }
 
         if (activeWalkerPos) {
           const dist = Math.hypot(
-            activeWalkerPos.x - entry.plot.doorPos.x,
-            activeWalkerPos.z - entry.plot.doorPos.z
+            activeWalkerPos.x - entry.slot.doorPos.x,
+            activeWalkerPos.z - entry.slot.doorPos.z
           );
           if (dist < minDist) {
             minDist = dist;
-            nearest = {
-              house: entry.plot.house,
-              isOwner:
-                currentUserId !== null &&
-                currentUserId > 0 &&
-                entry.plot.house.userId === currentUserId,
-              doorPos: entry.plot.doorPos,
-              distance: dist,
-            };
+            if (entry.slot.status === 'owned' && entry.slot.house) {
+              nearest = {
+                kind: 'owned',
+                plotIndex: entry.slot.plotIndex,
+                house: entry.slot.house,
+                isOwner:
+                  currentUserId !== null &&
+                  currentUserId > 0 &&
+                  entry.slot.house.userId === currentUserId,
+                doorPos: entry.slot.doorPos,
+                distance: dist,
+              };
+            } else {
+              nearest = {
+                kind: 'vacant',
+                plotIndex: entry.slot.plotIndex,
+                vacantKind: entry.slot.vacantKind || 'empty_lot',
+                doorPos: entry.slot.doorPos,
+                distance: dist,
+              };
+            }
           }
         }
       }
@@ -528,13 +1065,19 @@ export function createIslandVillageController(
       if (entries.length === 0) return false;
       const hits = raycaster.intersectObject(group, true);
       if (hits.length === 0) return false;
-      const ownerId = hits[0].object.userData.houseOwnerId;
-      const matched = entries.find((e) => e.plot.house.userId === ownerId);
+      const plotIdx = hits[0].object.userData.villagePlotIndex;
+      const matched = entries.find((e) => e.slot.plotIndex === plotIdx);
       if (!matched) return false;
-      ctx.onSelectHouse(
-        matched.plot.house,
-        new THREE.Vector3(matched.plot.doorPos.x, 0.2, matched.plot.doorPos.z)
-      );
+      const doorVec = new THREE.Vector3(matched.slot.doorPos.x, 0.2, matched.slot.doorPos.z);
+      if (matched.slot.status === 'owned' && matched.slot.house) {
+        ctx.onSelectHouse(matched.slot.house, doorVec);
+      } else {
+        ctx.onSelectVacantPlot?.(
+          matched.slot.plotIndex,
+          matched.slot.vacantKind || 'empty_lot',
+          doorVec
+        );
+      }
       return true;
     },
     dispose: () => {

@@ -33,6 +33,7 @@ import {
   getHouseTierDef,
   getNextHouseTierDef,
   getRotatedFootprint,
+  getVacantPlotMeta,
   HOUSE_FURNITURE_CATALOG,
   HOUSE_THEMES,
   HOUSE_TIERS,
@@ -69,6 +70,7 @@ export interface HouseInteriorModalProps {
   isOpen: boolean;
   onClose: () => void;
   owner: HouseOwnerAvatarSummary | null;
+  targetPlotIndex?: number | null;
   qualityMode?: QualityMode;
   onHousesUpdated: (houses: PublicIslandHouse[], nextPoints?: number) => void;
   onToast?: (icon: string, title: string, desc?: string) => void;
@@ -88,6 +90,7 @@ export function HouseInteriorModal({
   isOpen,
   onClose,
   owner,
+  targetPlotIndex = null,
   qualityMode = 'auto',
   onHousesUpdated,
   onToast,
@@ -791,6 +794,12 @@ export function HouseInteriorModal({
           </div>
         ) : !detail ? (
           /* Real-Estate Purchase View (No House Yet) */
+          (() => {
+            const targetPlotMeta =
+              targetPlotIndex !== null && targetPlotIndex !== undefined && targetPlotIndex >= 0
+                ? getVacantPlotMeta(targetPlotIndex)
+                : null;
+            return (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col items-center justify-center gap-5">
             <div className="text-center max-w-xl">
               <h2 className="font-[family-name:var(--font-kanit)] text-2xl sm:text-3xl font-black text-amber-300">
@@ -799,6 +808,15 @@ export function HouseInteriorModal({
               <p className="text-xs sm:text-sm text-slate-300 mt-1">
                 บ้านทุกหลังสร้างขึ้นจริงบนเกาะ 3D พร้อมป้ายชื่อเจ้าของ และเข้าภายในบ้านได้เฉพาะเจ้าของบ้านเท่านั้น
               </p>
+              {targetPlotMeta && (
+                <div className="mt-2.5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-950/90 border-2 border-emerald-400 text-xs font-extrabold text-emerald-200 shadow">
+                  <span>{targetPlotMeta.kind === 'ready_built' ? '🏷️' : '🪵'}</span>
+                  <span>
+                    กำลังเลือกซื้อ: {targetPlotMeta.label}
+                    {targetPlotMeta.kind === 'ready_built' ? ' (เข้าอยู่ได้ทันที!)' : ' (สร้างกระท่อมไม้ Lv.1)'}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 w-full max-w-4xl">
@@ -833,11 +851,15 @@ export function HouseInteriorModal({
                         disabled={busy || userPoints < t.cost}
                         onClick={() =>
                           void callHousingAction(
-                            { action: 'buy_house' },
+                            targetPlotMeta
+                              ? { action: 'buy_house', plotIndex: targetPlotMeta.plotIndex }
+                              : { action: 'buy_house' },
                             {
                               icon: '🏡',
-                              title: 'ซื้อกระท่อมไม้ Lv.1 สำเร็จ!',
-                              desc: 'บ้านของคุณสร้างบนหมู่บ้านฝั่งเหนือแล้ว พร้อมรับพรม & ต้นไม้ฟรี!',
+                              title: targetPlotMeta
+                                ? `ซื้อบ้านแปลง #${targetPlotMeta.plotNumber} สำเร็จ!`
+                                : 'ซื้อกระท่อมไม้ Lv.1 สำเร็จ!',
+                              desc: 'บ้านของคุณพร้อมอยู่บนหมู่บ้านฝั่งเหนือแล้ว พร้อมรับพรม & ต้นไม้ฟรี!',
                             }
                           )
                         }
@@ -846,7 +868,11 @@ export function HouseInteriorModal({
                         {busy
                           ? 'กำลังสร้างบ้าน...'
                           : userPoints >= t.cost
-                            ? '🏡 ซื้อบ้านหลังแรกเลย!'
+                            ? targetPlotMeta
+                              ? targetPlotMeta.kind === 'ready_built'
+                                ? `🏡 ซื้อบ้านแปลง #${targetPlotMeta.plotNumber} เลย!`
+                                : `🪵 ซื้อที่ดินแปลง #${targetPlotMeta.plotNumber} สร้างบ้าน!`
+                              : '🏡 ซื้อบ้านหลังแรกเลย!'
                             : `ต้องการอีก ${(t.cost - userPoints).toLocaleString()} 🪙`}
                       </button>
                     ) : (
@@ -859,6 +885,8 @@ export function HouseInteriorModal({
               ))}
             </div>
           </div>
+            );
+          })()
         ) : (
           /* Owned 3D Private House Interior + Decorator Panel */
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { resolvePowerBoostMeta } from '@/lib/power_boost';
 import { useGameUiStore } from '@/store/game_ui_store';
 import type { ActiveSeasonSummary, PlayerProfile } from '@/types/game_types';
@@ -8,6 +8,7 @@ import type { ActiveSeasonSummary, PlayerProfile } from '@/types/game_types';
 export interface IslandScoreboardDrawerProps {
   isOpen: boolean;
   rankedPlayers: PlayerProfile[];
+  petWalkingUserIds?: Set<number>;
   activeSeason: ActiveSeasonSummary | null;
   activeQuestTagByUserId: Record<number, string>;
   onOpenStepAdmin: () => void;
@@ -18,6 +19,7 @@ export interface IslandScoreboardDrawerProps {
 export function IslandScoreboardDrawer({
   isOpen,
   rankedPlayers,
+  petWalkingUserIds,
   activeSeason,
   activeQuestTagByUserId,
   onOpenStepAdmin,
@@ -26,122 +28,148 @@ export function IslandScoreboardDrawer({
 }: IslandScoreboardDrawerProps) {
   const stepTarget = activeSeason?.stepTarget || 300000;
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && typeof window !== 'undefined' && window.innerWidth < 1280) {
+        onCloseMobileDrawer();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onCloseMobileDrawer]);
+
   return (
-    <aside
-      className={`fixed top-16 md:top-20 right-2 sm:right-3 bottom-24 md:bottom-3 w-[345px] max-w-[calc(100vw-16px)] z-20 flex flex-col gap-3 transition-transform duration-300 pointer-events-none ${
-        isOpen ? 'translate-x-0' : 'translate-x-[120%]'
-      }`}
-    >
-      <div className="rpg-panel rounded-2xl p-3.5 pointer-events-auto flex flex-col max-h-[52%]">
-        <div className="flex items-center justify-between pb-2 mb-2 border-b-2 border-amber-500/40 shrink-0 gap-1">
-          <h2 className="font-[family-name:var(--font-kanit)] font-extrabold text-base text-amber-300 flex items-center gap-1.5">
-            <span>🏆 อันดับ Step Challenge</span>
-          </h2>
-          <div className="flex items-center gap-1">
-            <span
-              className="text-[10px] font-extrabold bg-amber-400 text-black px-2 py-0.5 rounded-full"
-              title={`เป้ารวมซีซั่น: ${stepTarget.toLocaleString()} ก้าว`}
-            >
-              👟 {(stepTarget / 1000).toFixed(0)}k ก้าว
-            </span>
-            <button
-              type="button"
-              onClick={onOpenStepAdmin}
-              className="w-6 h-6 rounded-full bg-slate-800 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/60 text-[11px] flex items-center justify-center cursor-pointer transition"
-              title="Admin: ปรับเป้าก้าวเดินประจำซีซั่น"
-            >
-              ⚙️
-            </button>
+    <>
+      {/* Translucent Backdrop on Mobile & iPad (< xl): tap outside to close Slide-over Drawer */}
+      {isOpen && (
+        <div
+          aria-hidden="true"
+          onClick={onCloseMobileDrawer}
+          className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px] xl:hidden transition-opacity"
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 right-0 h-dvh w-[min(86vw,360px)] z-40 pt-safe pb-safe flex flex-col transition-transform duration-300 pointer-events-none xl:inset-y-auto xl:top-[calc(var(--header-h,56px)+16px)] xl:right-3 xl:bottom-3 xl:h-auto xl:w-[345px] xl:z-20 xl:pt-0 xl:pb-0 ${
+          isOpen ? 'translate-x-0' : 'translate-x-[120%]'
+        }`}
+      >
+        <div className="rpg-panel h-full rounded-l-2xl rounded-r-none xl:h-auto xl:max-h-[56%] xl:rounded-2xl p-3.5 pointer-events-auto flex flex-col shadow-2xl">
+          <div className="flex items-center justify-between pb-2 mb-2 border-b-2 border-amber-500/40 shrink-0 gap-1.5">
+            <h2 className="font-[family-name:var(--font-kanit)] font-extrabold text-base text-amber-300 flex items-center gap-1.5 min-w-0 truncate">
+              <span className="truncate">🏆 อันดับ Step Challenge</span>
+            </h2>
+            <div className="flex items-center gap-1 shrink-0">
+              <span
+                className="text-[10px] font-extrabold bg-amber-400 text-black px-2 py-0.5 rounded-full whitespace-nowrap"
+                title={`เป้ารวมซีซั่น: ${stepTarget.toLocaleString()} ก้าว`}
+              >
+                👟 {(stepTarget / 1000).toFixed(0)}k
+              </span>
+              <button
+                type="button"
+                onClick={onOpenStepAdmin}
+                className="w-6 h-6 rounded-full bg-slate-800 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/60 text-[11px] flex items-center justify-center cursor-pointer transition"
+                title="Admin: ปรับเป้าก้าวเดินประจำซีซั่น"
+              >
+                ⚙️
+              </button>
+              <button
+                type="button"
+                onClick={onCloseMobileDrawer}
+                className="xl:hidden w-7 h-7 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white border border-amber-200/70 text-xs font-extrabold flex items-center justify-center cursor-pointer transition"
+                aria-label="ปิดกระดานอันดับ"
+                title="ปิดกระดานอันดับ"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
+            {rankedPlayers.length === 0 ? (
+              <p className="text-xs text-center py-4 font-bold text-amber-100/70">
+                ยังไม่มีผู้กล้าในสนาม กด &quot;+ สร้างผู้กล้า&quot; ได้เลย!
+              </p>
+            ) : (
+              rankedPlayers.map((p, idx) => {
+                const isFirst = idx === 0;
+                const isLast = idx === rankedPlayers.length - 1 && rankedPlayers.length > 1;
+                const pctVal = p.progressPct ?? 0;
+                const pBoost = resolvePowerBoostMeta(p.cheerCount ?? 0, p.temptCount ?? 0);
+
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => {
+                      onFocusPlayer(p.id);
+                      if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+                        onCloseMobileDrawer();
+                      }
+                    }}
+                    className={`rounded-xl p-2 flex items-center justify-between gap-2 cursor-pointer hover:translate-x-0.5 transition border-2 ${
+                      isFirst
+                        ? 'bg-amber-500/25 border-amber-300'
+                        : isLast
+                          ? 'bg-rose-900/40 border-rose-500/60'
+                          : 'bg-slate-900/80 border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-6 h-6 rounded-lg bg-amber-400 text-black font-[family-name:var(--font-kanit)] font-extrabold text-xs flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <span className="text-xl shrink-0">{p.emoji}</span>
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-xs text-amber-100 truncate flex items-center gap-1">
+                          <span className="truncate">{p.name}</span>
+                          <span>{isFirst ? '👑' : isLast ? '💀' : ''}</span>
+                          {petWalkingUserIds?.has(p.id) && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-cyan-700 text-cyan-100 border border-cyan-300 shrink-0">
+                              🐾 พาสัตว์เลี้ยงเดิน
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] font-semibold text-amber-200/80 flex flex-wrap items-center gap-1">
+                          <span className="px-1 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 font-bold">
+                            👟 {(p.stepCount ?? 0).toLocaleString()} ก้าว
+                          </span>
+                          {activeQuestTagByUserId[p.id] && (
+                            <span className="px-1 rounded bg-amber-950/75 text-amber-200 border border-amber-500/40 truncate max-w-[140px]">
+                              📜 {activeQuestTagByUserId[p.id]}
+                            </span>
+                          )}
+                          {pBoost.netPower !== 0 && (
+                            <span
+                              className={`px-1.5 rounded-full border text-[9px] font-extrabold ${pBoost.badgeBgClass}`}
+                            >
+                              {pBoost.shortLabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`font-[family-name:var(--font-kanit)] font-extrabold text-sm ${
+                          pctVal < 0 ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {pctVal}%
+                      </div>
+                      <div className="text-[9px] font-bold text-amber-300/80">
+                        💰 {p.points ?? 100}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
-
-        <div className="overflow-y-auto space-y-2 pr-1">
-          {rankedPlayers.length === 0 ? (
-            <p className="text-xs text-center py-4 font-bold text-amber-100/70">
-              ยังไม่มีผู้กล้าในสนาม กด &quot;+ สร้างผู้กล้า&quot; ได้เลย!
-            </p>
-          ) : (
-            rankedPlayers.map((p, idx) => {
-              const isFirst = idx === 0;
-              const isLast = idx === rankedPlayers.length - 1 && rankedPlayers.length > 1;
-              const pctVal = p.progressPct ?? 0;
-              const pBoost = resolvePowerBoostMeta(p.cheerCount ?? 0, p.temptCount ?? 0);
-
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => {
-                    onFocusPlayer(p.id);
-                    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-                      onCloseMobileDrawer();
-                    }
-                  }}
-                  className={`rounded-xl p-2 flex items-center justify-between gap-2 cursor-pointer hover:translate-x-0.5 transition border-2 ${
-                    isFirst
-                      ? 'bg-amber-500/25 border-amber-300'
-                      : p.isInFoodStall || isLast
-                        ? 'bg-rose-900/40 border-rose-500/60'
-                        : 'bg-slate-900/80 border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-6 h-6 rounded-lg bg-amber-400 text-black font-[family-name:var(--font-kanit)] font-extrabold text-xs flex items-center justify-center shrink-0">
-                      {idx + 1}
-                    </span>
-                    <span className="text-xl shrink-0">{p.emoji}</span>
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-xs text-amber-100 truncate flex items-center gap-1">
-                        <span>{p.name}</span>
-                        <span>{isFirst ? '👑' : isLast ? '💀' : ''}</span>
-                        {p.isRoaming && (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-cyan-700 text-cyan-100 border border-cyan-300 shrink-0">
-                            🚩 เดินเล่น
-                          </span>
-                        )}
-                        {p.isInFoodStall && (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-rose-600 text-amber-100 border border-amber-300 shrink-0">
-                            🍖 ซุ้มอาหาร
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] font-semibold text-amber-200/80 flex flex-wrap items-center gap-1">
-                        <span className="px-1 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 font-bold">
-                          👟 {(p.stepCount ?? 0).toLocaleString()} ก้าว
-                        </span>
-                        {activeQuestTagByUserId[p.id] && (
-                          <span className="px-1 rounded bg-amber-950/75 text-amber-200 border border-amber-500/40 truncate max-w-[140px]">
-                            📜 {activeQuestTagByUserId[p.id]}
-                          </span>
-                        )}
-                        {pBoost.netPower !== 0 && (
-                          <span
-                            className={`px-1.5 rounded-full border text-[9px] font-extrabold ${pBoost.badgeBgClass}`}
-                          >
-                            {pBoost.shortLabel}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div
-                      className={`font-[family-name:var(--font-kanit)] font-extrabold text-sm ${
-                        pctVal < 0 ? 'text-rose-400' : 'text-emerald-400'
-                      }`}
-                    >
-                      {pctVal}%
-                    </div>
-                    <div className="text-[9px] font-bold text-amber-300/80">
-                      💰 {p.points ?? 100}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-    </aside>
+      </aside>
+    </>
   );
 }
 
@@ -149,6 +177,7 @@ export interface CompetitorProgressHudProps {
   me: PlayerProfile | undefined;
   defaultStepTarget: number;
   isWalkingFree: boolean;
+  hideForTouchGamepad?: boolean;
   questTag?: string;
   onInspectPlayer: (player: PlayerProfile) => void;
 }
@@ -157,10 +186,12 @@ export function CompetitorProgressHud({
   me,
   defaultStepTarget,
   isWalkingFree,
+  hideForTouchGamepad = false,
   questTag,
   onInspectPlayer,
 }: CompetitorProgressHudProps) {
   if (!me) return null;
+  if (isWalkingFree && hideForTouchGamepad) return null;
   const pct = me.progressPct ?? 0;
   const target = me.stepTarget ?? defaultStepTarget;
 

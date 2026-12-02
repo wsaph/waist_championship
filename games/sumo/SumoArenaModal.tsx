@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
-import { createClient, type RealtimeChannel, type SupabaseClient } from '@/network/supabase_client';
 import { buildCharacterMesh, type CharacterMeshParts } from '@/engine/entities/character_entity';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 import {
@@ -13,11 +12,16 @@ import {
 } from '@/engine/scene/scene_manager';
 import { sessionFetch } from '@/lib/client_session';
 import {
+  BaseRoomController,
   GUEST_HELD_KEEPALIVE_MS,
   GUEST_IDLE_ECHO_DELAY_MS,
   GuestInputWatchdog,
-  createBackgroundHostTicker,
+  InputHistoryBuffer,
+  SnapshotRingBuffer,
+  compareHostCandidates,
+  type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
+import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   DOHYO_RING_RADIUS,
   resolveSumoRank,
@@ -101,6 +105,21 @@ interface SumoFighterProfile {
   bellyScale: number;
   massMult: number;
   isBot?: boolean;
+}
+
+type SumoPresenceMember = SumoFighterProfile & {
+  joinedAt: number;
+  isHidden?: boolean;
+  isDesktop?: boolean;
+  pingMs?: number;
+};
+
+interface SumoLocalInput {
+  up: boolean;
+  down: boolean;
+  left: boolean;
+  right: boolean;
+  brace: boolean;
 }
 
 interface SumoLeaderboardEntry {
@@ -292,6 +311,11 @@ export function SumoArenaModal({
   const [roomInput, setRoomInput] = useState<string>('SUMO');
   const [roomCode, setRoomCode] = useState<string>('SUMO');
   const [connError, setConnError] = useState<string>('');
+  const [livePing, setLivePing] = useState<RoomNetworkMetrics>({
+    rttMs: null,
+    jitterMs: 0,
+    quality: 'unknown',
+  });
   const [mySide, setMySide] = useState<'p1' | 'p2'>('p1');
 
   const [p1Profile, setP1Profile] = useState<SumoFighterProfile | null>(null);
@@ -332,31 +356,26 @@ export function SumoArenaModal({
   const clientIdRef = useRef<string>(
     `sumo-${currentUserId || 'g'}-${Math.random().toString(36).slice(2, 8)}`
   );
-  const sbRef = useRef<SupabaseClient | null>(null);
-  const channelRef = useRef<RealtimeChannel | null>(null);
-  const bcRef = useRef<BroadcastChannel | null>(null);
+  const roomCtrlRef = useRef<BaseRoomController<SumoPresenceMember> | null>(null);
 
-  const inputRef = useRef<{
-    up: boolean;
-    down: boolean;
-    left: boolean;
-    right: boolean;
-    brace: boolean;
-  }>({ up: false, down: false, left: false, right: false, brace: false });
+  const inputRef = useRef<SumoLocalInput>({
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    brace: false,
+  });
   const lastSentInputSigRef = useRef<string>('0,0,0,0,0');
-  const remoteGuestInputRef = useRef<{
-    up: boolean;
-    down: boolean;
-    left: boolean;
-    right: boolean;
-    brace: boolean;
-  }>({ up: false, down: false, left: false, right: false, brace: false });
-  const sumoWatchdogRef = useRef<
-    GuestInputWatchdog<
-      'p2',
-      { up: boolean; down: boolean; left: boolean; right: boolean; brace: boolean }
-    >
-  >(new GuestInputWatchdog());
+  const remoteGuestInputRef = useRef<SumoLocalInput>({
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    brace: false,
+  });
+  const sumoWatchdogRef = useRef<GuestInputWatchdog<'p2', SumoLocalInput>>(
+    new GuestInputWatchdog()
+  );
   const sumoIdleEchoRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sumoKeepaliveIvRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -374,12 +393,15 @@ export function SumoArenaModal({
     p2vz: number;
     p2r: number;
     p2b: boolean;
+    ackSeq?: Record<string, number>;
   }
-  const prevSumoSnapRef = useRef<SumoNetSnap | null>(null);
-  const currSumoSnapRef = useRef<SumoNetSnap | null>(null);
-  const currSumoSnapRecvMsRef = useRef<number>(0);
+  const sumoRingRef = useRef<SnapshotRingBuffer<SumoNetSnap>>(new SnapshotRingBuffer(6));
+  const sumoInputHistoryRef = useRef<InputHistoryBuffer<SumoLocalInput>>(
+    new InputHistoryBuffer(60)
+  );
+  const sumoGuestInputSeqRef = useRef<number>(0);
+  const sumoAckSeqRef = useRef<number>(0);
   const sumoSnapSeqRef = useRef<number>(0);
-  const lastRecvSumoSeqRef = useRef<number>(0);
 
   const bodiesRef = useRef<{
     p1: SumoFighterBody & { attackPose: SumoMoveId | null; poseUntil: number; ringOutFall: number };
@@ -645,29 +667,9 @@ export function SumoArenaModal({
   }, [currentUserId, playerEmoji, playerName, players, wornRank.mawashiHex, wornRank.tier]);
 
   const cleanupPvpChannels = useCallback(() => {
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage({
-          event: 'bye_peer',
-          payload: { clientId: clientIdRef.current, _sender: clientIdRef.current },
-        });
-        bcRef.current.close();
-      } catch {
-        // ignore
-      }
-      bcRef.current = null;
-    }
-    const ch = channelRef.current;
-    const sb = sbRef.current;
-    channelRef.current = null;
-    sbRef.current = null;
-    if (ch && sb) {
-      void ch.untrack().catch(() => {}).finally(() => {
-        void sb.removeChannel(ch).finally(() => sb.realtime.disconnect());
-      });
-    } else if (sb) {
-      sb.realtime.disconnect();
-    }
+    roomCtrlRef.current?.destroy();
+    roomCtrlRef.current = null;
+    setLivePing({ rttMs: null, jitterMs: 0, quality: 'unknown' });
   }, []);
 
   useEffect(() => {
@@ -716,9 +718,9 @@ export function SumoArenaModal({
     inputRef.current = { up: false, down: false, left: false, right: false, brace: false };
     remoteGuestInputRef.current = { up: false, down: false, left: false, right: false, brace: false };
     lastSentInputSigRef.current = '0,0,0,0,0';
-    prevSumoSnapRef.current = null;
-    currSumoSnapRef.current = null;
-    lastRecvSumoSeqRef.current = 0;
+    sumoRingRef.current.reset();
+    sumoInputHistoryRef.current.clear();
+    sumoAckSeqRef.current = 0;
     setCdTsuppariUntil(0);
     setCdYorikiriUntil(0);
     setCdShikoUntil(0);
@@ -726,16 +728,11 @@ export function SumoArenaModal({
 
   const broadcastPvpPacket = useCallback((event: string, payload: Record<string, unknown>) => {
     const packet = { ...payload, _sender: clientIdRef.current };
-    channelRef.current?.send({ type: 'broadcast', event, payload: packet });
-    try {
-      bcRef.current?.postMessage({ event, payload: packet });
-    } catch {
-      // ignore
-    }
+    roomCtrlRef.current?.broadcast(event, packet);
   }, []);
 
   // Event-driven Guest input sender: transmits ONLY on keydown/keyup or touch button press/release,
-  // plus 150ms Idle Echo Pulse on full release & 1.2s Keepalive while held!
+  // with monotonic seq for ackSeq reconciliation + 150ms Idle Echo & 1.2s Keepalive!
   const setLocalSumoInputField = useCallback(
     (field: 'up' | 'down' | 'left' | 'right' | 'brace', val: boolean) => {
       if (inputRef.current[field] === val) return;
@@ -747,7 +744,12 @@ export function SumoArenaModal({
       const sig = `${inp.up ? 1 : 0},${inp.down ? 1 : 0},${inp.left ? 1 : 0},${inp.right ? 1 : 0},${inp.brace ? 1 : 0}`;
       if (sig === lastSentInputSigRef.current) return;
       lastSentInputSigRef.current = sig;
-      broadcastPvpPacket('sumo_input', { ...inp });
+
+      const emitSumoInput = (snapshot: SumoLocalInput) => {
+        sumoGuestInputSeqRef.current += 1;
+        broadcastPvpPacket('sumo_input', { ...snapshot, seq: sumoGuestInputSeqRef.current });
+      };
+      emitSumoInput(inp);
 
       const isNeutral = !inp.up && !inp.down && !inp.left && !inp.right && !inp.brace;
       if (sumoIdleEchoRef.current) {
@@ -763,7 +765,7 @@ export function SumoArenaModal({
           sumoIdleEchoRef.current = null;
           const cur = inputRef.current;
           if (!cur.up && !cur.down && !cur.left && !cur.right && !cur.brace) {
-            broadcastPvpPacket('sumo_input', { ...cur });
+            emitSumoInput(cur);
           }
         }, GUEST_IDLE_ECHO_DELAY_MS);
       } else if (!sumoKeepaliveIvRef.current) {
@@ -773,7 +775,7 @@ export function SumoArenaModal({
           }
           const cur = inputRef.current;
           if (cur.up || cur.down || cur.left || cur.right || cur.brace) {
-            broadcastPvpPacket('sumo_input', { ...cur });
+            emitSumoInput(cur);
           }
         }, GUEST_HELD_KEEPALIVE_MS);
       }
@@ -1008,14 +1010,15 @@ export function SumoArenaModal({
       setIsBotMatch(false);
 
       const meProf = buildMyFighterProfile();
-      const peerMap = new Map<string, SumoFighterProfile & { joinedAt: number }>();
       const myJoinedAt = Date.now();
-      peerMap.set(meProf.clientId, { ...meProf, joinedAt: myJoinedAt });
+      const meMember: SumoPresenceMember = { ...meProf, joinedAt: myJoinedAt };
+      const peerMap = new Map<string, SumoPresenceMember>();
+      peerMap.set(meProf.clientId, meMember);
 
       const syncLobbyPeers = () => {
-        const sorted = Array.from(peerMap.values()).sort((a, b) =>
-          a.joinedAt !== b.joinedAt ? a.joinedAt - b.joinedAt : a.clientId.localeCompare(b.clientId)
-        );
+        // Keep side assignments stable mid-fight; in waiting lobby elect best Host (!isHidden > Desktop > Lowest Ping)
+        if (modeStateRef.current === 'fighting') return;
+        const sorted = Array.from(peerMap.values()).sort(compareHostCandidates);
         const first = sorted[0] ?? null;
         const second = sorted[1] ?? null;
         setP1Profile(first);
@@ -1030,162 +1033,25 @@ export function SumoArenaModal({
         if (!departedId || departedId === meProf.clientId || !peerMap.has(departedId)) return;
         const departed = peerMap.get(departedId);
         peerMap.delete(departedId);
-        syncLobbyPeers();
         if (modeStateRef.current === 'fighting') {
           roundFrozenRef.current = false;
+          modeStateRef.current = 'waiting_pvp';
           setModeState('waiting_pvp');
           setBanner(`⚠️ ${departed?.name || 'คู่ต่อสู้'} ออกจากสังเวียน!`);
           setTimeout(() => setBanner(null), 1800);
         }
+        syncLobbyPeers();
       };
 
-      const handleIncomingPacket = (event: string, payload: Record<string, unknown>) => {
-        if (!payload || payload._sender === clientIdRef.current) return;
-        if (event === 'hello_peer' && payload.profile) {
-          const prof = payload.profile as SumoFighterProfile;
-          const jAt = Number(payload.joinedAt || Date.now());
-          const hadPeer = peerMap.has(prof.clientId);
-          peerMap.set(prof.clientId, { ...prof, joinedAt: jAt });
-          syncLobbyPeers();
-          if (!hadPeer) {
-            broadcastPvpPacket('hello_peer', { profile: meProf, joinedAt: myJoinedAt });
-          }
-        } else if (event === 'bye_peer' && payload.clientId) {
-          handlePeerDeparture(String(payload.clientId));
-        } else if (event === 'start_pvp_match') {
-          roundScoreRef.current = { p1: 0, p2: 0 };
-          setRoundScore({ p1: 0, p2: 0 });
-          setRoundNumber(1);
-          setMatchWinner(null);
-          setMatchRewardSummary(null);
-          const m1 = Number(payload.p1Mass || p1ProfileRef.current?.massMult || 1);
-          const m2 = Number(payload.p2Mass || p2ProfileRef.current?.massMult || 1);
-          resetRoundPositions(m1, m2);
-          roundFrozenRef.current = true;
-          setModeState('fighting');
-          playSumoSfx('taiko');
-          setBanner('⚔️ HAKKEYOI... NOKOTTA!! 🏯');
-          setTimeout(() => {
-            roundFrozenRef.current = false;
-            setBanner(null);
-          }, 900);
-        } else if (event === 'sumo_input' && mySideRef.current === 'p1') {
-          const nextG = {
-            up: Boolean(payload.up),
-            down: Boolean(payload.down),
-            left: Boolean(payload.left),
-            right: Boolean(payload.right),
-            brace: Boolean(payload.brace),
-          };
-          remoteGuestInputRef.current = nextG;
-          sumoWatchdogRef.current.record('p2', nextG, performance.now());
-        } else if (event === 'sumo_state' && mySideRef.current === 'p2') {
-          const seq = Number(payload.seq || 0);
-          if (seq <= lastRecvSumoSeqRef.current) return;
-          lastRecvSumoSeqRef.current = seq;
-          const snap: SumoNetSnap = {
-            seq,
-            p1x: Number(payload.p1x ?? -1.42),
-            p1z: Number(payload.p1z ?? 0),
-            p1vx: Number(payload.p1vx ?? 0),
-            p1vz: Number(payload.p1vz ?? 0),
-            p1r: Number(payload.p1r ?? 0),
-            p1b: Boolean(payload.p1b),
-            p2x: Number(payload.p2x ?? 1.42),
-            p2z: Number(payload.p2z ?? 0),
-            p2vx: Number(payload.p2vx ?? 0),
-            p2vz: Number(payload.p2vz ?? 0),
-            p2r: Number(payload.p2r ?? Math.PI),
-            p2b: Boolean(payload.p2b),
-          };
-          prevSumoSnapRef.current = currSumoSnapRef.current || snap;
-          currSumoSnapRef.current = snap;
-          currSumoSnapRecvMsRef.current = performance.now();
-        } else if (event === 'pos_sync') {
-          remoteTargetRef.current = {
-            x: Number(payload.x ?? 0),
-            z: Number(payload.z ?? 0),
-            vx: Number(payload.vx ?? 0),
-            vz: Number(payload.vz ?? 0),
-            rotY: Number(payload.rotY ?? 0),
-            bracing: Boolean(payload.bracing),
-            updatedAt: performance.now(),
-          };
-        } else if (event === 'sumo_move') {
-          const s = payload.side === 'p1' ? 'p1' : 'p2';
-          const mId = payload.moveId as SumoMoveId;
-          if (SUMO_MOVES[mId]) {
-            executeSumoMove(s, mId, true);
-          }
-        } else if (event === 'ring_out') {
-          const w = payload.winner === 'p1' ? 'p1' : 'p2';
-          handleRoundRingOut(w, true);
-        }
-      };
-
-      if (typeof BroadcastChannel !== 'undefined') {
-        const bc = new BroadcastChannel(`waist-sumo-local-${clean}`);
-        bc.onmessage = (ev) => {
-          if (ev.data?.event) handleIncomingPacket(ev.data.event, ev.data.payload);
-        };
-        bcRef.current = bc;
-        bc.postMessage({
-          event: 'hello_peer',
-          payload: { profile: meProf, joinedAt: myJoinedAt, _sender: clientIdRef.current },
-        });
-      }
-
-      const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const sbKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-      if (sbUrl && sbKey) {
-        const sb = createClient(sbUrl, sbKey, {
-          auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-          realtime: { params: { eventsPerSecond: 40 } },
-        });
-        sbRef.current = sb;
-        const ch = sb.channel(`waist-sumo-pvp-${clean}`, {
-          config: {
-            presence: { key: meProf.clientId },
-            broadcast: { self: false, ack: false },
-          },
-        });
-        channelRef.current = ch;
-
-        ch.on('presence', { event: 'sync' }, () => {
-          const state = ch.presenceState();
-          Object.values(state).forEach((entries) => {
-            const entry = entries[0] as unknown as
-              | (SumoFighterProfile & { joinedAt: number })
-              | undefined;
-            if (entry?.clientId) {
-              peerMap.set(entry.clientId, entry);
-            }
-          });
-          syncLobbyPeers();
-        });
-
-        ch.on('presence', { event: 'join' }, () => {
-          const state = ch.presenceState();
-          Object.values(state).forEach((entries) => {
-            const entry = entries[0] as unknown as
-              | (SumoFighterProfile & { joinedAt: number })
-              | undefined;
-            if (entry?.clientId) {
-              peerMap.set(entry.clientId, entry);
-            }
-          });
-          syncLobbyPeers();
-        });
-
-        ch.on('presence', { event: 'leave' }, ({ leftPresences }) => {
-          for (const lp of (leftPresences || []) as unknown as Array<{ clientId?: string }>) {
-            if (lp?.clientId) {
-              handlePeerDeparture(lp.clientId);
-            }
-          }
-        });
-
-        [
+      const ctrl = new BaseRoomController<SumoPresenceMember>({
+        roomCode: clean,
+        topic: `waist-sumo-pvp-${clean}`,
+        localChannelName: `waist-sumo-local-${clean}`,
+        localBusMode: 'dual',
+        autoHandleHelloBye: false,
+        byeEventName: 'bye_peer',
+        me: meMember,
+        events: [
           'hello_peer',
           'bye_peer',
           'start_pvp_match',
@@ -1194,21 +1060,139 @@ export function SumoArenaModal({
           'pos_sync',
           'sumo_move',
           'ring_out',
-        ].forEach((evName) => {
-          ch.on('broadcast', { event: evName }, ({ payload }) =>
-            handleIncomingPacket(evName, payload)
-          );
-        });
-
-        ch.subscribe(async (status) => {
-          if (status === 'SUBSCRIBED') {
-            await ch.track({ ...meProf, joinedAt: myJoinedAt });
-            broadcastPvpPacket('hello_peer', { profile: meProf, joinedAt: myJoinedAt });
-          } else if (status === 'CHANNEL_ERROR') {
-            setConnError('เชื่อมต่อเซิร์ฟเวอร์ห้องไม่สำเร็จ (ยังเล่นผ่านแท็บในเครื่องเดียวกันได้)');
+        ],
+        isMatchActive: () => modeStateRef.current === 'fighting',
+        getRoomStatus: () => (modeStateRef.current === 'fighting' ? 'playing' : 'waiting'),
+        onMembersChange: (members) => {
+          for (const m of members) {
+            if (m?.clientId) {
+              const prev = peerMap.get(m.clientId);
+              peerMap.set(m.clientId, prev ? { ...prev, ...m } : m);
+            }
           }
-        });
-      }
+          syncLobbyPeers();
+        },
+        onMemberLeft: (left) => {
+          handlePeerDeparture(left.clientId);
+        },
+        onSubscribed: () => {
+          ctrl.broadcast('hello_peer', {
+            profile: meProf,
+            joinedAt: myJoinedAt,
+            _sender: clientIdRef.current,
+          });
+        },
+        onConnectionStatus: (ok, transport) => {
+          if (!ok && transport === 'supabase') {
+            setConnError('เชื่อมต่อเซิร์ฟเวอร์ห้องไม่สำเร็จ (ยังเล่นผ่านแท็บในเครื่องเดียวกันได้)');
+          } else if (ok) {
+            setConnError('');
+          }
+        },
+        onPingUpdate: (metrics) => {
+          setLivePing(metrics);
+          sumoRingRef.current.setNetworkMetrics({
+            rttMs: metrics.rttMs ?? undefined,
+            jitterMs: metrics.jitterMs,
+          });
+        },
+        onEvent: (event, payload) => {
+          if (!payload || payload._sender === clientIdRef.current) return;
+          if (event === 'hello_peer' && payload.profile) {
+            const prof = payload.profile as SumoFighterProfile;
+            const jAt = Number(payload.joinedAt || Date.now());
+            const hadPeer = peerMap.has(prof.clientId);
+            const prev = peerMap.get(prof.clientId);
+            peerMap.set(prof.clientId, { ...prev, ...prof, joinedAt: jAt });
+            syncLobbyPeers();
+            if (!hadPeer) {
+              broadcastPvpPacket('hello_peer', { profile: meProf, joinedAt: myJoinedAt });
+            }
+          } else if (event === 'bye_peer' && payload.clientId) {
+            handlePeerDeparture(String(payload.clientId));
+          } else if (event === 'start_pvp_match') {
+            roundScoreRef.current = { p1: 0, p2: 0 };
+            setRoundScore({ p1: 0, p2: 0 });
+            setRoundNumber(1);
+            setMatchWinner(null);
+            setMatchRewardSummary(null);
+            const m1 = Number(payload.p1Mass || p1ProfileRef.current?.massMult || 1);
+            const m2 = Number(payload.p2Mass || p2ProfileRef.current?.massMult || 1);
+            resetRoundPositions(m1, m2);
+            roundFrozenRef.current = true;
+            setModeState('fighting');
+            playSumoSfx('taiko');
+            setBanner('⚔️ HAKKEYOI... NOKOTTA!! 🏯');
+            setTimeout(() => {
+              roundFrozenRef.current = false;
+              setBanner(null);
+            }, 900);
+          } else if (event === 'sumo_input' && mySideRef.current === 'p1') {
+            const nextG: SumoLocalInput = {
+              up: Boolean(payload.up),
+              down: Boolean(payload.down),
+              left: Boolean(payload.left),
+              right: Boolean(payload.right),
+              brace: Boolean(payload.brace),
+            };
+            remoteGuestInputRef.current = nextG;
+            sumoWatchdogRef.current.record('p2', nextG, performance.now());
+            const seq = Number(payload.seq || 0);
+            if (seq > sumoAckSeqRef.current) {
+              sumoAckSeqRef.current = seq;
+            }
+          } else if (event === 'sumo_state' && mySideRef.current === 'p2') {
+            const seq = Number(payload.seq || 0);
+            const snap: SumoNetSnap = {
+              seq,
+              p1x: Number(payload.p1x ?? -1.42),
+              p1z: Number(payload.p1z ?? 0),
+              p1vx: Number(payload.p1vx ?? 0),
+              p1vz: Number(payload.p1vz ?? 0),
+              p1r: Number(payload.p1r ?? 0),
+              p1b: Boolean(payload.p1b),
+              p2x: Number(payload.p2x ?? 1.42),
+              p2z: Number(payload.p2z ?? 0),
+              p2vx: Number(payload.p2vx ?? 0),
+              p2vz: Number(payload.p2vz ?? 0),
+              p2r: Number(payload.p2r ?? Math.PI),
+              p2b: Boolean(payload.p2b),
+              ackSeq:
+                payload.ackSeq && typeof payload.ackSeq === 'object'
+                  ? (payload.ackSeq as Record<string, number>)
+                  : undefined,
+            };
+            sumoRingRef.current.push(snap, seq, performance.now());
+          } else if (event === 'pos_sync') {
+            remoteTargetRef.current = {
+              x: Number(payload.x ?? 0),
+              z: Number(payload.z ?? 0),
+              vx: Number(payload.vx ?? 0),
+              vz: Number(payload.vz ?? 0),
+              rotY: Number(payload.rotY ?? 0),
+              bracing: Boolean(payload.bracing),
+              updatedAt: performance.now(),
+            };
+          } else if (event === 'sumo_move') {
+            const s = payload.side === 'p1' ? 'p1' : 'p2';
+            const mId = payload.moveId as SumoMoveId;
+            if (SUMO_MOVES[mId]) {
+              executeSumoMove(s, mId, true);
+            }
+          } else if (event === 'ring_out') {
+            const w = payload.winner === 'p1' ? 'p1' : 'p2';
+            handleRoundRingOut(w, true);
+          }
+        },
+      });
+
+      roomCtrlRef.current = ctrl;
+      ctrl.connect();
+      ctrl.sendLocalOnly('hello_peer', {
+        profile: meProf,
+        joinedAt: myJoinedAt,
+        _sender: clientIdRef.current,
+      });
     },
     [
       broadcastPvpPacket,
@@ -1630,6 +1614,7 @@ export function SumoArenaModal({
               p2vz: Number(b2.vz.toFixed(2)),
               p2r: Number(b2.rotY.toFixed(2)),
               p2b: b2.bracing,
+              ackSeq: sumoAckSeqRef.current > 0 ? { p2: sumoAckSeqRef.current } : undefined,
             });
           }
 
@@ -1644,47 +1629,87 @@ export function SumoArenaModal({
           }
         } else {
           // Guest (P2):
-          // 1) Local Client-Side Prediction already applied to `me` (`b2`), stepped immediately at 60 FPS!
+          // 1) Local Client-Side Prediction + Input History Buffer
+          if (sumoGuestInputSeqRef.current > 0) {
+            sumoInputHistoryRef.current.push(
+              sumoGuestInputSeqRef.current,
+              { ...inputRef.current },
+              dt,
+              nowPerf
+            );
+          }
           const stepRes = stepSumoRingPhysics(b1, b2, dt, DOHYO_RING_RADIUS);
           if (stepRes.collided && stepRes.impactSpeed > 2.4) {
             playSumoSfx('slap');
             addSpark((b1.x + b2.x) * 0.5, (b1.z + b2.z) * 0.5, '💥 พุงชนพุง!!', '#facc15');
           }
 
-          // 2) Linear Interpolation (Lerp) for opponent `b1` + Smooth Reconciliation for local `b2`!
-          const curr = currSumoSnapRef.current;
-          if (curr) {
-            const prev = prevSumoSnapRef.current || curr;
-            const elapsedSnapMs = Math.max(0, nowPerf - currSumoSnapRecvMsRef.current);
-            const alpha = elapsedSnapMs / 50;
-            if (alpha <= 1.0) {
+          // 2) Timestamped Snapshot Ring Buffer (Adaptive 60-90ms Delay) for P1 + ackSeq Reconciliation for P2!
+          const bracket = sumoRingRef.current.sampleBracket(nowPerf);
+          if (bracket) {
+            const latest = bracket.latest.snap;
+            const prev = bracket.from.snap;
+            const curr = bracket.to.snap;
+            const alpha = bracket.alpha;
+            const extraSec = Math.min(0.05, bracket.extrapolateMs / 1000);
+
+            if (extraSec <= 0) {
               b1.x = prev.p1x + (curr.p1x - prev.p1x) * alpha;
               b1.z = prev.p1z + (curr.p1z - prev.p1z) * alpha;
             } else {
-              const extraSec = Math.min(0.05, (elapsedSnapMs - 50) / 1000);
               b1.x = curr.p1x + curr.p1vx * extraSec;
               b1.z = curr.p1z + curr.p1vz * extraSec;
             }
-            b1.vx = curr.p1vx;
-            b1.vz = curr.p1vz;
-            b1.rotY = curr.p1r;
-            b1.bracing = curr.p1b;
+            b1.vx = latest.p1vx;
+            b1.vz = latest.p1vz;
+            b1.rotY = latest.p1r;
+            b1.bracing = latest.p1b;
 
-            const extraHostSec = Math.min(0.05, elapsedSnapMs / 1000);
-            const authP2x = curr.p2x + curr.p2vx * extraHostSec;
-            const authP2z = curr.p2z + curr.p2vz * extraHostSec;
+            const ackVal = latest.ackSeq?.p2;
+            let authP2x = latest.p2x;
+            let authP2z = latest.p2z;
+            if (typeof ackVal === 'number' && ackVal > 0) {
+              sumoInputHistoryRef.current.acknowledge(ackVal);
+              let rx = latest.p2x;
+              let rz = latest.p2z;
+              let rvx = latest.p2vx;
+              let rvz = latest.p2vz;
+              for (const pending of sumoInputHistoryRef.current.getPending()) {
+                const pmx = (pending.input.right ? 1 : 0) - (pending.input.left ? 1 : 0);
+                const pmz = (pending.input.down ? 1 : 0) - (pending.input.up ? 1 : 0);
+                if (pmx !== 0 || pmz !== 0) {
+                  const plen = Math.hypot(pmx, pmz);
+                  const spd = (pending.input.brace ? 7.5 : 13.5) * pending.dt;
+                  rvx += (pmx / plen) * spd;
+                  rvz += (pmz / plen) * spd;
+                }
+                const damp = Math.exp(-3.4 * pending.dt);
+                rvx *= damp;
+                rvz *= damp;
+                rx += rvx * pending.dt;
+                rz += rvz * pending.dt;
+              }
+              authP2x = rx;
+              authP2z = rz;
+            } else {
+              const lagSec = Math.min(0.05, Math.max(0, nowPerf - bracket.latest.recvPerfMs) / 1000);
+              authP2x = latest.p2x + latest.p2vx * lagSec;
+              authP2z = latest.p2z + latest.p2vz * lagSec;
+            }
+
             const errDist = Math.hypot(authP2x - b2.x, authP2z - b2.z);
             if (errDist > 1.35) {
-              b2.x = curr.p2x;
-              b2.z = curr.p2z;
-              b2.vx = curr.p2vx;
-              b2.vz = curr.p2vz;
+              b2.x = authP2x;
+              b2.z = authP2z;
+              b2.vx = latest.p2vx;
+              b2.vz = latest.p2vz;
+              sumoInputHistoryRef.current.clear();
             } else if (errDist > 0.08) {
-              const corr = 1 - Math.exp(-12 * dt);
+              const corr = 1 - Math.exp(-16 * dt);
               b2.x += (authP2x - b2.x) * corr;
               b2.z += (authP2z - b2.z) * corr;
-              b2.vx += (curr.p2vx - b2.vx) * 0.25;
-              b2.vz += (curr.p2vz - b2.vz) * 0.25;
+              b2.vx += (latest.p2vx - b2.vx) * 0.25;
+              b2.vz += (latest.p2vz - b2.vz) * 0.25;
             }
           }
         }
@@ -1784,7 +1809,7 @@ export function SumoArenaModal({
     };
 
     let lastBgSumoMs = performance.now();
-    const disposeBgSumo = createBackgroundHostTicker((bgNowMs) => {
+    roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
       if (!isBotMatchRef.current && mySideRef.current === 'p1' && modeStateRef.current === 'fighting') {
         const bgDt = Math.min(0.05, Math.max(0.016, (bgNowMs - lastBgSumoMs) / 1000));
         lastBgSumoMs = bgNowMs;
@@ -1796,7 +1821,7 @@ export function SumoArenaModal({
 
     return () => {
       cancelAnimationFrame(frameId);
-      disposeBgSumo();
+      roomCtrlRef.current?.setBackgroundHostTick(null);
       window.removeEventListener('resize', onResize);
       disposeObject3D(scene);
       bgTex.dispose();
@@ -2097,8 +2122,9 @@ export function SumoArenaModal({
 
           {modeState === 'waiting_pvp' && (
             <div className="rounded-2xl border-2 border-amber-400/60 bg-slate-900/95 p-5 text-center space-y-4">
-              <div className="text-xs font-black text-amber-300 uppercase tracking-widest">
-                ห้องประลองซูโม่ #{roomCode}
+              <div className="flex items-center justify-center gap-2 text-xs font-black text-amber-300 uppercase tracking-widest">
+                <span>ห้องประลองซูโม่ #{roomCode}</span>
+                <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
               </div>
               <div className="grid grid-cols-3 items-center gap-2 max-w-md mx-auto">
                 <div className="p-3 rounded-xl bg-slate-950 border border-amber-400/50">
@@ -2159,11 +2185,14 @@ export function SumoArenaModal({
                   </div>
                 </div>
 
-                <div className="text-center shrink-0 px-2">
+                <div className="text-center shrink-0 px-2 flex flex-col items-center gap-0.5">
                   <div className="text-[10px] font-black text-amber-400">ยกที่ {roundNumber} (2 ใน 3)</div>
                   <div className="font-black text-sm text-white">
                     {roundScore.p1} - {roundScore.p2}
                   </div>
+                  {!isBotMatch && (
+                    <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 min-w-0 text-right">

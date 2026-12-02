@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import {
+  hideFloatingTag,
+  projectAndPositionFloatingTag,
+} from '@/engine/scene/floating_tag_utils';
 import type {
   FestivalFrameContext,
   FestivalSceneContext,
@@ -35,16 +39,16 @@ function buildWishTagHtml(item: KrathongItem, isMine: boolean): string {
   const safeCaption = escapeHtml(item.caption || '');
   if (isMine) {
     return `
-      <div class="rounded-2xl bg-gradient-to-r from-amber-950/95 via-rose-950/95 to-indigo-950/95 border-2 border-amber-300 px-2.5 py-1 shadow-[0_3px_12px_rgba(251,191,36,0.55)] text-center max-w-[210px]">
-        <div class="text-[9.5px] font-black text-amber-300 truncate">🪷 กระทงของคุณ • ${safeEmoji} ${safeName}</div>
-        ${safeCaption ? `<div class="text-[10.5px] font-bold text-white truncate">“${safeCaption}”</div>` : ''}
+      <div class="player-tag-pill player-tag-pill--me flex-col gap-0 rounded-xl px-2 py-0.5 text-center max-w-[190px]">
+        <div class="text-[10px] font-extrabold text-[#9a5b13] truncate">🪷 กระทงของคุณ • ${safeEmoji} ${safeName}</div>
+        ${safeCaption ? `<div class="text-[11px] font-bold text-[#3b2a1e] truncate">“${safeCaption}”</div>` : ''}
       </div>
     `;
   }
   return `
-    <div class="rounded-2xl bg-slate-950/85 border border-amber-300/55 px-2.5 py-0.5 shadow-md text-center max-w-[195px]">
-      <div class="text-[9px] font-extrabold text-amber-200 truncate">${safeEmoji} ${safeName}</div>
-      ${safeCaption ? `<div class="text-[10px] font-semibold text-amber-50/95 truncate">“${safeCaption}”</div>` : ''}
+    <div class="player-tag-pill player-tag-pill--mini flex-col gap-0 rounded-xl px-2 py-0.5 text-center max-w-[175px]">
+      <div class="text-[10px] font-bold text-[#7c5c43] truncate">${safeEmoji} ${safeName}</div>
+      ${safeCaption ? `<div class="text-[10.5px] font-semibold text-[#3b2a1e] truncate">“${safeCaption}”</div>` : ''}
     </div>
   `;
 }
@@ -94,12 +98,13 @@ export function createLoyKrathongSceneController(
         camera,
         viewportWidth,
         viewportHeight,
+        minVisibleY = 0,
       } = frame;
 
       krathongSceneGroup.visible = isVisible;
       if (!isVisible) {
         activeKrathongMap.forEach((entry) => {
-          entry.tagEl.style.opacity = '0';
+          hideFloatingTag(entry.tagEl);
         });
         return;
       }
@@ -219,28 +224,25 @@ export function createLoyKrathongSceneController(
         );
         const showLabel = isMine || isFocused || camDist < maxTagDist;
         if (showLabel) {
-          tempProjVec.set(kx, ky + 1.18, kz);
-          tempProjVec.project(camera);
-          if (tempProjVec.z < 1) {
-            tagEl.style.setProperty(
-              '--tag-x',
-              `${((tempProjVec.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-            );
-            tagEl.style.setProperty(
-              '--tag-y',
-              `${((-tempProjVec.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-            );
-            const distAlpha =
-              isMine || isFocused
-                ? 1
-                : Math.max(0, Math.min(1, (maxTagDist - camDist) / 10));
-            tagEl.style.opacity = distAlpha.toFixed(2);
-            tagEl.style.zIndex = isFocused ? '98' : isMine ? '90' : '18';
-          } else {
-            tagEl.style.opacity = '0';
-          }
+          const distAlpha =
+            isMine || isFocused
+              ? 1
+              : Math.max(0, Math.min(1, (maxTagDist - camDist) / 10));
+          projectAndPositionFloatingTag({
+            tagEl,
+            worldX: kx,
+            worldY: ky + 1.18,
+            worldZ: kz,
+            camera,
+            viewportWidth,
+            viewportHeight,
+            minVisibleY,
+            visibleOpacity: distAlpha.toFixed(2),
+            zIndexOverride: isFocused ? 98 : isMine ? 90 : 18,
+            tempVec: tempProjVec,
+          });
         } else {
-          tagEl.style.opacity = '0';
+          hideFloatingTag(tagEl);
         }
       });
     },

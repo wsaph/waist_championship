@@ -62,6 +62,68 @@ export interface PublicIslandHouse {
   plotIndex: number;
 }
 
+export type VacantPlotKind = 'ready_built' | 'empty_lot';
+
+export interface VacantPlotMeta {
+  plotIndex: number;
+  plotNumber: number;
+  kind: VacantPlotKind;
+  roofColor: string;
+  wallColor: string;
+  label: string;
+}
+
+export const STARTER_VILLAGE_PLOT_COUNT = 4;
+export const MIN_VACANT_VILLAGE_PLOTS = 2;
+
+const READY_BUILT_PLOT_PRESETS: ReadonlyArray<{ roofColor: string; wallColor: string }> = [
+  { roofColor: '#9a3412', wallColor: '#fef3c7' },
+  { roofColor: '#0f766e', wallColor: '#fffbeb' },
+];
+
+export function getVacantPlotMeta(plotIndex: number): VacantPlotMeta {
+  const safeIdx = Math.max(0, Math.floor(plotIndex));
+  const preset = READY_BUILT_PLOT_PRESETS[safeIdx];
+  if (preset) {
+    return {
+      plotIndex: safeIdx,
+      plotNumber: safeIdx + 1,
+      kind: 'ready_built',
+      roofColor: preset.roofColor,
+      wallColor: preset.wallColor,
+      label: `บ้านพร้อมอยู่ แปลง #${safeIdx + 1}`,
+    };
+  }
+  return {
+    plotIndex: safeIdx,
+    plotNumber: safeIdx + 1,
+    kind: 'empty_lot',
+    roofColor: '#9a3412',
+    wallColor: '#fef3c7',
+    label: `ที่ดินว่าง แปลง #${safeIdx + 1}`,
+  };
+}
+
+export function computeVillageTotalPlotCount(
+  occupiedPlotIndices: readonly number[],
+  minInitialPlots = STARTER_VILLAGE_PLOT_COUNT,
+  minVacantPlots = MIN_VACANT_VILLAGE_PLOTS
+): number {
+  const validOccupied = new Set<number>();
+  let maxOccupied = -1;
+  for (const raw of occupiedPlotIndices) {
+    if (Number.isInteger(raw) && raw >= 0) {
+      validOccupied.add(raw);
+      if (raw > maxOccupied) maxOccupied = raw;
+    }
+  }
+  let total = Math.max(minInitialPlots, maxOccupied + 1);
+  while (total - validOccupied.size < minVacantPlots) {
+    total += 1;
+  }
+  return total;
+}
+
 export interface HousePlacementRecord {
   id?: number;
   itemId: string;
@@ -87,39 +149,39 @@ export const HOUSE_TIERS: readonly HouseTierDef[] = [
   {
     tier: 1,
     id: 'tier_1_cabin',
-    name: 'กระท่อมไม้ฮอกไกโด',
+    name: 'กระท่อมไม้โอตารุ',
     shortName: 'กระท่อมไม้ Lv.1',
     icon: '🏡',
-    cost: 500,
-    gridSize: 6,
-    maxPlacements: 14,
-    desc: 'กระท่อมไม้อบอุ่นหลังคาหิมะ พื้นที่ห้อง 6×6 ช่อง พร้อมเฟอร์นิเจอร์เริ่มต้นฟรี 2 ชิ้น!',
+    cost: 1500,
+    gridSize: 8,
+    maxPlacements: 18,
+    desc: 'กระท่อมไม้โอตารุหลังคาหิมะหนานุ่มพร้อมปล่องไฟอิฐ พื้นที่ห้อง 8×8 ช่อง และเฟอร์นิเจอร์เริ่มต้นฟรี 2 ชิ้น!',
     defaultRoofColor: '#9a3412',
     defaultWallColor: '#fef3c7',
   },
   {
     tier: 2,
     id: 'tier_2_chalet',
-    name: 'บ้านชาเล่ต์สองชั้น',
-    shortName: 'บ้านชาเล่ต์ Lv.2',
+    name: 'บ้านพักตากอากาศ',
+    shortName: 'บ้านพักตากอากาศ Lv.2',
     icon: '🏘️',
-    cost: 1200,
-    gridSize: 8,
-    maxPlacements: 24,
-    desc: 'บ้านไม้สองชั้นสไตล์สวิส-ฮอกไกโดพร้อมระเบียงและปล่องไฟ ขยายพื้นที่ห้องเป็น 8×8 ช่อง!',
+    cost: 4000,
+    gridSize: 10,
+    maxPlacements: 28,
+    desc: 'บ้านพักตากอากาศฮอกไกโดพร้อมระเบียงไม้ มุขหน้าต่างยื่น และโคมไฟคู่ ขยายพื้นที่ห้องเป็น 10×10 ช่อง!',
     defaultRoofColor: '#1d4ed8',
     defaultWallColor: '#fffbeb',
   },
   {
     tier: 3,
     id: 'tier_3_manor',
-    name: 'คฤหาสน์คริสตัลหรู',
-    shortName: 'คฤหาสน์ Lv.3',
+    name: 'คฤหาสน์ออนเซ็น',
+    shortName: 'คฤหาสน์ออนเซ็น Lv.3',
     icon: '🏰',
-    cost: 2500,
-    gridSize: 10,
-    maxPlacements: 36,
-    desc: 'คฤหาสน์หอคอยคู่ประดับโคมไฟทองคำสุดอลังการ ขยายพื้นที่ห้องกว้างสะใจ 10×10 ช่อง!',
+    cost: 10000,
+    gridSize: 12,
+    maxPlacements: 42,
+    desc: 'คฤหาสน์ไม้รีสอร์ต 2 ชั้น หลังคาหิมะซ้อน 2 ชั้นพร้อมบ่อออนเซ็นส่วนตัวด้านข้าง ขยายพื้นที่ห้องเป็น 12×12 ช่อง!',
     defaultRoofColor: '#6d28d9',
     defaultWallColor: '#f8fafc',
   },

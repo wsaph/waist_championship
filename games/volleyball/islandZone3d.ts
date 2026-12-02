@@ -1,24 +1,31 @@
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
+import { convertGroupToStylizedToon, setMaterialOutline } from '@/engine/scene/toon_art_system';
 import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createVolleyballIslandZone(
   ctx: GameIslandZoneContext
 ): GameIslandZoneInstance {
-  const rawVbZ = -10.5;
+  const ov = ctx.zoneOverrides?.volleyball;
+  const rawVbZ = ov ? ov.z : -10.5;
   const vbCourtPos = new THREE.Vector3(
-    ctx.sportsPlazaX,
+    ov ? ov.x : ctx.sportsPlazaX,
     0.08,
-    Math.max(-(ctx.islandD / 2 - 6.2), Math.min(ctx.islandD / 2 - 6.2, rawVbZ))
+    ov ? rawVbZ : Math.max(-(ctx.islandD / 2 - 6.2), Math.min(ctx.islandD / 2 - 6.2, rawVbZ))
   );
   const vbCourtGroup = new THREE.Group();
   vbCourtGroup.position.copy(vbCourtPos);
+  if (ov && (ov.scaleX || ov.scaleY || ov.scaleZ)) {
+    vbCourtGroup.scale.set(ov.scaleX ?? 1, ov.scaleY ?? 1, ov.scaleZ ?? 1);
+  }
 
   const vbSandPad = new THREE.Mesh(
     new THREE.BoxGeometry(13.6, 0.14, 8.6),
     new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.75 })
   );
+  setMaterialOutline(vbSandPad.material, false);
   vbSandPad.position.y = 0.07;
   vbSandPad.receiveShadow = true;
   vbCourtGroup.add(vbSandPad);
@@ -196,6 +203,7 @@ export function createVolleyballIslandZone(
   vbMascotBall.position.set(0, 3.85, 0);
   vbMascotBall.castShadow = true;
   vbCourtGroup.add(vbMascotBall);
+  convertGroupToStylizedToon(vbCourtGroup, { outline: true });
 
   const actorShowcase = createIslandActorShowcaseController(
     vbCourtGroup,
@@ -231,8 +239,8 @@ export function createVolleyballIslandZone(
     gameId: 'volleyball',
     group: vbCourtGroup,
     position: vbCourtPos,
-    proximityRadius: 6.8,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight }) => {
+    proximityRadius: ov?.proximityRadius ?? 6.8,
+    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveVb = ctx.getLiveLobby('volleyball');
       const is2v2 = (liveVb?.mode || '2v2') === '2v2';
 
@@ -272,20 +280,20 @@ export function createVolleyballIslandZone(
         renderedTagSig = nextTagSig;
         if (liveVb?.status === 'started') {
           vbCourtTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 text-white border-2 border-amber-200 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🔒 กำลังแข่ง ${(liveVb.mode || '2v2').toUpperCase()} (${liveVb.scoreLeft ?? 0} : ${liveVb.scoreRight ?? 0}) • ล็อกทีละ 1 รอบ (คลิกดูผู้เล่นในสนาม!)
+            <div class="player-tag-pill player-tag-pill--live">
+              🔒 🏐 วอลเลย์บอล ${liveVb.scoreLeft ?? 0}:${liveVb.scoreRight ?? 0}<span class="tag-detail"> • ${(liveVb.mode || '2v2').toUpperCase()} คลิกดู!</span>
             </div>
           `;
         } else if (liveVb?.status === 'waiting') {
           vbCourtTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-emerald-300 via-amber-200 to-cyan-300 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🟢 ห้องรอวอลเลย์บอล ${(liveVb.mode || '2v2').toUpperCase()} (${liveVb.count}/${liveVb.max} คน) • เดินเข้าคอร์ทเพื่อร่วมตี้!
+            <div class="player-tag-pill player-tag-pill--waiting">
+              🟢 🏐 วอลเลย์บอล (${liveVb.count}/${liveVb.max})<span class="tag-detail"> • ${(liveVb.mode || '2v2').toUpperCase()} ร่วมตี้!</span>
             </div>
           `;
         } else {
           vbCourtTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-sky-300 via-cyan-200 to-blue-400 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🏐❄️ สนามวอลเลย์บอลหิมะฮอกไกโด (เดินเข้าคอร์ทเพื่อเข้าห้องรอ 1v1 / 2v2!)
+            <div class="player-tag-pill">
+              🏐 วอลเลย์บอล<span class="tag-detail"> • หิมะ 1v1/2v2</span>
             </div>
           `;
         }
@@ -328,23 +336,42 @@ export function createVolleyballIslandZone(
         });
       }
 
-      tempProj.set(vbCourtPos.x, vbCourtPos.y + 5.1, vbCourtPos.z);
-      tempProj.project(camera);
-      if (tempProj.z < 1) {
-        vbCourtTagEl.style.setProperty(
-          '--tag-x',
-          `${((tempProj.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-        );
-        vbCourtTagEl.style.setProperty(
-          '--tag-y',
-          `${((-tempProj.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-        );
-        vbCourtTagEl.style.opacity = '1';
+      const vbTagY = vbCourtPos.y + 5.1 * (ov?.scaleY ?? 1);
+      if (tagLayout) {
+        const isLive = Boolean(liveVb && (liveVb.status === 'started' || liveVb.status === 'waiting'));
+        tagLayout.submit({
+          el: vbCourtTagEl,
+          worldX: vbCourtPos.x,
+          worldY: vbTagY,
+          worldZ: vbCourtPos.z,
+          category: isLive ? 'sports_live' : 'sports',
+          fullWidth: 185,
+          compactWidth: 112,
+          height: 28,
+          nearWalkerRadius: 12,
+        });
       } else {
-        vbCourtTagEl.style.opacity = '0';
+        projectAndPositionFloatingTag({
+          tagEl: vbCourtTagEl,
+          worldX: vbCourtPos.x,
+          worldY: vbTagY,
+          worldZ: vbCourtPos.z,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          minVisibleY,
+          tempVec: tempProj,
+        });
       }
 
-      actorShowcase.projectLabels(vbCourtPos, camera, viewportWidth, viewportHeight, 2.25);
+      actorShowcase.projectLabels(
+        vbCourtPos,
+        camera,
+        viewportWidth,
+        viewportHeight,
+        2.25,
+        minVisibleY
+      );
     },
     dispose: () => {
       actorShowcase.dispose();

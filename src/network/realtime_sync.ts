@@ -1,18 +1,26 @@
 import {
+  awaitPendingChannelRemoval,
   createDedicatedRoomSupabaseClient,
   createLocalBroadcastBus,
+  disconnectSharedSocketIfIdle,
   getRealtimeSupabaseClient,
+  getSharedSupabaseClient,
   isSupabaseConfigured,
+  removeSharedChannel,
   type LocalBroadcastBusHandle,
   type RealtimeChannel,
   type SupabaseClient,
 } from '@/network/supabase_client';
 import {
+  HOST_PING_BUCKET_MS,
   HOST_YIELD_DELAY_MS,
   LIVE_LOBBY_EXPIRY_MS,
+  compareHostCandidates,
+  detectIsDesktopDevice,
   generateRoomCode,
   resolveLobbyPresence,
   resolvePenaltyLobbyPresence,
+  type BaseHostCandidate,
   type FootballLobbyMode,
   type PenaltyPresenceMember,
   type PenaltyResolvedLobby,
@@ -23,21 +31,49 @@ import {
   type StartMatchPacket,
 } from '@/network/room_presence';
 import {
+  AdaptiveDelayController,
   ClientStateInterpolator,
+  DEFAULT_ADAPTIVE_INTERP_DELAY_MS,
+  DEFAULT_INPUT_HISTORY_MAX,
+  DEFAULT_SNAPSHOT_RING_SIZE,
   FOOTBALL_BROADCAST_INTERVAL_MS,
   FootballStateInterpolator,
   HOST_BROADCAST_HZ,
   HOST_BROADCAST_INTERVAL_MS,
+  ISLAND_MOVE_BROADCAST_INTERVAL_MS,
+  InputHistoryBuffer,
   IslandEntityInterpolator,
+  MAX_ADAPTIVE_INTERP_DELAY_MS,
+  MIN_ADAPTIVE_INTERP_DELAY_MS,
+  SnapshotRingBuffer,
+  computeHelloReplyJitterMs,
+  decodeCompactIslandMove,
+  encodeCompactIslandMove,
   lerpAngleRad,
   lerpScalar,
   packNetState,
   serializeFootballSnapshot,
+  shouldSendIslandMoveBroadcast,
+  type AdaptiveDelayMetrics,
+  type BufferedInputEntry,
   type FootballCompactPlayerSnap,
   type FootballNetSnapshot,
   type NetPlayerSnapshot,
   type NetStateSnapshot,
+  type SnapshotBracket,
 } from '@/network/state_interpolator';
+import {
+  BaseRoomController,
+  ROOM_HEARTBEAT_INTERVAL_MS,
+  ROOM_PING_INTERVAL_MS,
+  WATCHDOG_BASE_DELAY_MS,
+  WATCHDOG_MAX_DELAY_MS,
+  type BaseRoomControllerOptions,
+  type BaseRoomMember,
+  type RoomHeartbeatPacket,
+  type RoomNetworkMetrics,
+  type RoomPingQuality,
+} from '@/network/base_room_controller';
 import type { GameMode, PlayerInput, PlayerSlot } from '@/engine/physics/volleyball_2d_physics';
 import type {
   KeeperLockChoice,
@@ -48,28 +84,54 @@ import type {
 import type { FootballSlotId, TeamControlInput } from '@/engine/physics/soccer_3v3_physics';
 
 export {
+  awaitPendingChannelRemoval,
   createDedicatedRoomSupabaseClient,
   createLocalBroadcastBus,
+  disconnectSharedSocketIfIdle,
   getRealtimeSupabaseClient,
+  getSharedSupabaseClient,
   isSupabaseConfigured,
+  removeSharedChannel,
+  HOST_PING_BUCKET_MS,
   HOST_YIELD_DELAY_MS,
   LIVE_LOBBY_EXPIRY_MS,
+  compareHostCandidates,
+  detectIsDesktopDevice,
   generateRoomCode,
   resolveLobbyPresence,
   resolvePenaltyLobbyPresence,
+  AdaptiveDelayController,
   ClientStateInterpolator,
+  DEFAULT_ADAPTIVE_INTERP_DELAY_MS,
+  DEFAULT_INPUT_HISTORY_MAX,
+  DEFAULT_SNAPSHOT_RING_SIZE,
   FOOTBALL_BROADCAST_INTERVAL_MS,
   FootballStateInterpolator,
   HOST_BROADCAST_HZ,
   HOST_BROADCAST_INTERVAL_MS,
+  ISLAND_MOVE_BROADCAST_INTERVAL_MS,
+  InputHistoryBuffer,
   IslandEntityInterpolator,
+  MAX_ADAPTIVE_INTERP_DELAY_MS,
+  MIN_ADAPTIVE_INTERP_DELAY_MS,
+  SnapshotRingBuffer,
+  computeHelloReplyJitterMs,
+  decodeCompactIslandMove,
+  encodeCompactIslandMove,
   lerpAngleRad,
   lerpScalar,
   packNetState,
   serializeFootballSnapshot,
+  shouldSendIslandMoveBroadcast,
+  BaseRoomController,
+  ROOM_HEARTBEAT_INTERVAL_MS,
+  ROOM_PING_INTERVAL_MS,
+  WATCHDOG_BASE_DELAY_MS,
+  WATCHDOG_MAX_DELAY_MS,
   type LocalBroadcastBusHandle,
   type RealtimeChannel,
   type SupabaseClient,
+  type BaseHostCandidate,
   type FootballLobbyMode,
   type PenaltyPresenceMember,
   type PenaltyResolvedLobby,
@@ -78,10 +140,18 @@ export {
   type ResolvedLobbyState,
   type RoomConfigPacket,
   type StartMatchPacket,
+  type AdaptiveDelayMetrics,
+  type BufferedInputEntry,
   type FootballCompactPlayerSnap,
   type FootballNetSnapshot,
   type NetPlayerSnapshot,
   type NetStateSnapshot,
+  type SnapshotBracket,
+  type BaseRoomControllerOptions,
+  type BaseRoomMember,
+  type RoomHeartbeatPacket,
+  type RoomNetworkMetrics,
+  type RoomPingQuality,
 };
 
 export const STALE_GUEST_INPUT_MS = 2800;
@@ -186,32 +256,52 @@ export interface RoomCallbacks {
   onGuestInput: (pkt: GuestInputPacket) => void;
   onStateSnapshot: (snap: NetStateSnapshot) => void;
   onConnectionStatus?: (connected: boolean, transport: 'supabase' | 'local_tab') => void;
+  onPingUpdate?: (metrics: RoomNetworkMetrics) => void;
 }
 
 /**
- * Dual-layer Island Realtime Sync (`BroadcastChannel('waist-arena-live')` + Supabase `waist-arena-live`).
- * Decouples WebSocket / BroadcastChannel lifecycle, idle sleep/wake, and cleanup from React UI.
+ * Dual-layer Island Realtime Sync (`BroadcastChannel('waist-arena-local-sync')` + Singleton Supabase `waist-arena-live`).
+ * Decouples WebSocket multiplexing, BroadcastChannel lifecycle, mini-game-safe idle sleep/wake,
+ * hello reply jitter, and safe `removeChannel(channel)` teardown from React UI.
  */
 export interface ArenaRealtimeSyncOptions {
   channelName?: string;
+  localChannelName?: string;
   clientInstanceId: string;
   events: readonly string[];
   onEvent: (event: string, payload: Record<string, unknown>) => void;
-  onHelloRequest?: (sendDirect: (event: string, payload: Record<string, unknown>) => void) => void;
-  onSubscribed?: (sendDirect: (event: string, payload: Record<string, unknown>) => void) => void;
+  onHelloRequest?: (
+    sendDirect: (
+      event: string,
+      payload: Record<string, unknown>,
+      opts?: { omitSenderTag?: boolean }
+    ) => void
+  ) => void;
+  onSubscribed?: (
+    sendDirect: (
+      event: string,
+      payload: Record<string, unknown>,
+      opts?: { omitSenderTag?: boolean }
+    ) => void
+  ) => void;
+  onSubscriptionChange?: (subscribed: boolean) => void;
+  shouldAllowSleep?: () => boolean;
+  helloReplyJitter?: boolean;
+  supabaseClientProvider?: () => SupabaseClient | null;
 }
 
 export class ArenaRealtimeSync {
   private readonly channelName: string;
+  private readonly localChannelName: string;
   private readonly clientInstanceId: string;
   private readonly events: readonly string[];
   private readonly onEvent: (event: string, payload: Record<string, unknown>) => void;
-  private readonly onHelloRequest?: (
-    sendDirect: (event: string, payload: Record<string, unknown>) => void
-  ) => void;
-  private readonly onSubscribed?: (
-    sendDirect: (event: string, payload: Record<string, unknown>) => void
-  ) => void;
+  private readonly onHelloRequest?: ArenaRealtimeSyncOptions['onHelloRequest'];
+  private readonly onSubscribed?: ArenaRealtimeSyncOptions['onSubscribed'];
+  private readonly onSubscriptionChange?: (subscribed: boolean) => void;
+  private readonly shouldAllowSleep?: () => boolean;
+  private readonly helloReplyJitter: boolean;
+  private readonly getSupabaseClient: () => SupabaseClient | null;
 
   private localBus: LocalBroadcastBusHandle<{
     event?: string;
@@ -222,20 +312,27 @@ export class ArenaRealtimeSync {
   private subscribed = false;
   private sleeping = false;
   private destroyed = false;
+  private connectEpoch = 0;
+  private helloReplyTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: ArenaRealtimeSyncOptions) {
     this.channelName = options.channelName ?? 'waist-arena-live';
+    this.localChannelName = options.localChannelName ?? 'waist-arena-local-sync';
     this.clientInstanceId = options.clientInstanceId;
     this.events = options.events;
     this.onEvent = options.onEvent;
     this.onHelloRequest = options.onHelloRequest;
     this.onSubscribed = options.onSubscribed;
+    this.onSubscriptionChange = options.onSubscriptionChange;
+    this.shouldAllowSleep = options.shouldAllowSleep;
+    this.helloReplyJitter = options.helloReplyJitter ?? true;
+    this.getSupabaseClient = options.supabaseClientProvider ?? getSharedSupabaseClient;
   }
 
   connect(): void {
     if (this.destroyed) return;
     if (!this.localBus) {
-      this.localBus = createLocalBroadcastBus(this.channelName, (msg) => {
+      this.localBus = createLocalBroadcastBus(this.localChannelName, (msg) => {
         if (this.destroyed || !msg?.event) return;
         const payload = (msg.payload ?? {}) as Record<string, unknown>;
         if (payload._senderInstance === this.clientInstanceId) return;
@@ -246,46 +343,73 @@ export class ArenaRealtimeSync {
   }
 
   connectRemote(): void {
-    if (this.destroyed || this.sb || this.channel) return;
-    const sb = createDedicatedRoomSupabaseClient(40);
+    if (this.destroyed || this.channel || this.sb) return;
+    const sb = this.getSupabaseClient();
     if (!sb) return;
 
     this.sleeping = false;
     this.sb = sb;
-    const ch = sb.channel(this.channelName, {
-      config: { broadcast: { self: false, ack: false } },
-    });
+    const epoch = ++this.connectEpoch;
 
-    const uniqueEvents = new Set<string>(this.events);
-    for (const evName of uniqueEvents) {
-      if (evName === 'hello') continue;
-      ch.on('broadcast', { event: evName }, ({ payload }) => {
-        if (this.destroyed || !payload) return;
-        const data = payload as Record<string, unknown>;
-        if (data._senderInstance === this.clientInstanceId) return;
-        this.onEvent(evName, data);
+    const attachChannel = () => {
+      if (this.destroyed || epoch !== this.connectEpoch || this.channel) return;
+
+      const ch = sb.channel(this.channelName, {
+        config: { broadcast: { self: false, ack: false } },
       });
-    }
 
-    ch.on('broadcast', { event: 'hello' }, () => {
-      if (this.destroyed || !this.channel) return;
-      this.onHelloRequest?.((ev, pl) => this.sendRemoteOnly(ev, pl));
-    });
-
-    this.channel = ch;
-    ch.subscribe((status) => {
-      if (this.destroyed || this.channel !== ch) return;
-      this.subscribed = status === 'SUBSCRIBED';
-      if (this.subscribed) {
-        this.sendRemoteOnly('hello', {});
-        this.onSubscribed?.((ev, pl) => this.sendRemoteOnly(ev, pl));
+      const uniqueEvents = new Set<string>(this.events);
+      for (const evName of uniqueEvents) {
+        if (evName === 'hello') continue;
+        ch.on('broadcast', { event: evName }, ({ payload }) => {
+          if (this.destroyed || !payload) return;
+          const data = payload as Record<string, unknown>;
+          if (data._senderInstance === this.clientInstanceId) return;
+          this.onEvent(evName, data);
+        });
       }
-    });
+
+      ch.on('broadcast', { event: 'hello' }, () => {
+        if (this.destroyed || !this.channel || !this.onHelloRequest) return;
+        const dispatchReply = () => {
+          this.helloReplyTimer = null;
+          if (this.destroyed || !this.channel || !this.subscribed) return;
+          this.onHelloRequest?.((ev, pl, opts) => this.sendRemoteOnly(ev, pl, opts));
+        };
+        if (!this.helloReplyJitter) {
+          dispatchReply();
+          return;
+        }
+        if (this.helloReplyTimer !== null) return;
+        this.helloReplyTimer = setTimeout(dispatchReply, computeHelloReplyJitterMs());
+      });
+
+      this.channel = ch;
+      ch.subscribe((status) => {
+        if (this.destroyed || this.channel !== ch) return;
+        const nextSub = status === 'SUBSCRIBED';
+        if (this.subscribed !== nextSub) {
+          this.subscribed = nextSub;
+          this.onSubscriptionChange?.(nextSub);
+        }
+        if (nextSub) {
+          this.sendRemoteOnly('hello', {}, { omitSenderTag: true });
+          this.onSubscribed?.((ev, pl, opts) => this.sendRemoteOnly(ev, pl, opts));
+        }
+      });
+    };
+
+    void awaitPendingChannelRemoval(this.channelName).then(attachChannel);
   }
 
-  sleepRemote(): void {
+  sleepRemote(): boolean {
+    if (this.destroyed) return false;
+    if (this.shouldAllowSleep && !this.shouldAllowSleep()) {
+      return false;
+    }
     this.sleeping = true;
     this.disconnectRemote();
+    return true;
   }
 
   wakeRemote(): void {
@@ -303,40 +427,72 @@ export class ArenaRealtimeSync {
     return this.subscribed;
   }
 
-  sendRemoteOnly(event: string, payload: Record<string, unknown>): void {
-    if (this.destroyed || !this.channel || !this.subscribed) return;
-    this.channel.send({
-      type: 'broadcast',
+  sendLocalOnly(event: string, payload: Record<string, unknown>): void {
+    if (this.destroyed) return;
+    this.localBus?.post({
       event,
       payload: { ...payload, _senderInstance: this.clientInstanceId },
     });
   }
 
-  broadcast(event: string, payload: Record<string, unknown>): void {
+  sendRemoteOnly(
+    event: string,
+    payload: Record<string, unknown>,
+    opts?: { omitSenderTag?: boolean }
+  ): void {
+    if (this.destroyed || !this.channel || !this.subscribed) return;
+    const wirePayload = opts?.omitSenderTag
+      ? payload
+      : { ...payload, _senderInstance: this.clientInstanceId };
+    this.channel.send({
+      type: 'broadcast',
+      event,
+      payload: wirePayload,
+    });
+  }
+
+  broadcast(
+    event: string,
+    payload: Record<string, unknown>,
+    opts?: { omitSenderTagOnRemote?: boolean }
+  ): void {
     if (this.destroyed) return;
-    const tagged = { ...payload, _senderInstance: this.clientInstanceId };
-    this.localBus?.post({ event, payload: tagged });
+    const localTagged = { ...payload, _senderInstance: this.clientInstanceId };
+    this.localBus?.post({ event, payload: localTagged });
     if (this.channel && this.subscribed) {
       this.channel.send({
         type: 'broadcast',
         event,
-        payload: tagged,
+        payload: opts?.omitSenderTagOnRemote ? payload : localTagged,
       });
     }
   }
 
+  private clearHelloReplyTimer(): void {
+    if (this.helloReplyTimer !== null) {
+      clearTimeout(this.helloReplyTimer);
+      this.helloReplyTimer = null;
+    }
+  }
+
   private disconnectRemote(): void {
+    this.connectEpoch++;
+    this.clearHelloReplyTimer();
+    const wasSub = this.subscribed;
     this.subscribed = false;
+    if (wasSub) {
+      this.onSubscriptionChange?.(false);
+    }
     const oldSb = this.sb;
     const oldCh = this.channel;
     this.sb = null;
     this.channel = null;
     if (oldSb && oldCh) {
-      void oldSb.removeChannel(oldCh).finally(() => {
-        oldSb.realtime.disconnect();
+      void removeSharedChannel(oldSb, oldCh).finally(() => {
+        disconnectSharedSocketIfIdle(oldSb);
       });
     } else if (oldSb) {
-      oldSb.realtime.disconnect();
+      disconnectSharedSocketIfIdle(oldSb);
     }
   }
 
@@ -349,25 +505,26 @@ export class ArenaRealtimeSync {
   }
 }
 
+const VOLLEYBALL_2D_EVENTS = [
+  'room_cfg',
+  'start_match',
+  'back_to_lobby',
+  'guest_input',
+  'state_sync',
+] as const;
+
 /**
- * Manages Supabase Realtime Channel (Presence + Broadcast) for 2D Volleyball 4-digit Room Codes,
- * plus automatic `BroadcastChannel` fallback when testing across local tabs without Supabase keys.
+ * 2D Volleyball Room Controller backed by unified `BaseRoomController`:
+ * inherits Singleton WebSocket multiplexing, Presence, Smart Host Election, Auto Host Migration (1.5s),
+ * Live Ping/Jitter (4s), Background Host Ticker, Lightweight Heartbeat, and Watchdog Reconnect.
  */
 export class VolleyballRoomController {
   readonly roomCode: string;
   readonly clientId: string;
-  private me: PresencePlayer;
   private mode: GameMode;
   private callbacks: RoomCallbacks;
-  private sb: SupabaseClient | null = null;
-  private channel: RealtimeChannel | null = null;
-  private channelSubscribed = false;
-  private broadcastPeers = new Map<string, PresencePlayer>();
-  private localBc: BroadcastChannel | null = null;
-  private localPeers = new Map<string, { member: PresencePlayer; seenAt: number }>();
-  private localHeartbeatIv: ReturnType<typeof setInterval> | null = null;
-  private knownOnline = new Map<string, PresencePlayer>();
-  private currentHostId: string | null = null;
+  private base: BaseRoomController<PresencePlayer>;
+  private lastKnownHostId: string | null = null;
   private lastSentInput: PlayerInput = {
     left: false,
     right: false,
@@ -378,8 +535,6 @@ export class VolleyballRoomController {
   private lastInputSlot: PlayerSlot = 'P1';
   private idleEchoTimer: ReturnType<typeof setTimeout> | null = null;
   private keepaliveIv: ReturnType<typeof setInterval> | null = null;
-  private hideYieldTimer: ReturnType<typeof setTimeout> | null = null;
-  private cleanupVisListener: (() => void) | null = null;
   private inputSeq = 0;
   private destroyed = false;
 
@@ -388,422 +543,131 @@ export class VolleyballRoomController {
     initialMode: GameMode;
     me: Omit<PresencePlayer, 'joinedAt' | 'slotUpdatedAt'>;
     callbacks: RoomCallbacks;
+    isMatchActive?: () => boolean;
+    getRoomStatus?: () => string;
   }) {
     this.roomCode = opts.roomCode.trim();
     this.clientId = opts.me.clientId;
     this.mode = opts.initialMode;
     this.callbacks = opts.callbacks;
     const now = Date.now();
-    this.me = {
+    const initialMe: PresencePlayer = {
       ...opts.me,
       joinedAt: now,
       slotUpdatedAt: now,
     };
-    this.knownOnline.set(this.clientId, this.me);
-  }
 
-  connect(): void {
-    if (this.destroyed || this.channel || this.localBc) return;
-    const sb = createDedicatedRoomSupabaseClient();
-
-    if (sb) {
-      this.sb = sb;
-      const ch = sb.channel(`vb_room_${this.roomCode}`, {
-        config: {
-          presence: { key: this.clientId },
-          broadcast: { self: false, ack: false },
-        },
-      });
-
-      ch.on('presence', { event: 'sync' }, () => {
-        if (this.destroyed) return;
-        this.reconcileSupabasePresence(ch);
-      })
-        .on('presence', { event: 'join' }, () => {
-          if (this.destroyed) return;
-          this.reconcileSupabasePresence(ch);
-        })
-        .on('presence', { event: 'leave' }, ({ leftPresences }) => {
-          if (this.destroyed) return;
-          const leftArr = (leftPresences || []) as unknown as PresencePlayer[];
-          for (const lp of leftArr) {
-            if (lp?.clientId) this.broadcastPeers.delete(lp.clientId);
-          }
-          this.handlePresenceLeaves(leftArr, () => {
-            this.reconcileSupabasePresence(ch);
-          });
-        })
-        .on('broadcast', { event: 'peer_hello' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const p = payload as { member?: PresencePlayer; requestReply?: boolean };
-          if (p.member?.clientId && p.member.clientId !== this.clientId) {
-            this.broadcastPeers.set(p.member.clientId, p.member);
-            this.reconcileSupabasePresence(ch);
-            if (p.requestReply) {
-              this.sendBroadcast('peer_hello', { member: this.me, requestReply: false });
-              if (this.currentHostId === this.clientId) {
-                this.sendBroadcast('room_cfg', {
-                  mode: this.mode,
-                  hostClientId: this.clientId,
-                } satisfies RoomConfigPacket);
-              }
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_bye' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const cid = (payload as { clientId?: string }).clientId;
-          if (cid && cid !== this.clientId) {
-            const departed = this.knownOnline.get(cid) || this.broadcastPeers.get(cid);
-            this.broadcastPeers.delete(cid);
-            if (departed) {
-              this.handlePresenceLeaves([departed], () => this.reconcileSupabasePresence(ch));
-            }
-          }
-        })
-        .on('broadcast', { event: 'room_cfg' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const cfg = payload as RoomConfigPacket;
+    this.base = new BaseRoomController<PresencePlayer>({
+      roomCode: this.roomCode,
+      topic: `vb_room_${this.roomCode}`,
+      localChannelName: `vb_local_room_${this.roomCode}`,
+      localBusMode: 'fallback',
+      me: initialMe,
+      events: VOLLEYBALL_2D_EVENTS,
+      isMatchActive: opts.isMatchActive,
+      getRoomStatus: opts.getRoomStatus,
+      onMembersChange: (members, electedHostId) => {
+        const resolved = this.emitLobby(members, electedHostId);
+        if (resolved.hostClientId === this.clientId && members.length > 1) {
+          this.base.broadcast('room_cfg', {
+            mode: this.mode,
+            hostClientId: this.clientId,
+          } satisfies RoomConfigPacket);
+        }
+      },
+      onMemberLeft: (left, nextHostClientId, remaining) => {
+        const nextHostMember = nextHostClientId
+          ? remaining.find((m) => m.clientId === nextHostClientId)
+          : undefined;
+        const migratedTo =
+          this.lastKnownHostId === left.clientId && nextHostMember
+            ? nextHostMember.name
+            : undefined;
+        this.callbacks.onPlayerDisconnected(left, migratedTo);
+      },
+      onHostMigrated: (newHost) => {
+        this.callbacks.onHostMigrated(newHost.clientId, newHost.name);
+      },
+      onPeerHelloRequest: () => {
+        if (this.base.isHost()) {
+          this.base.broadcast('room_cfg', {
+            mode: this.mode,
+            hostClientId: this.clientId,
+          } satisfies RoomConfigPacket);
+        }
+      },
+      onEvent: (event, payload) => {
+        if (event === 'room_cfg') {
+          const cfg = payload as unknown as RoomConfigPacket;
           if (cfg.mode === '1v1' || cfg.mode === '2v2') {
             this.mode = cfg.mode;
-            this.emitLobby();
-          }
-        })
-        .on('broadcast', { event: 'host_yield' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const p = payload as { clientId?: string; isHidden?: boolean };
-          if (p.clientId && p.clientId !== this.clientId) {
-            const target = this.broadcastPeers.get(p.clientId) || this.knownOnline.get(p.clientId);
-            if (target) {
-              this.broadcastPeers.set(p.clientId, { ...target, isHidden: Boolean(p.isHidden) });
-              this.reconcileSupabasePresence(ch);
-            }
-          }
-        })
-        .on('broadcast', { event: 'start_match' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const pkt = payload as StartMatchPacket;
-          this.mode = pkt.mode;
-          this.callbacks.onMatchStart(pkt);
-        })
-        .on('broadcast', { event: 'back_to_lobby' }, () => {
-          if (this.destroyed) return;
-          this.callbacks.onReturnToLobby();
-        })
-        .on('broadcast', { event: 'guest_input' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          this.callbacks.onGuestInput(payload as GuestInputPacket);
-        })
-        .on('broadcast', { event: 'state_sync' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          this.callbacks.onStateSnapshot(payload as NetStateSnapshot);
-        })
-        .subscribe(async (status) => {
-          if (this.destroyed) return;
-          if (status === 'SUBSCRIBED') {
-            this.channelSubscribed = true;
-            this.callbacks.onConnectionStatus?.(true, 'supabase');
-            this.sendBroadcast('peer_hello', { member: this.me, requestReply: true });
-            await this.trackVbPresenceWithRetry(ch);
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            this.channelSubscribed = false;
-            this.callbacks.onConnectionStatus?.(false, 'supabase');
-          }
-        });
-
-      this.channel = ch;
-      this.emitLobby();
-    } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      const bc = new BroadcastChannel(`vb_local_room_${this.roomCode}`);
-      this.localPeers.set(this.clientId, { member: this.me, seenAt: Date.now() });
-      this.callbacks.onConnectionStatus?.(true, 'local_tab');
-
-      bc.onmessage = (ev) => {
-        if (this.destroyed || !ev.data) return;
-        const { event, payload } = ev.data as { event: string; payload: unknown };
-        if (event === 'presence_ping') {
-          const peer = payload as PresencePlayer;
-          if (peer?.clientId && peer.clientId !== this.clientId) {
-            const isNew = !this.localPeers.has(peer.clientId);
-            this.localPeers.set(peer.clientId, { member: peer, seenAt: Date.now() });
-            this.syncLocalPeers();
-            if (isNew && this.currentHostId === this.clientId) {
-              bc.postMessage({
-                event: 'room_cfg',
-                payload: { mode: this.mode, hostClientId: this.clientId },
-              });
-            }
-          }
-        } else if (event === 'presence_leave') {
-          const leftId = (payload as { clientId?: string })?.clientId;
-          if (leftId && this.localPeers.has(leftId)) {
-            const departed = this.localPeers.get(leftId)!.member;
-            this.localPeers.delete(leftId);
-            this.handlePresenceLeaves([departed], () => this.syncLocalPeers());
-          }
-        } else if (event === 'room_cfg') {
-          const cfg = payload as RoomConfigPacket;
-          if (cfg.mode === '1v1' || cfg.mode === '2v2') {
-            this.mode = cfg.mode;
-            this.emitLobby();
-          }
-        } else if (event === 'host_yield') {
-          const p = payload as { clientId?: string; isHidden?: boolean };
-          if (p?.clientId && p.clientId !== this.clientId && this.localPeers.has(p.clientId)) {
-            const cur = this.localPeers.get(p.clientId)!;
-            this.localPeers.set(p.clientId, {
-              ...cur,
-              member: { ...cur.member, isHidden: Boolean(p.isHidden) },
-            });
-            this.syncLocalPeers();
+            this.emitLobby(this.base.getMembers(), this.base.getHostClientId());
           }
         } else if (event === 'start_match') {
-          const pkt = payload as StartMatchPacket;
+          const pkt = payload as unknown as StartMatchPacket;
           this.mode = pkt.mode;
           this.callbacks.onMatchStart(pkt);
         } else if (event === 'back_to_lobby') {
           this.callbacks.onReturnToLobby();
         } else if (event === 'guest_input') {
-          this.callbacks.onGuestInput(payload as GuestInputPacket);
+          this.callbacks.onGuestInput(payload as unknown as GuestInputPacket);
         } else if (event === 'state_sync') {
-          this.callbacks.onStateSnapshot(payload as NetStateSnapshot);
+          this.callbacks.onStateSnapshot(payload as unknown as NetStateSnapshot);
         }
-      };
-
-      this.localBc = bc;
-      bc.postMessage({ event: 'presence_ping', payload: this.me });
-      this.syncLocalPeers();
-
-      this.localHeartbeatIv = setInterval(() => {
-        if (this.destroyed || !this.localBc) return;
-        const now = Date.now();
-        this.localPeers.set(this.clientId, { member: this.me, seenAt: now });
-        this.localBc.postMessage({ event: 'presence_ping', payload: this.me });
-
-        const expired: PresencePlayer[] = [];
-        for (const [cid, entry] of this.localPeers.entries()) {
-          if (cid !== this.clientId && now - entry.seenAt > 3600) {
-            expired.push(entry.member);
-            this.localPeers.delete(cid);
-          }
-        }
-        if (expired.length > 0) {
-          this.handlePresenceLeaves(expired, () => this.syncLocalPeers());
-        }
-      }, 1100);
-    } else {
-      this.emitLobby();
-    }
-
-    if (typeof document !== 'undefined') {
-      const onVisChange = () => {
-        if (this.destroyed) return;
-        if (document.hidden) {
-          if (!this.hideYieldTimer) {
-            this.hideYieldTimer = setTimeout(() => {
-              this.hideYieldTimer = null;
-              if (this.destroyed || !document.hidden) return;
-              if (this.knownOnline.size > 1 && !this.me.isHidden) {
-                this.setLocalHiddenFlag(true);
-              }
-            }, HOST_YIELD_DELAY_MS);
-          }
-        } else {
-          if (this.hideYieldTimer) {
-            clearTimeout(this.hideYieldTimer);
-            this.hideYieldTimer = null;
-          }
-          if (this.me.isHidden) {
-            this.setLocalHiddenFlag(false);
-          }
-        }
-      };
-      document.addEventListener('visibilitychange', onVisChange);
-      this.cleanupVisListener = () => {
-        document.removeEventListener('visibilitychange', onVisChange);
-      };
-    }
+      },
+      onConnectionStatus: opts.callbacks.onConnectionStatus,
+      onPingUpdate: opts.callbacks.onPingUpdate,
+    });
   }
 
-  private setLocalHiddenFlag(hidden: boolean): void {
-    this.me = { ...this.me, isHidden: hidden };
-    const prevHost = this.currentHostId;
-    this.knownOnline.set(this.clientId, this.me);
-    const resolved = this.emitLobby();
-    this.sendBroadcast('host_yield', { clientId: this.clientId, isHidden: hidden });
-    if (this.localBc) {
-      this.localPeers.set(this.clientId, { member: this.me, seenAt: Date.now() });
-      this.localBc.postMessage({ event: 'presence_ping', payload: this.me });
-    }
-    if (prevHost && resolved.hostClientId && prevHost !== resolved.hostClientId) {
-      const newHost = this.knownOnline.get(resolved.hostClientId);
-      if (newHost) {
-        this.callbacks.onHostMigrated(newHost.clientId, newHost.name);
-      }
-    }
+  connect(): void {
+    if (this.destroyed) return;
+    this.base.connect();
   }
 
-  private async trackVbPresenceWithRetry(ch: RealtimeChannel): Promise<void> {
-    if (this.destroyed || !this.channelSubscribed) return;
-    try {
-      const res = await ch.track(this.me);
-      if (res !== 'ok' && !this.destroyed) {
-        setTimeout(() => {
-          if (!this.destroyed && this.channelSubscribed) {
-            void ch.track(this.me);
-          }
-        }, 750);
-      }
-    } catch {
-      // ignore
-    }
+  getMetrics(): RoomNetworkMetrics {
+    return this.base.getMetrics();
   }
 
-  private reconcileSupabasePresence(ch: RealtimeChannel): void {
-    const rawState = ch.presenceState<PresencePlayer>();
-    const nextMap = new Map<string, PresencePlayer>();
-
-    for (const [cid, bPeer] of this.broadcastPeers.entries()) {
-      nextMap.set(cid, bPeer);
-    }
-
-    for (const presences of Object.values(rawState)) {
-      if (Array.isArray(presences) && presences.length > 0) {
-        const latest = presences[presences.length - 1];
-        if (latest?.clientId) {
-          const cached = this.broadcastPeers.get(latest.clientId);
-          const merged: PresencePlayer = cached
-            ? { ...latest, isHidden: cached.isHidden }
-            : latest;
-          nextMap.set(latest.clientId, merged);
-          this.broadcastPeers.set(latest.clientId, merged);
-        }
-      }
-    }
-
-    nextMap.set(this.clientId, this.me);
-
-    const prevHost = this.currentHostId;
-    this.knownOnline = nextMap;
-    const resolved = this.emitLobby();
-
-    if (
-      prevHost &&
-      resolved.hostClientId &&
-      prevHost !== resolved.hostClientId &&
-      (!nextMap.has(prevHost) || Boolean(nextMap.get(prevHost)?.isHidden))
-    ) {
-      const newHost = nextMap.get(resolved.hostClientId);
-      if (newHost) {
-        this.callbacks.onHostMigrated(newHost.clientId, newHost.name);
-      }
-    }
-
-    if (resolved.hostClientId === this.clientId) {
-      this.sendBroadcast('room_cfg', {
-        mode: this.mode,
-        hostClientId: this.clientId,
-      } satisfies RoomConfigPacket);
-    }
+  getLastInputSeq(): number {
+    return this.inputSeq;
   }
 
-  private syncLocalPeers(): void {
-    const nextMap = new Map<string, PresencePlayer>();
-    for (const [cid, entry] of this.localPeers.entries()) {
-      nextMap.set(cid, entry.member);
-    }
-    const prevHost = this.currentHostId;
-    this.knownOnline = nextMap;
-    const resolved = this.emitLobby();
-
-    if (
-      prevHost &&
-      resolved.hostClientId &&
-      prevHost !== resolved.hostClientId &&
-      (!nextMap.has(prevHost) || Boolean(nextMap.get(prevHost)?.isHidden))
-    ) {
-      const newHost = nextMap.get(resolved.hostClientId);
-      if (newHost) {
-        this.callbacks.onHostMigrated(newHost.clientId, newHost.name);
-      }
-    }
+  setBackgroundHostTick(fn: ((nowPerfMs: number) => void) | null): void {
+    this.base.setBackgroundHostTick(fn);
   }
 
-  private handlePresenceLeaves(
-    leftList: PresencePlayer[],
-    refreshFn: () => void
-  ): void {
-    const prevHost = this.currentHostId;
-    refreshFn();
-    const nextHostMember = this.currentHostId
-      ? this.knownOnline.get(this.currentHostId)
-      : undefined;
-
-    for (const left of leftList) {
-      if (!left?.clientId || left.clientId === this.clientId) continue;
-      if (!this.knownOnline.has(left.clientId)) {
-        const migratedTo =
-          prevHost === left.clientId && nextHostMember
-            ? nextHostMember.name
-            : undefined;
-        this.callbacks.onPlayerDisconnected(left, migratedTo);
-      }
+  private emitLobby(
+    members: PresencePlayer[],
+    electedHostId: string | null
+  ): ResolvedLobbyState {
+    const resolved = resolveLobbyPresence(members, this.mode);
+    if (electedHostId && members.some((m) => m.clientId === electedHostId)) {
+      resolved.hostClientId = electedHostId;
     }
-  }
-
-  private emitLobby(): ResolvedLobbyState {
-    const resolved = resolveLobbyPresence(
-      Array.from(this.knownOnline.values()),
-      this.mode
-    );
-    this.currentHostId = resolved.hostClientId;
+    this.lastKnownHostId = resolved.hostClientId;
     this.callbacks.onLobbyChange(resolved);
     return resolved;
-  }
-
-  private sendBroadcast(event: string, payload: unknown): void {
-    if (this.destroyed) return;
-    if (this.channel) {
-      this.channel.send({
-        type: 'broadcast',
-        event,
-        payload,
-      });
-    } else if (this.localBc) {
-      this.localBc.postMessage({ event, payload });
-    }
   }
 
   async updateMyPresence(
     patch: Partial<Pick<PresencePlayer, 'desiredSlot' | 'ready' | 'name' | 'skin' | 'color'>>
   ): Promise<void> {
     if (this.destroyed) return;
+    const prev = this.base.getMe();
     const slotChanged =
-      patch.desiredSlot !== undefined && patch.desiredSlot !== this.me.desiredSlot;
-    this.me = {
-      ...this.me,
+      patch.desiredSlot !== undefined && patch.desiredSlot !== prev.desiredSlot;
+    await this.base.updateMyPresence({
       ...patch,
-      slotUpdatedAt: slotChanged ? Date.now() : this.me.slotUpdatedAt,
-    };
-    this.knownOnline.set(this.clientId, this.me);
-    this.emitLobby();
-
-    if (this.channel) {
-      this.sendBroadcast('peer_hello', { member: this.me, requestReply: false });
-      if (this.channelSubscribed) {
-        await this.trackVbPresenceWithRetry(this.channel);
-      }
-    } else if (this.localBc) {
-      this.localPeers.set(this.clientId, { member: this.me, seenAt: Date.now() });
-      this.localBc.postMessage({ event: 'presence_ping', payload: this.me });
-    }
+      slotUpdatedAt: slotChanged ? Date.now() : prev.slotUpdatedAt,
+    });
   }
 
   setRoomMode(nextMode: GameMode): void {
-    if (this.currentHostId !== this.clientId) return;
+    if (!this.base.isHost()) return;
     this.mode = nextMode;
-    this.emitLobby();
-    this.sendBroadcast('room_cfg', {
+    this.emitLobby(this.base.getMembers(), this.base.getHostClientId());
+    this.base.broadcast('room_cfg', {
       mode: nextMode,
       hostClientId: this.clientId,
     } satisfies RoomConfigPacket);
@@ -811,22 +675,22 @@ export class VolleyballRoomController {
 
   broadcastMatchStart(pkt: StartMatchPacket): void {
     this.mode = pkt.mode;
-    this.sendBroadcast('start_match', pkt);
+    this.base.broadcast('start_match', pkt);
   }
 
   broadcastReturnToLobby(): void {
-    this.sendBroadcast('back_to_lobby', { ts: Date.now() });
+    this.base.broadcast('back_to_lobby', { ts: Date.now() });
   }
 
   broadcastHostState(snap: NetStateSnapshot): void {
-    this.sendBroadcast('state_sync', snap);
+    this.base.broadcast('state_sync', snap);
   }
 
-  sendGuestInputOnChange(slot: PlayerSlot, nextInput: PlayerInput): void {
-    if (inputsEqual(this.lastSentInput, nextInput)) return;
+  sendGuestInputOnChange(slot: PlayerSlot, nextInput: PlayerInput): number | null {
+    if (inputsEqual(this.lastSentInput, nextInput)) return null;
     this.lastSentInput = { ...nextInput };
     this.lastInputSlot = slot;
-    this.emitGuestInputPacket(slot, nextInput);
+    const emittedSeq = this.emitGuestInputPacket(slot, nextInput);
 
     const isNeutral =
       !nextInput.left &&
@@ -862,9 +726,11 @@ export class VolleyballRoomController {
         }
       }, GUEST_HELD_KEEPALIVE_MS);
     }
+
+    return emittedSeq;
   }
 
-  private emitGuestInputPacket(slot: PlayerSlot, inp: PlayerInput): void {
+  private emitGuestInputPacket(slot: PlayerSlot, inp: PlayerInput): number {
     this.inputSeq += 1;
     const pkt: GuestInputPacket = {
       clientId: this.clientId,
@@ -872,7 +738,8 @@ export class VolleyballRoomController {
       seq: this.inputSeq,
       inp: { ...inp },
     };
-    this.sendBroadcast('guest_input', pkt);
+    this.base.broadcast('guest_input', pkt);
+    return this.inputSeq;
   }
 
   resetSentInputState(): void {
@@ -897,53 +764,7 @@ export class VolleyballRoomController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.resetSentInputState();
-    if (this.hideYieldTimer) {
-      clearTimeout(this.hideYieldTimer);
-      this.hideYieldTimer = null;
-    }
-    if (this.cleanupVisListener) {
-      this.cleanupVisListener();
-      this.cleanupVisListener = null;
-    }
-    if (this.localHeartbeatIv) {
-      clearInterval(this.localHeartbeatIv);
-      this.localHeartbeatIv = null;
-    }
-    if (this.localBc) {
-      try {
-        this.localBc.postMessage({
-          event: 'presence_leave',
-          payload: { clientId: this.clientId },
-        });
-        this.localBc.close();
-      } catch {
-        // ignore
-      }
-      this.localBc = null;
-    }
-    if (this.channel || this.sb) {
-      const sb = this.sb;
-      const ch = this.channel;
-      const wasSub = this.channelSubscribed;
-      this.channel = null;
-      this.sb = null;
-      this.channelSubscribed = false;
-      if (ch && sb) {
-        if (wasSub) {
-          ch.send({ type: 'broadcast', event: 'peer_bye', payload: { clientId: this.clientId } });
-        }
-        void ch
-          .untrack()
-          .catch(() => {})
-          .finally(() => {
-            void sb.removeChannel(ch).finally(() => {
-              sb.realtime.disconnect();
-            });
-          });
-      } else if (sb) {
-        sb.realtime.disconnect();
-      }
-    }
+    this.base.destroy();
   }
 }
 
@@ -990,6 +811,7 @@ export interface PenaltyRoomCallbacks {
   onTieBreakToPenalty?: (matchUid: string, tiedScore?: number) => void;
   onReturnToLobby: () => void;
   onConnectionStatus?: (connected: boolean, transport: 'supabase' | 'local_tab') => void;
+  onPingUpdate?: (metrics: RoomNetworkMetrics) => void;
 }
 
 function quantizeAxis(v: number): number {
@@ -1009,25 +831,29 @@ function teamInputsEqual(a: TeamControlInput, b: TeamControlInput): boolean {
   );
 }
 
+const PENALTY_ROOM_EVENTS = [
+  'room_mode',
+  'penalty_start',
+  'shooter_locked_notice',
+  'keeper_locked_notice',
+  'shooter_lock',
+  'keeper_lock',
+  'turn_reveal',
+  'fb_input',
+  'fb_state',
+  'tie_to_penalty',
+  'back_to_lobby',
+] as const;
+
 /**
- * Manages Supabase Realtime Channel (Presence + Broadcast) for 3v3 Street Mini-Goal & 1v1 Penalty Shootout,
- * with automatic `BroadcastChannel` fallback and full socket teardown on `destroy()`.
+ * 3v3 Street Mini-Goal & 1v1 Penalty Room Controller backed by unified `BaseRoomController`.
  */
 export class PenaltyRoomController {
   readonly roomCode: string;
   readonly clientId: string;
-  private me: PenaltyPresenceMember;
   private matchMode: FootballLobbyMode;
   private callbacks: PenaltyRoomCallbacks;
-  private sb: SupabaseClient | null = null;
-  private channel: RealtimeChannel | null = null;
-  private channelSubscribed = false;
-  private broadcastPeers = new Map<string, PenaltyPresenceMember>();
-  private localBc: BroadcastChannel | null = null;
-  private localHeartbeatIv: ReturnType<typeof setInterval> | null = null;
-  private localPeers = new Map<string, { member: PenaltyPresenceMember; seenAt: number }>();
-  private knownOnline = new Map<string, PenaltyPresenceMember>();
-  private currentHostId: string | null = null;
+  private base: BaseRoomController<PenaltyPresenceMember>;
   private lastSentFbInput: TeamControlInput = {
     moveX: 0,
     moveZ: 0,
@@ -1040,8 +866,6 @@ export class PenaltyRoomController {
   private lastFbSlot: FootballSlotId = 'B1';
   private fbIdleEchoTimer: ReturnType<typeof setTimeout> | null = null;
   private fbKeepaliveIv: ReturnType<typeof setInterval> | null = null;
-  private hideYieldTimer: ReturnType<typeof setTimeout> | null = null;
-  private cleanupVisListener: (() => void) | null = null;
   private fbInputSeq = 0;
   private destroyed = false;
 
@@ -1050,282 +874,93 @@ export class PenaltyRoomController {
     initialMatchMode?: FootballLobbyMode;
     me: Omit<PenaltyPresenceMember, 'joinedAt'>;
     callbacks: PenaltyRoomCallbacks;
+    isMatchActive?: () => boolean;
+    getRoomStatus?: () => string;
   }) {
     this.roomCode = opts.roomCode;
     this.clientId = opts.me.clientId;
     this.matchMode = opts.initialMatchMode || 'match_3v3';
-    this.me = {
+    this.callbacks = opts.callbacks;
+    const initialMe: PenaltyPresenceMember = {
       ...opts.me,
       joinedAt: Date.now(),
     };
-    this.callbacks = opts.callbacks;
-    this.knownOnline.set(this.clientId, this.me);
-  }
 
-  connect(): void {
-    if (this.destroyed || this.channel || this.localBc) return;
-    const sb = createDedicatedRoomSupabaseClient();
-
-    if (sb) {
-      this.sb = sb;
-      const ch = sb.channel(`penalty_room_${this.roomCode}`, {
-        config: {
-          presence: { key: this.clientId },
-          broadcast: { self: false, ack: false },
-        },
-      });
-
-      const syncPresence = () => {
-        if (this.destroyed) return;
-        const raw = ch.presenceState<PenaltyPresenceMember>();
-        const nextMap = new Map<string, PenaltyPresenceMember>();
-        for (const [cid, bPeer] of this.broadcastPeers.entries()) {
-          nextMap.set(cid, bPeer);
+    this.base = new BaseRoomController<PenaltyPresenceMember>({
+      roomCode: this.roomCode,
+      topic: `penalty_room_${this.roomCode}`,
+      localChannelName: `penalty_local_room_${this.roomCode}`,
+      localBusMode: 'fallback',
+      me: initialMe,
+      events: PENALTY_ROOM_EVENTS,
+      isMatchActive: opts.isMatchActive,
+      getRoomStatus: opts.getRoomStatus,
+      mergeMember: (cached, incoming) => {
+        const base =
+          (cached.slotUpdatedAt || 0) > (incoming.slotUpdatedAt || 0)
+            ? cached
+            : incoming;
+        return {
+          ...base,
+          isHidden: cached.isHidden ?? incoming.isHidden,
+          pingMs: cached.pingMs ?? incoming.pingMs,
+          isDesktop: cached.isDesktop ?? incoming.isDesktop,
+        };
+      },
+      onMembersChange: (members, electedHostId) => {
+        const resolved = this.emitLobby(members, electedHostId);
+        if (resolved.hostClientId === this.clientId && members.length > 1) {
+          this.base.broadcast('room_mode', { matchMode: this.matchMode });
         }
-        for (const arr of Object.values(raw)) {
-          if (Array.isArray(arr) && arr.length > 0) {
-            const latest = arr[arr.length - 1];
-            if (latest?.clientId) {
-              const cached = this.broadcastPeers.get(latest.clientId);
-              const base =
-                cached && (cached.slotUpdatedAt || 0) > (latest.slotUpdatedAt || 0)
-                  ? cached
-                  : latest;
-              const newer: PenaltyPresenceMember = cached
-                ? { ...base, isHidden: cached.isHidden }
-                : base;
-              nextMap.set(latest.clientId, newer);
-              this.broadcastPeers.set(latest.clientId, newer);
-            }
-          }
+      },
+      onMemberLeft: (left, nextHostClientId) => {
+        this.callbacks.onOpponentLeft(left, nextHostClientId);
+      },
+      onHostMigrated: (newHost) => {
+        this.callbacks.onHostMigrated?.(newHost.clientId, newHost.name);
+      },
+      onPeerHelloRequest: () => {
+        if (this.base.isHost()) {
+          this.base.broadcast('room_mode', { matchMode: this.matchMode });
         }
-        nextMap.set(this.clientId, this.me);
-        const prevHost = this.currentHostId;
-        this.knownOnline = nextMap;
-        const resolved = this.emitLobby();
-        if (
-          prevHost &&
-          resolved.hostClientId &&
-          prevHost !== resolved.hostClientId &&
-          nextMap.has(prevHost) &&
-          Boolean(nextMap.get(prevHost)?.isHidden)
-        ) {
-          const newHost = nextMap.get(resolved.hostClientId);
-          if (newHost) {
-            this.callbacks.onHostMigrated?.(newHost.clientId, newHost.name);
-          }
-        }
-        if (resolved.hostClientId === this.clientId) {
-          this.sendBroadcast('room_mode', { matchMode: this.matchMode });
-        }
-      };
-
-      ch.on('presence', { event: 'sync' }, syncPresence)
-        .on('presence', { event: 'join' }, syncPresence)
-        .on('presence', { event: 'leave' }, ({ leftPresences }) => {
-          if (this.destroyed) return;
-          const leftList = (leftPresences || []) as unknown as PenaltyPresenceMember[];
-          for (const lp of leftList) {
-            if (lp?.clientId) this.broadcastPeers.delete(lp.clientId);
-          }
-          syncPresence();
-          const resolved = resolvePenaltyLobbyPresence(
-            Array.from(this.knownOnline.values()),
-            this.matchMode
-          );
-          for (const left of leftList) {
-            if (!left?.clientId || left.clientId === this.clientId) continue;
-            if (!this.knownOnline.has(left.clientId)) {
-              this.callbacks.onOpponentLeft(left, resolved.hostClientId);
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_hello' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const p = payload as { member?: PenaltyPresenceMember; requestReply?: boolean };
-          if (p.member?.clientId && p.member.clientId !== this.clientId) {
-            this.broadcastPeers.set(p.member.clientId, p.member);
-            syncPresence();
-            if (p.requestReply) {
-              this.sendBroadcast('peer_hello', { member: this.me, requestReply: false });
-            }
-          }
-        })
-        .on('broadcast', { event: 'peer_bye' }, ({ payload }) => {
-          if (this.destroyed || !payload) return;
-          const cid = (payload as { clientId?: string }).clientId;
-          if (cid && cid !== this.clientId) {
-            const departed = this.knownOnline.get(cid) || this.broadcastPeers.get(cid);
-            this.broadcastPeers.delete(cid);
-            syncPresence();
-            if (departed && !this.knownOnline.has(cid)) {
-              const resolved = resolvePenaltyLobbyPresence(
-                Array.from(this.knownOnline.values()),
-                this.matchMode
-              );
-              this.callbacks.onOpponentLeft(departed, resolved.hostClientId);
-            }
-          }
-        })
-        .on('broadcast', { event: 'room_mode' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            const m = (payload as { matchMode?: string }).matchMode;
-            if (m === 'penalty' || m === 'match_3v3') {
-              this.matchMode = m;
-              this.emitLobby();
-            }
-          }
-        })
-        .on('broadcast', { event: 'host_yield' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            const p = payload as { clientId?: string; isHidden?: boolean };
-            if (p.clientId && p.clientId !== this.clientId) {
-              const target = this.broadcastPeers.get(p.clientId) || this.knownOnline.get(p.clientId);
-              if (target) {
-                this.broadcastPeers.set(p.clientId, { ...target, isHidden: Boolean(p.isHidden) });
-                syncPresence();
-              }
-            }
-          }
-        })
-        .on('broadcast', { event: 'penalty_start' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            const pkt = payload as PenaltyStartPacket;
-            if (pkt.matchMode) this.matchMode = pkt.matchMode;
-            this.callbacks.onMatchStart(pkt);
-          }
-        })
-        .on('broadcast', { event: 'shooter_locked_notice' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onShooterLockedNotice(Number((payload as { turnIndex: number }).turnIndex));
-          }
-        })
-        .on('broadcast', { event: 'keeper_locked_notice' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onKeeperLockedNotice(Number((payload as { turnIndex: number }).turnIndex));
-          }
-        })
-        .on('broadcast', { event: 'shooter_lock' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onShooterChoiceForHost(payload as PenaltyShooterLockPacket);
-          }
-        })
-        .on('broadcast', { event: 'keeper_lock' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onKeeperChoiceForHost(payload as PenaltyKeeperLockPacket);
-          }
-        })
-        .on('broadcast', { event: 'turn_reveal' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onTurnReveal(payload as PenaltyTurnRevealPacket);
-          }
-        })
-        .on('broadcast', { event: 'fb_input' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onFootballGuestInput?.(payload as FootballGuestInputPacket);
-          }
-        })
-        .on('broadcast', { event: 'fb_state' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            this.callbacks.onFootballStateSnapshot?.(payload as FootballNetSnapshot);
-          }
-        })
-        .on('broadcast', { event: 'tie_to_penalty' }, ({ payload }) => {
-          if (!this.destroyed && payload) {
-            const p = payload as { matchUid?: string; tiedScore?: number };
-            this.callbacks.onTieBreakToPenalty?.(
-              String(p.matchUid || ''),
-              typeof p.tiedScore === 'number' ? p.tiedScore : undefined
-            );
-          }
-        })
-        .on('broadcast', { event: 'back_to_lobby' }, () => {
-          if (!this.destroyed) {
-            this.callbacks.onReturnToLobby();
-          }
-        })
-        .subscribe(async (status) => {
-          if (this.destroyed) return;
-          if (status === 'SUBSCRIBED') {
-            this.channelSubscribed = true;
-            this.callbacks.onConnectionStatus?.(true, 'supabase');
-            this.sendBroadcast('peer_hello', { member: this.me, requestReply: true });
-            await this.trackPenaltyPresenceWithRetry(ch);
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            this.channelSubscribed = false;
-            this.callbacks.onConnectionStatus?.(false, 'supabase');
-          }
-        });
-
-      this.channel = ch;
-      this.emitLobby();
-    } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      const bc = new BroadcastChannel(`penalty_local_room_${this.roomCode}`);
-      this.localPeers.set(this.clientId, { member: this.me, seenAt: Date.now() });
-      this.callbacks.onConnectionStatus?.(true, 'local_tab');
-
-      bc.onmessage = (ev) => {
-        if (this.destroyed || !ev.data) return;
-        const { event, payload } = ev.data as { event: string; payload: unknown };
-        if (event === 'presence_ping') {
-          const peer = payload as PenaltyPresenceMember;
-          if (peer?.clientId && peer.clientId !== this.clientId) {
-            const isNew = !this.localPeers.has(peer.clientId);
-            this.localPeers.set(peer.clientId, { member: peer, seenAt: Date.now() });
-            const resolved = this.syncLocalPeers();
-            if (isNew && resolved.hostClientId === this.clientId) {
-              bc.postMessage({ event: 'room_mode', payload: { matchMode: this.matchMode } });
-            }
-          }
-        } else if (event === 'presence_leave') {
-          const leftId = (payload as { clientId?: string })?.clientId;
-          if (leftId && this.localPeers.has(leftId)) {
-            const gone = this.localPeers.get(leftId)!.member;
-            this.localPeers.delete(leftId);
-            const resolved = this.syncLocalPeers();
-            this.callbacks.onOpponentLeft(gone, resolved.hostClientId);
-          }
-        } else if (event === 'room_mode') {
-          const m = (payload as { matchMode?: string })?.matchMode;
+      },
+      onEvent: (event, payload) => {
+        if (event === 'room_mode') {
+          const m = (payload as { matchMode?: string }).matchMode;
           if (m === 'penalty' || m === 'match_3v3') {
             this.matchMode = m;
-            this.emitLobby();
-          }
-        } else if (event === 'host_yield') {
-          const p = payload as { clientId?: string; isHidden?: boolean };
-          if (p?.clientId && p.clientId !== this.clientId && this.localPeers.has(p.clientId)) {
-            const cur = this.localPeers.get(p.clientId)!;
-            this.localPeers.set(p.clientId, {
-              ...cur,
-              member: { ...cur.member, isHidden: Boolean(p.isHidden) },
-            });
-            const prevHost = this.currentHostId;
-            const resolved = this.syncLocalPeers();
-            if (prevHost && resolved.hostClientId && prevHost !== resolved.hostClientId) {
-              const newHost = this.knownOnline.get(resolved.hostClientId);
-              if (newHost) {
-                this.callbacks.onHostMigrated?.(newHost.clientId, newHost.name);
-              }
-            }
+            this.emitLobby(this.base.getMembers(), this.base.getHostClientId());
           }
         } else if (event === 'penalty_start') {
-          const pkt = payload as PenaltyStartPacket;
+          const pkt = payload as unknown as PenaltyStartPacket;
           if (pkt.matchMode) this.matchMode = pkt.matchMode;
           this.callbacks.onMatchStart(pkt);
         } else if (event === 'shooter_locked_notice') {
-          this.callbacks.onShooterLockedNotice(Number((payload as { turnIndex: number }).turnIndex));
+          this.callbacks.onShooterLockedNotice(
+            Number((payload as { turnIndex: number }).turnIndex)
+          );
         } else if (event === 'keeper_locked_notice') {
-          this.callbacks.onKeeperLockedNotice(Number((payload as { turnIndex: number }).turnIndex));
+          this.callbacks.onKeeperLockedNotice(
+            Number((payload as { turnIndex: number }).turnIndex)
+          );
         } else if (event === 'shooter_lock') {
-          this.callbacks.onShooterChoiceForHost(payload as PenaltyShooterLockPacket);
+          this.callbacks.onShooterChoiceForHost(
+            payload as unknown as PenaltyShooterLockPacket
+          );
         } else if (event === 'keeper_lock') {
-          this.callbacks.onKeeperChoiceForHost(payload as PenaltyKeeperLockPacket);
+          this.callbacks.onKeeperChoiceForHost(
+            payload as unknown as PenaltyKeeperLockPacket
+          );
         } else if (event === 'turn_reveal') {
-          this.callbacks.onTurnReveal(payload as PenaltyTurnRevealPacket);
+          this.callbacks.onTurnReveal(payload as unknown as PenaltyTurnRevealPacket);
         } else if (event === 'fb_input') {
-          this.callbacks.onFootballGuestInput?.(payload as FootballGuestInputPacket);
+          this.callbacks.onFootballGuestInput?.(
+            payload as unknown as FootballGuestInputPacket
+          );
         } else if (event === 'fb_state') {
-          this.callbacks.onFootballStateSnapshot?.(payload as FootballNetSnapshot);
+          this.callbacks.onFootballStateSnapshot?.(
+            payload as unknown as FootballNetSnapshot
+          );
         } else if (event === 'tie_to_penalty') {
           const p = payload as { matchUid?: string; tiedScore?: number };
           this.callbacks.onTieBreakToPenalty?.(
@@ -1335,119 +970,39 @@ export class PenaltyRoomController {
         } else if (event === 'back_to_lobby') {
           this.callbacks.onReturnToLobby();
         }
-      };
-
-      this.localBc = bc;
-      bc.postMessage({ event: 'presence_ping', payload: this.me });
-      this.syncLocalPeers();
-
-      this.localHeartbeatIv = setInterval(() => {
-        if (this.destroyed || !this.localBc) return;
-        const now = Date.now();
-        this.localPeers.set(this.clientId, { member: this.me, seenAt: now });
-        this.localBc.postMessage({ event: 'presence_ping', payload: this.me });
-        for (const [cid, entry] of this.localPeers.entries()) {
-          if (cid !== this.clientId && now - entry.seenAt > 3600) {
-            this.localPeers.delete(cid);
-            const resolved = this.syncLocalPeers();
-            this.callbacks.onOpponentLeft(entry.member, resolved.hostClientId);
-          }
-        }
-      }, 1100);
-    } else {
-      this.emitLobby();
-    }
-
-    if (typeof document !== 'undefined') {
-      const onVisChange = () => {
-        if (this.destroyed) return;
-        if (document.hidden) {
-          if (!this.hideYieldTimer) {
-            this.hideYieldTimer = setTimeout(() => {
-              this.hideYieldTimer = null;
-              if (this.destroyed || !document.hidden) return;
-              if (this.knownOnline.size > 1 && !this.me.isHidden) {
-                this.setLocalHiddenFlag(true);
-              }
-            }, HOST_YIELD_DELAY_MS);
-          }
-        } else {
-          if (this.hideYieldTimer) {
-            clearTimeout(this.hideYieldTimer);
-            this.hideYieldTimer = null;
-          }
-          if (this.me.isHidden) {
-            this.setLocalHiddenFlag(false);
-          }
-        }
-      };
-      document.addEventListener('visibilitychange', onVisChange);
-      this.cleanupVisListener = () => {
-        document.removeEventListener('visibilitychange', onVisChange);
-      };
-    }
+      },
+      onConnectionStatus: opts.callbacks.onConnectionStatus,
+      onPingUpdate: opts.callbacks.onPingUpdate,
+    });
   }
 
-  private setLocalHiddenFlag(hidden: boolean): void {
-    this.me = { ...this.me, isHidden: hidden };
-    const prevHost = this.currentHostId;
-    this.knownOnline.set(this.clientId, this.me);
-    const resolved = this.emitLobby();
-    this.sendBroadcast('host_yield', { clientId: this.clientId, isHidden: hidden });
-    if (this.localBc) {
-      this.localPeers.set(this.clientId, { member: this.me, seenAt: Date.now() });
-      this.localBc.postMessage({ event: 'presence_ping', payload: this.me });
-    }
-    if (prevHost && resolved.hostClientId && prevHost !== resolved.hostClientId) {
-      const newHost = this.knownOnline.get(resolved.hostClientId);
-      if (newHost) {
-        this.callbacks.onHostMigrated?.(newHost.clientId, newHost.name);
-      }
-    }
+  connect(): void {
+    if (this.destroyed) return;
+    this.base.connect();
   }
 
-  private syncLocalPeers(): PenaltyResolvedLobby {
-    const nextMap = new Map<string, PenaltyPresenceMember>();
-    for (const [cid, entry] of this.localPeers.entries()) {
-      nextMap.set(cid, entry.member);
-    }
-    this.knownOnline = nextMap;
-    return this.emitLobby();
+  getMetrics(): RoomNetworkMetrics {
+    return this.base.getMetrics();
   }
 
-  private emitLobby(): PenaltyResolvedLobby {
-    const resolved = resolvePenaltyLobbyPresence(
-      Array.from(this.knownOnline.values()),
-      this.matchMode
-    );
-    this.currentHostId = resolved.hostClientId;
+  getLastFootballInputSeq(): number {
+    return this.fbInputSeq;
+  }
+
+  setBackgroundHostTick(fn: ((nowPerfMs: number) => void) | null): void {
+    this.base.setBackgroundHostTick(fn);
+  }
+
+  private emitLobby(
+    members: PenaltyPresenceMember[],
+    electedHostId: string | null
+  ): PenaltyResolvedLobby {
+    const resolved = resolvePenaltyLobbyPresence(members, this.matchMode);
+    if (electedHostId && members.some((m) => m.clientId === electedHostId)) {
+      resolved.hostClientId = electedHostId;
+    }
     this.callbacks.onLobbyChange(resolved);
     return resolved;
-  }
-
-  private sendBroadcast(event: string, payload: unknown): void {
-    if (this.destroyed) return;
-    if (this.channel) {
-      this.channel.send({ type: 'broadcast', event, payload });
-    } else if (this.localBc) {
-      this.localBc.postMessage({ event, payload });
-    }
-  }
-
-  private async trackPenaltyPresenceWithRetry(ch: RealtimeChannel): Promise<void> {
-    if (this.destroyed || !this.channelSubscribed) return;
-    try {
-      const res = await ch.track(this.me);
-      if (res !== 'ok' && !this.destroyed) {
-        setTimeout(() => {
-          if (!this.destroyed && this.channelSubscribed) {
-            void ch.track(this.me);
-          }
-        }, 750);
-      }
-    } catch {
-      // ignore
-    }
   }
 
   async updateMyPresence(
@@ -1459,49 +1014,40 @@ export class PenaltyRoomController {
     >
   ): Promise<void> {
     if (this.destroyed) return;
-    this.me = {
-      ...this.me,
+    await this.base.updateMyPresence({
       ...patch,
       slotUpdatedAt: patch.slotUpdatedAt ?? Date.now(),
-    };
-    this.knownOnline.set(this.clientId, this.me);
-    this.emitLobby();
-    if (this.channel) {
-      if (this.channelSubscribed) {
-        this.sendBroadcast('peer_hello', { member: this.me, requestReply: false });
-        await this.trackPenaltyPresenceWithRetry(this.channel);
-      }
-    } else if (this.localBc) {
-      this.localPeers.set(this.clientId, { member: this.me, seenAt: Date.now() });
-      this.localBc.postMessage({ event: 'presence_ping', payload: this.me });
-    }
+    });
   }
 
   setLobbyMatchMode(nextMode: FootballLobbyMode): void {
     this.matchMode = nextMode;
-    this.emitLobby();
-    this.sendBroadcast('room_mode', { matchMode: nextMode });
+    this.emitLobby(this.base.getMembers(), this.base.getHostClientId());
+    this.base.broadcast('room_mode', { matchMode: nextMode });
   }
 
   broadcastMatchStart(pkt: PenaltyStartPacket): void {
     this.matchMode = pkt.matchMode;
-    this.sendBroadcast('penalty_start', pkt);
+    this.base.broadcast('penalty_start', pkt);
   }
 
   broadcastFootballHostState(snap: FootballNetSnapshot): void {
-    this.sendBroadcast('fb_state', snap);
+    this.base.broadcast('fb_state', snap);
   }
 
-  sendFootballGuestInputOnChange(mySlot: FootballSlotId, rawInput: TeamControlInput): void {
+  sendFootballGuestInputOnChange(
+    mySlot: FootballSlotId,
+    rawInput: TeamControlInput
+  ): number | null {
     const quantized: TeamControlInput = {
       ...rawInput,
       moveX: quantizeAxis(rawInput.moveX),
       moveZ: quantizeAxis(rawInput.moveZ),
     };
-    if (teamInputsEqual(this.lastSentFbInput, quantized)) return;
+    if (teamInputsEqual(this.lastSentFbInput, quantized)) return null;
     this.lastSentFbInput = { ...quantized };
     this.lastFbSlot = mySlot;
-    this.emitFootballInputPacket(mySlot, quantized);
+    const emittedSeq = this.emitFootballInputPacket(mySlot, quantized);
 
     const isNeutral =
       quantized.moveX === 0 &&
@@ -1536,9 +1082,11 @@ export class PenaltyRoomController {
         }
       }, GUEST_HELD_KEEPALIVE_MS);
     }
+
+    return emittedSeq;
   }
 
-  private emitFootballInputPacket(slot: FootballSlotId, inp: TeamControlInput): void {
+  private emitFootballInputPacket(slot: FootballSlotId, inp: TeamControlInput): number {
     this.fbInputSeq += 1;
     const pkt: FootballGuestInputPacket = {
       clientId: this.clientId,
@@ -1546,7 +1094,8 @@ export class PenaltyRoomController {
       seq: this.fbInputSeq,
       inp: { ...inp },
     };
-    this.sendBroadcast('fb_input', pkt);
+    this.base.broadcast('fb_input', pkt);
+    return this.fbInputSeq;
   }
 
   resetFootballInputCache(): void {
@@ -1570,29 +1119,29 @@ export class PenaltyRoomController {
   }
 
   broadcastTieBreakToPenalty(matchUid: string, tiedScore?: number): void {
-    this.sendBroadcast('tie_to_penalty', { matchUid, tiedScore });
+    this.base.broadcast('tie_to_penalty', { matchUid, tiedScore });
   }
 
   sendShooterLock(pkt: PenaltyShooterLockPacket, amIHost: boolean): void {
-    this.sendBroadcast('shooter_locked_notice', { turnIndex: pkt.turnIndex });
+    this.base.broadcast('shooter_locked_notice', { turnIndex: pkt.turnIndex });
     if (!amIHost) {
-      this.sendBroadcast('shooter_lock', pkt);
+      this.base.broadcast('shooter_lock', pkt);
     }
   }
 
   sendKeeperLock(pkt: PenaltyKeeperLockPacket, amIHost: boolean): void {
-    this.sendBroadcast('keeper_locked_notice', { turnIndex: pkt.turnIndex });
+    this.base.broadcast('keeper_locked_notice', { turnIndex: pkt.turnIndex });
     if (!amIHost) {
-      this.sendBroadcast('keeper_lock', pkt);
+      this.base.broadcast('keeper_lock', pkt);
     }
   }
 
   broadcastTurnReveal(pkt: PenaltyTurnRevealPacket): void {
-    this.sendBroadcast('turn_reveal', pkt);
+    this.base.broadcast('turn_reveal', pkt);
   }
 
   broadcastReturnToLobby(): void {
-    this.sendBroadcast('back_to_lobby', { ts: Date.now() });
+    this.base.broadcast('back_to_lobby', { ts: Date.now() });
   }
 
   getMySide(p1Id: string): PenaltySide {
@@ -1603,49 +1152,6 @@ export class PenaltyRoomController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.resetFootballInputCache();
-    if (this.hideYieldTimer) {
-      clearTimeout(this.hideYieldTimer);
-      this.hideYieldTimer = null;
-    }
-    if (this.cleanupVisListener) {
-      this.cleanupVisListener();
-      this.cleanupVisListener = null;
-    }
-    if (this.localHeartbeatIv) {
-      clearInterval(this.localHeartbeatIv);
-      this.localHeartbeatIv = null;
-    }
-    if (this.localBc) {
-      try {
-        this.localBc.postMessage({ event: 'presence_leave', payload: { clientId: this.clientId } });
-        this.localBc.close();
-      } catch {
-        // ignore
-      }
-      this.localBc = null;
-    }
-    if (this.channel || this.sb) {
-      const sb = this.sb;
-      const ch = this.channel;
-      const wasSub = this.channelSubscribed;
-      this.channel = null;
-      this.sb = null;
-      this.channelSubscribed = false;
-      if (ch && sb) {
-        if (wasSub) {
-          ch.send({ type: 'broadcast', event: 'peer_bye', payload: { clientId: this.clientId } });
-        }
-        void ch
-          .untrack()
-          .catch(() => {})
-          .finally(() => {
-            void sb.removeChannel(ch).finally(() => {
-              sb.realtime.disconnect();
-            });
-          });
-      } else if (sb) {
-        sb.realtime.disconnect();
-      }
-    }
+    this.base.destroy();
   }
 }

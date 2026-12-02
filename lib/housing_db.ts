@@ -4,6 +4,7 @@ import {
   getHouseThemeDef,
   getHouseTierDef,
   getNextHouseTierDef,
+  getVacantPlotMeta,
   HOUSE_THEMES,
   sanitizeHexColor,
   STARTER_FREE_FURNITURE_IDS,
@@ -136,7 +137,8 @@ export async function getOwnerHouseDetail(
 
 export async function buyHouse(
   db: Client,
-  userId: number
+  userId: number,
+  requestedPlotIndex?: number
 ): Promise<{ ok: true; detail: OwnerHouseDetail } | { ok: false; error: string; status: number }> {
   const userRes = await db.execute({
     sql: `SELECT id, name, points FROM users WHERE id = ? LIMIT 1`,
@@ -164,8 +166,44 @@ export async function buyHouse(
     };
   }
 
-  const maxPlotRes = await db.execute(`SELECT COALESCE(MAX(plot_index), -1) AS max_plot FROM user_houses`);
-  const nextPlot = Number(maxPlotRes.rows[0]?.max_plot ?? -1) + 1;
+  const occupiedRes = await db.execute(`SELECT plot_index FROM user_houses`);
+  const occupiedSet = new Set<number>();
+  let maxPlot = -1;
+  for (const row of occupiedRes.rows) {
+    const idx = Number(row.plot_index ?? -1);
+    if (Number.isInteger(idx) && idx >= 0) {
+      occupiedSet.add(idx);
+      if (idx > maxPlot) maxPlot = idx;
+    }
+  }
+
+  let nextPlot = 0;
+  if (requestedPlotIndex !== undefined && requestedPlotIndex !== null) {
+    const cleanReq = Number(requestedPlotIndex);
+    const maxAllowed = Math.max(24, maxPlot + 8);
+    if (!Number.isInteger(cleanReq) || cleanReq < 0 || cleanReq > maxAllowed) {
+      return { ok: false, error: 'หมายเลขแปลงบ้านไม่ถูกต้อง', status: 400 };
+    }
+    if (occupiedSet.has(cleanReq)) {
+      return {
+        ok: false,
+        error: `แปลงบ้าน #${cleanReq + 1} มีเจ้าของแล้วครับ ลองเลือกแปลงว่างหลังอื่นดูนะ!`,
+        status: 409,
+      };
+    }
+    nextPlot = cleanReq;
+  } else {
+    while (occupiedSet.has(nextPlot)) {
+      nextPlot += 1;
+    }
+  }
+
+  const plotPreset = getVacantPlotMeta(nextPlot);
+  const initialRoofColor =
+    plotPreset.kind === 'ready_built' ? plotPreset.roofColor : tier1.defaultRoofColor;
+  const initialWallColor =
+    plotPreset.kind === 'ready_built' ? plotPreset.wallColor : tier1.defaultWallColor;
+
   const ownerName = String(userRes.rows[0].name || 'ผู้กล้า');
   const defaultHouseName = `บ้านของ${ownerName}`;
 
@@ -181,8 +219,8 @@ export async function buyHouse(
     `,
     args: [
       userId,
-      tier1.defaultRoofColor,
-      tier1.defaultWallColor,
+      initialRoofColor,
+      initialWallColor,
       STARTER_FREE_THEME_ID,
       defaultHouseName,
       nextPlot,

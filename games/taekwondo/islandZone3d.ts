@@ -1,21 +1,28 @@
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
+import { convertGroupToStylizedToon } from '@/engine/scene/toon_art_system';
 import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createTaekwondoIslandZone(
   ctx: GameIslandZoneContext
 ): GameIslandZoneInstance {
-  const rawDojangZ = 10.5;
+  const ov = ctx.zoneOverrides?.taekwondo;
+  const rawDojangZ = ov ? ov.z : 10.5;
   const backPlazaX = ctx.sportsPlazaBackX ?? ctx.sportsPlazaX + 16.8;
   const dojangPos = new THREE.Vector3(
-    Math.min(ctx.islandCenterX + ctx.islandW / 2 - 5.2, backPlazaX),
+    ov ? ov.x : Math.min(ctx.islandCenterX + ctx.islandW / 2 - 5.2, backPlazaX),
     0.2,
-    Math.max(-(ctx.islandD / 2 - 5.2), Math.min(ctx.islandD / 2 - 5.2, rawDojangZ))
+    ov ? rawDojangZ : Math.max(-(ctx.islandD / 2 - 5.2), Math.min(ctx.islandD / 2 - 5.2, rawDojangZ))
   );
   const dojangGroup = new THREE.Group();
   dojangGroup.position.copy(dojangPos);
-  dojangGroup.rotation.y = -Math.PI * 0.42; // หันหน้าเบาะประลองและตราแทกึกเข้าหาลานกลางและมุมกล้องหลัก (ซ่อนผนังด้านหลังไว้ฝั่งขวาสุด)
+  dojangGroup.rotation.y = ov ? (ov.rotY ?? -1.92) : -Math.PI * 0.42;
+  if (ov && (ov.scaleX || ov.scaleY || ov.scaleZ)) {
+    dojangGroup.scale.set(ov.scaleX ?? 1, ov.scaleY ?? 1, ov.scaleZ ?? 1);
+  }
+  const tagYOffset = ov?.scaleY ? 4.8 * ov.scaleY : 4.8;
 
   const roofSnowMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72 });
   const dojangDeck = new THREE.Mesh(
@@ -132,6 +139,7 @@ export function createTaekwondoIslandZone(
   );
   padStripe.position.set(1.35, 1.38, 0.95);
   dojangGroup.add(padStand, padBody, padStripe);
+  convertGroupToStylizedToon(dojangGroup, { outline: true });
 
   const actorShowcase = createIslandActorShowcaseController(dojangGroup, ctx.labelsContainer);
   ctx.scene.add(dojangGroup);
@@ -159,8 +167,8 @@ export function createTaekwondoIslandZone(
     gameId: 'taekwondo',
     group: dojangGroup,
     position: dojangPos,
-    proximityRadius: 5.5,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight }) => {
+    proximityRadius: ov?.proximityRadius ?? 5.5,
+    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveTkd = ctx.getLiveLobby('taekwondo');
 
       actorShowcase.syncRoster(
@@ -186,20 +194,20 @@ export function createTaekwondoIslandZone(
         renderedTagSig = nextTagSig;
         if (liveTkd?.status === 'started') {
           dojangTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-rose-600 via-amber-500 to-blue-600 text-white border-2 border-amber-200 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🔒 สำนักเทควันโดกำลังดวล PvP • ซ้อมเตะเป้าเดี่ยวได้ / คลิกดูคู่ดวล!
+            <div class="player-tag-pill player-tag-pill--live">
+              🔒 🥋 เทควันโด PvP<span class="tag-detail"> • ซ้อมเตะ / ดูคู่ดวล</span>
             </div>
           `;
         } else if (liveTkd?.status === 'waiting') {
           dojangTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-emerald-300 via-amber-200 to-sky-300 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🟢 ห้องรอเทควันโด PvP (${liveTkd.count}/${liveTkd.max}) • เดินเข้าสำนักเพื่อดวล!
+            <div class="player-tag-pill player-tag-pill--waiting">
+              🟢 🥋 เทควันโด (${liveTkd.count}/${liveTkd.max})<span class="tag-detail"> • เดินเข้าดวล PvP!</span>
             </div>
           `;
         } else {
           dojangTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-red-600 via-amber-400 to-blue-600 text-white border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🥋 สำนักเทควันโด (เดินเข้ามาเตะเป้าเลื่อนสาย &amp; ดวล PvP!)
+            <div class="player-tag-pill">
+              🥋 เทควันโด<span class="tag-detail"> • เตะเป้า &amp; ดวล PvP</span>
             </div>
           `;
         }
@@ -212,23 +220,41 @@ export function createTaekwondoIslandZone(
         act.charParts.mixer?.update(delta);
       });
 
-      tempProj.set(dojangPos.x, dojangPos.y + 4.75, dojangPos.z);
-      tempProj.project(camera);
-      if (tempProj.z < 1) {
-        dojangTagEl.style.setProperty(
-          '--tag-x',
-          `${((tempProj.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-        );
-        dojangTagEl.style.setProperty(
-          '--tag-y',
-          `${((-tempProj.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-        );
-        dojangTagEl.style.opacity = '1';
+      if (tagLayout) {
+        const isLive = Boolean(liveTkd && (liveTkd.status === 'started' || liveTkd.status === 'waiting'));
+        tagLayout.submit({
+          el: dojangTagEl,
+          worldX: dojangPos.x,
+          worldY: dojangPos.y + tagYOffset,
+          worldZ: dojangPos.z,
+          category: isLive ? 'sports_live' : 'sports',
+          fullWidth: 180,
+          compactWidth: 104,
+          height: 28,
+          nearWalkerRadius: 11,
+        });
       } else {
-        dojangTagEl.style.opacity = '0';
+        projectAndPositionFloatingTag({
+          tagEl: dojangTagEl,
+          worldX: dojangPos.x,
+          worldY: dojangPos.y + tagYOffset,
+          worldZ: dojangPos.z,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          minVisibleY,
+          tempVec: tempProj,
+        });
       }
 
-      actorShowcase.projectLabels(dojangPos, camera, viewportWidth, viewportHeight, 2.15);
+      actorShowcase.projectLabels(
+        dojangPos,
+        camera,
+        viewportWidth,
+        viewportHeight,
+        2.15,
+        minVisibleY
+      );
     },
     dispose: () => {
       actorShowcase.dispose();

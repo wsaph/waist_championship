@@ -1,21 +1,28 @@
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
+import { convertGroupToStylizedToon } from '@/engine/scene/toon_art_system';
 import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createSumoIslandZone(
   ctx: GameIslandZoneContext
 ): GameIslandZoneInstance {
-  const rawSumoZ = -10.5;
+  const ov = ctx.zoneOverrides?.sumo;
+  const rawSumoZ = ov ? ov.z : -10.5;
   const backPlazaX = ctx.sportsPlazaBackX ?? ctx.sportsPlazaX + 16.8;
   const sumoPos = new THREE.Vector3(
-    Math.min(ctx.islandCenterX + ctx.islandW / 2 - 5.2, backPlazaX),
+    ov ? ov.x : Math.min(ctx.islandCenterX + ctx.islandW / 2 - 5.2, backPlazaX),
     0.2,
-    Math.max(-(ctx.islandD / 2 - 5.2), Math.min(ctx.islandD / 2 - 5.2, rawSumoZ))
+    ov ? rawSumoZ : Math.max(-(ctx.islandD / 2 - 5.2), Math.min(ctx.islandD / 2 - 5.2, rawSumoZ))
   );
   const sumoGroup = new THREE.Group();
   sumoGroup.position.copy(sumoPos);
-  sumoGroup.rotation.y = -Math.PI * 0.28; // หันหน้าเวทีซูโม่เข้าหาลานประติมากรรมน้ำแข็งกลางสวนและมุมกล้องหลัก
+  sumoGroup.rotation.y = ov ? (ov.rotY ?? -1.78) : -Math.PI * 0.28;
+  if (ov && (ov.scaleX || ov.scaleY || ov.scaleZ)) {
+    sumoGroup.scale.set(ov.scaleX ?? 1, ov.scaleY ?? 1, ov.scaleZ ?? 1);
+  }
+  const tagYOffset = ov?.scaleY ? 5.15 * ov.scaleY : 5.15;
 
   const roofSnowMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72 });
   const clayEarthMat = new THREE.MeshStandardMaterial({ color: 0xc8a276, roughness: 0.88 });
@@ -179,6 +186,7 @@ export function createSumoIslandZone(
   const teppoBand = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.24, 12), kohakuWhiteMat);
   teppoBand.position.set(1.95, 1.55, 1.85);
   sumoGroup.add(teppoPost, teppoBand);
+  convertGroupToStylizedToon(sumoGroup, { outline: true });
 
   const actorShowcase = createIslandActorShowcaseController(sumoGroup, ctx.labelsContainer);
   ctx.scene.add(sumoGroup);
@@ -206,8 +214,8 @@ export function createSumoIslandZone(
     gameId: 'sumo',
     group: sumoGroup,
     position: sumoPos,
-    proximityRadius: 5.8,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight }) => {
+    proximityRadius: ov?.proximityRadius ?? 5.8,
+    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveSumo = ctx.getLiveLobby('sumo');
 
       actorShowcase.syncRoster(
@@ -233,20 +241,20 @@ export function createSumoIslandZone(
         renderedTagSig = nextTagSig;
         if (liveSumo?.status === 'started') {
           sumoTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 text-white border-2 border-amber-200 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🔒 สังเวียนซูโม่กำลังประลอง (${liveSumo.scoreLeft ?? 0} : ${liveSumo.scoreRight ?? 0}) • คลิกส่องริกิชิ!
+            <div class="player-tag-pill player-tag-pill--live">
+              🔒 🏯 ซูโม่ ${liveSumo.scoreLeft ?? 0}:${liveSumo.scoreRight ?? 0}<span class="tag-detail"> • คลิกดูประลอง!</span>
             </div>
           `;
         } else if (liveSumo?.status === 'waiting') {
           sumoTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-emerald-300 via-amber-200 to-orange-300 text-slate-950 border-2 border-white rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🟢 ห้องรอซูโม่ PvP (${liveSumo.count}/${liveSumo.max}) • เดินขึ้นเวทีรับคำท้า!
+            <div class="player-tag-pill player-tag-pill--waiting">
+              🟢 🏯 ซูโม่ (${liveSumo.count}/${liveSumo.max})<span class="tag-detail"> • รับคำท้า PvP!</span>
             </div>
           `;
         } else {
           sumoTagEl.innerHTML = `
-            <div class="bg-gradient-to-r from-purple-900 via-red-700 to-amber-500 text-amber-100 border-2 border-amber-200 rounded-xl px-2.5 py-0.5 shadow-[2px_2px_0px_#000] text-[10.5px] font-extrabold whitespace-nowrap hover:scale-105 transition">
-              🏯 สังเวียนซูโม่ฮอกไกโด (ชนพุงดันตกเวที 1v1 / ไต่ยศโยโกซึนะ!)
+            <div class="player-tag-pill">
+              🏯 ซูโม่<span class="tag-detail"> • ชนพุง 1v1</span>
             </div>
           `;
         }
@@ -263,23 +271,41 @@ export function createSumoIslandZone(
         act.charParts.mixer?.update(delta);
       });
 
-      tempProj.set(sumoPos.x, sumoPos.y + 5.15, sumoPos.z);
-      tempProj.project(camera);
-      if (tempProj.z < 1) {
-        sumoTagEl.style.setProperty(
-          '--tag-x',
-          `${((tempProj.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-        );
-        sumoTagEl.style.setProperty(
-          '--tag-y',
-          `${((-tempProj.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-        );
-        sumoTagEl.style.opacity = '1';
+      if (tagLayout) {
+        const isLive = Boolean(liveSumo && (liveSumo.status === 'started' || liveSumo.status === 'waiting'));
+        tagLayout.submit({
+          el: sumoTagEl,
+          worldX: sumoPos.x,
+          worldY: sumoPos.y + tagYOffset,
+          worldZ: sumoPos.z,
+          category: isLive ? 'sports_live' : 'sports',
+          fullWidth: 175,
+          compactWidth: 96,
+          height: 28,
+          nearWalkerRadius: 11,
+        });
       } else {
-        sumoTagEl.style.opacity = '0';
+        projectAndPositionFloatingTag({
+          tagEl: sumoTagEl,
+          worldX: sumoPos.x,
+          worldY: sumoPos.y + tagYOffset,
+          worldZ: sumoPos.z,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          minVisibleY,
+          tempVec: tempProj,
+        });
       }
 
-      actorShowcase.projectLabels(sumoPos, camera, viewportWidth, viewportHeight, 2.2);
+      actorShowcase.projectLabels(
+        sumoPos,
+        camera,
+        viewportWidth,
+        viewportHeight,
+        2.2,
+        minVisibleY
+      );
     },
     dispose: () => {
       actorShowcase.dispose();

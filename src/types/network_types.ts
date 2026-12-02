@@ -21,6 +21,33 @@ export interface IslandMovePacket {
   _senderInstance?: string;
 }
 
+/**
+ * Compact 7-element array payload `[userId, x, z, vx, vz, rotY, isWalking(0|1)]`
+ * with coordinates, velocities, and rotation rounded to 2 decimal places.
+ */
+export type CompactIslandMoveTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  0 | 1,
+];
+
+export interface CompactIslandMoveEnvelope {
+  d: CompactIslandMoveTuple;
+  _senderInstance?: string;
+}
+
+export interface IslandHelloReplyPacket {
+  m?: CompactIslandMoveTuple;
+  a?: [string, string];
+  f?: ['waiting' | 'bite' | 'reeling', number, number];
+  b?: string;
+  _senderInstance?: string;
+}
+
 export interface RemoteEntitySample {
   x: number;
   y: number;

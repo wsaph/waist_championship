@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import confetti from 'canvas-confetti';
-import { createClient } from '@/network/supabase_client';
+import {
+  awaitPendingChannelRemoval,
+  getSharedSupabaseClient,
+  removeSharedChannel,
+  type RealtimeChannel,
+} from '@/network/supabase_client';
 import type * as THREE from 'three';
 import type { TrackMarkerParts } from '@/engine/entities/character_entity';
 import {
@@ -144,38 +149,43 @@ export function useIslandTycoon({
       bc.onmessage = () => void fetchTycoonState();
     }
 
-    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const sbKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    if (!sbUrl || !sbKey) {
+    const sb = getSharedSupabaseClient();
+    if (!sb) {
       return () => bc?.close();
     }
 
-    const sb = createClient(sbUrl, sbKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    });
-    const ch = sb.channel('waist-tycoon-live');
-    ch.on('broadcast', { event: 'tycoon_roll' }, async ({ payload }) => {
-      const roll = payload?.roll as TycoonRollSummary | undefined;
-      if (roll && roll.actorId !== currentUserIdRef.current) {
-        showToast('🎲', roll.headline, roll.detail);
-        const actorMesh = charMeshesRef.current.find((m) => m.id === roll.actorId && !m.isSpectator);
-        if (islandTycoonCtrlRef.current) {
-          await islandTycoonCtrlRef.current.playRollOnIsland(roll, actorMesh);
+    let disposed = false;
+    let activeChannel: RealtimeChannel | null = null;
+    const topic = 'waist-tycoon-live';
+
+    void awaitPendingChannelRemoval(topic).then(() => {
+      if (disposed) return;
+      const ch = sb.channel(topic);
+      ch.on('broadcast', { event: 'tycoon_roll' }, async ({ payload }) => {
+        const roll = payload?.roll as TycoonRollSummary | undefined;
+        if (roll && roll.actorId !== currentUserIdRef.current) {
+          showToast('🎲', roll.headline, roll.detail);
+          const actorMesh = charMeshesRef.current.find((m) => m.id === roll.actorId && !m.isSpectator);
+          if (islandTycoonCtrlRef.current) {
+            await islandTycoonCtrlRef.current.playRollOnIsland(roll, actorMesh);
+          }
         }
-      }
-      void fetchTycoonState();
+        void fetchTycoonState();
+      });
+      ch.on('broadcast', { event: 'tycoon_sync' }, ({ payload }) => {
+        if (payload?.message && payload?.actorId !== currentUserIdRef.current) {
+          showToast('🏰', String(payload.message), '');
+        }
+        void fetchTycoonState();
+      });
+      ch.subscribe();
+      activeChannel = ch;
     });
-    ch.on('broadcast', { event: 'tycoon_sync' }, ({ payload }) => {
-      if (payload?.message && payload?.actorId !== currentUserIdRef.current) {
-        showToast('🏰', String(payload.message), '');
-      }
-      void fetchTycoonState();
-    });
-    ch.subscribe();
 
     return () => {
+      disposed = true;
       bc?.close();
-      void sb.removeChannel(ch);
+      void removeSharedChannel(sb, activeChannel);
     };
   }, [charMeshesRef, currentUserIdRef, enabled, fetchTycoonState, islandTycoonCtrlRef, showToast]);
 

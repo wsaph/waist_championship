@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildCharacterMesh, type CharacterMeshParts } from '@/engine/entities/character_entity';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
 import type { GamePlayerSummary, GameRosterSlot } from '@/games/types';
 
 function escapeHtml(raw: string): string {
@@ -48,7 +49,8 @@ export interface IslandActorShowcaseController {
     camera: THREE.PerspectiveCamera,
     viewportWidth: number,
     viewportHeight: number,
-    labelOffsetY?: number
+    labelOffsetY?: number,
+    minVisibleY?: number
   ) => void;
   dispose: () => void;
 }
@@ -170,15 +172,9 @@ export function createIslandActorShowcaseController(
 
         const actorTag = document.createElement('div');
         actorTag.className = 'player-tag pointer-events-none';
-        const pillStyle =
-          inferredTeam === 'left'
-            ? 'bg-sky-950/90 border-sky-300 text-sky-100'
-            : inferredTeam === 'right'
-              ? 'bg-rose-950/90 border-rose-300 text-rose-100'
-              : 'bg-amber-950/90 border-amber-300 text-amber-100';
         actorTag.innerHTML = `
-          <div class="px-2 py-0.5 rounded-full border ${pillStyle} text-[9.5px] font-extrabold whitespace-nowrap shadow">
-            ${escapeHtml(slotEntry.emoji || '🎮')} ${escapeHtml(slotEntry.name || 'ผู้เล่น')}
+          <div class="player-tag-pill player-tag-pill--mini">
+            ${escapeHtml(slotEntry.name || 'ผู้เล่น')}
           </div>
         `;
         labelsContainer.appendChild(actorTag);
@@ -198,28 +194,31 @@ export function createIslandActorShowcaseController(
         });
       });
     },
-    projectLabels: (_zoneWorldPos, camera, viewportWidth, viewportHeight, labelOffsetY = 2.25) => {
+    projectLabels: (
+      _zoneWorldPos,
+      camera,
+      viewportWidth,
+      viewportHeight,
+      labelOffsetY = 2.25,
+      minVisibleY = 0
+    ) => {
       if (actors.length > 0) {
         parentGroup.updateMatrixWorld();
       }
       for (let i = 0; i < actors.length; i++) {
         const act = actors[i];
         act.root.getWorldPosition(projVec);
-        projVec.y += labelOffsetY;
-        projVec.project(camera);
-        if (projVec.z < 1) {
-          act.tagEl.style.setProperty(
-            '--tag-x',
-            `${((projVec.x * 0.5 + 0.5) * viewportWidth).toFixed(1)}px`
-          );
-          act.tagEl.style.setProperty(
-            '--tag-y',
-            `${((-projVec.y * 0.5 + 0.5) * viewportHeight).toFixed(1)}px`
-          );
-          act.tagEl.style.opacity = '1';
-        } else {
-          act.tagEl.style.opacity = '0';
-        }
+        projectAndPositionFloatingTag({
+          tagEl: act.tagEl,
+          worldX: projVec.x,
+          worldY: projVec.y + labelOffsetY,
+          worldZ: projVec.z,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          minVisibleY,
+          tempVec: projVec,
+        });
       }
     },
     dispose: () => {
