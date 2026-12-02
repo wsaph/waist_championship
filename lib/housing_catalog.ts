@@ -62,7 +62,136 @@ export interface PublicIslandHouse {
   plotIndex: number;
 }
 
-export type VacantPlotKind = 'ready_built' | 'empty_lot';
+export type VacantPlotKind = 'ready_built' | 'empty_lot' | 'south_luxury';
+
+export type SouthLuxuryHouseStyle =
+  | 'windmill_bakery'
+  | 'japanese_ryokan'
+  | 'nordic_tower'
+  | 'alpine_conservatory';
+
+export interface SouthLuxuryHouseDef {
+  plotIndex: number;
+  id: string;
+  style: SouthLuxuryHouseStyle;
+  icon: string;
+  label: string;
+  shortLabel: string;
+  price: number;
+  tier: HouseTierLevel;
+  defaultRoofColor: string;
+  defaultWallColor: string;
+  defaultInteriorTheme: string;
+  desc: string;
+  x: number;
+  z: number;
+  rotY: number;
+  halfW: number;
+  halfD: number;
+  doorPos: { x: number; z: number };
+}
+
+export const SOUTH_LUXURY_PLOT_BASE = 100;
+
+export const SOUTH_LUXURY_HOUSES: readonly SouthLuxuryHouseDef[] = [
+  {
+    plotIndex: SOUTH_LUXURY_PLOT_BASE + 0,
+    id: 'scenic_house_windmill_bakery',
+    style: 'windmill_bakery',
+    icon: '🥐',
+    label: 'บ้านเบเกอรี่กังหันหิมะ',
+    shortLabel: 'เบเกอรี่กังหัน',
+    price: 12000,
+    tier: 3,
+    defaultRoofColor: '#9a3412',
+    defaultWallColor: '#fef3c7',
+    defaultInteriorTheme: 'theme_pastel_cafe',
+    desc: 'วิลล่าเบเกอรี่สไตล์ยุโรปพร้อมกังหันไม้หมุนจริงริมลานน้ำพุ ห้องกว้างระดับ Lv.3 (12×12 ช่อง วางเฟอร์นิเจอร์ได้ 42 ชิ้น) แถมฟรีธีมคาเฟ่พาสเทลมินต์!',
+    x: 23.0,
+    z: 33.0,
+    rotY: -0.92,
+    halfW: 5.2,
+    halfD: 4.4,
+    doorPos: { x: 17.75, z: 37.0 },
+  },
+  {
+    plotIndex: SOUTH_LUXURY_PLOT_BASE + 1,
+    id: 'scenic_house_japanese_ryokan',
+    style: 'japanese_ryokan',
+    icon: '🏮',
+    label: 'เรียวกังออนเซ็นญี่ปุ่น',
+    shortLabel: 'เรียวกังญี่ปุ่น',
+    price: 15000,
+    tier: 3,
+    defaultRoofColor: '#1e293b',
+    defaultWallColor: '#fffbeb',
+    defaultInteriorTheme: 'theme_sakura_tatami',
+    desc: 'เรียวกังไม้ซีดาร์ญี่ปุ่นพร้อมโคมแดงแกว่งไกวและบานโชจิอุ่นๆ ริมอ่าวใต้ ห้องกว้างระดับ Lv.3 (12×12 ช่อง) แถมฟรีธีมทาทามิซากุระ!',
+    x: 40.0,
+    z: 34.5,
+    rotY: -0.85,
+    halfW: 5.3,
+    halfD: 4.4,
+    doorPos: { x: 35.04, z: 38.86 },
+  },
+  {
+    plotIndex: SOUTH_LUXURY_PLOT_BASE + 2,
+    id: 'scenic_house_nordic_tower',
+    style: 'nordic_tower',
+    icon: '🔭',
+    label: 'บ้านหอคอยนักดูดาวนอร์ดิก',
+    shortLabel: 'หอคอยนอร์ดิก',
+    price: 18000,
+    tier: 3,
+    defaultRoofColor: '#1e3a8a',
+    defaultWallColor: '#f8fafc',
+    defaultInteriorTheme: 'theme_royal_marble',
+    desc: 'คฤหาสน์หอคอยนอร์ดิกชมดาวหลังคาสเลตน้ำเงินโซนผาตะวันออกเฉียงเหนือ ห้องกว้างระดับ Lv.3 (12×12 ช่อง) แถมฟรีธีมหินอ่อนทองคำคฤหาสน์!',
+    x: 65.0,
+    z: -42.0,
+    rotY: -0.58,
+    halfW: 5.0,
+    halfD: 4.4,
+    doorPos: { x: 61.4, z: -36.5 },
+  },
+  {
+    plotIndex: SOUTH_LUXURY_PLOT_BASE + 3,
+    id: 'scenic_house_alpine_conservatory',
+    style: 'alpine_conservatory',
+    icon: '🌿',
+    label: 'ชาเลต์เรือนกระจกฮอกไกโด',
+    shortLabel: 'ชาเลต์เรือนกระจก',
+    price: 22000,
+    tier: 3,
+    defaultRoofColor: '#3a6b52',
+    defaultWallColor: '#fef3c7',
+    defaultInteriorTheme: 'theme_nordic_wood',
+    desc: 'ชาเลต์ฮอกไกโดพร้อมเรือนกระจกเรืองแสงหรูหราที่สุดริมผาตะวันออกเฉียงเหนือ ห้องกว้างระดับ Lv.3 (12×12 ช่อง วางเฟอร์นิเจอร์ได้ 42 ชิ้น!)',
+    x: 71.0,
+    z: -28.4,
+    rotY: -0.82,
+    halfW: 5.2,
+    halfD: 4.4,
+    doorPos: { x: 66.2, z: -23.9 },
+  },
+];
+
+export function isSouthLuxuryPlotIndex(plotIndex: number): boolean {
+  return (
+    Number.isInteger(plotIndex) &&
+    plotIndex >= SOUTH_LUXURY_PLOT_BASE &&
+    plotIndex < SOUTH_LUXURY_PLOT_BASE + SOUTH_LUXURY_HOUSES.length
+  );
+}
+
+export function getSouthLuxuryHouseByPlot(plotIndex: number): SouthLuxuryHouseDef | null {
+  if (!isSouthLuxuryPlotIndex(plotIndex)) return null;
+  return SOUTH_LUXURY_HOUSES[plotIndex - SOUTH_LUXURY_PLOT_BASE] ?? null;
+}
+
+export function getSouthLuxuryHouseById(id: string): SouthLuxuryHouseDef | null {
+  return SOUTH_LUXURY_HOUSES.find((h) => h.id === id) ?? null;
+}
 
 export interface VacantPlotMeta {
   plotIndex: number;
@@ -71,6 +200,12 @@ export interface VacantPlotMeta {
   roofColor: string;
   wallColor: string;
   label: string;
+  shortLabel: string;
+  icon: string;
+  price: number;
+  tier: HouseTierLevel;
+  desc?: string;
+  southLuxuryId?: string;
 }
 
 export const STARTER_VILLAGE_PLOT_COUNT = 4;
@@ -83,6 +218,24 @@ const READY_BUILT_PLOT_PRESETS: ReadonlyArray<{ roofColor: string; wallColor: st
 
 export function getVacantPlotMeta(plotIndex: number): VacantPlotMeta {
   const safeIdx = Math.max(0, Math.floor(plotIndex));
+  const luxury = getSouthLuxuryHouseByPlot(safeIdx);
+  if (luxury) {
+    return {
+      plotIndex: luxury.plotIndex,
+      plotNumber: luxury.plotIndex - SOUTH_LUXURY_PLOT_BASE + 1,
+      kind: 'south_luxury',
+      roofColor: luxury.defaultRoofColor,
+      wallColor: luxury.defaultWallColor,
+      label: luxury.label,
+      shortLabel: luxury.shortLabel,
+      icon: luxury.icon,
+      price: luxury.price,
+      tier: luxury.tier,
+      desc: luxury.desc,
+      southLuxuryId: luxury.id,
+    };
+  }
+  const starterCost = HOUSE_TIERS[0]?.cost ?? 1500;
   const preset = READY_BUILT_PLOT_PRESETS[safeIdx];
   if (preset) {
     return {
@@ -92,6 +245,10 @@ export function getVacantPlotMeta(plotIndex: number): VacantPlotMeta {
       roofColor: preset.roofColor,
       wallColor: preset.wallColor,
       label: `บ้านพร้อมอยู่ แปลง #${safeIdx + 1}`,
+      shortLabel: `บ้านแปลง #${safeIdx + 1}`,
+      icon: '🏡',
+      price: starterCost,
+      tier: 1,
     };
   }
   return {
@@ -101,6 +258,10 @@ export function getVacantPlotMeta(plotIndex: number): VacantPlotMeta {
     roofColor: '#9a3412',
     wallColor: '#fef3c7',
     label: `ที่ดินว่าง แปลง #${safeIdx + 1}`,
+    shortLabel: `ที่ดิน #${safeIdx + 1}`,
+    icon: '🪵',
+    price: starterCost,
+    tier: 1,
   };
 }
 
@@ -112,7 +273,8 @@ export function computeVillageTotalPlotCount(
   const validOccupied = new Set<number>();
   let maxOccupied = -1;
   for (const raw of occupiedPlotIndices) {
-    if (Number.isInteger(raw) && raw >= 0) {
+    // Only North Village standard plots (< SOUTH_LUXURY_PLOT_BASE) drive North row expansion
+    if (Number.isInteger(raw) && raw >= 0 && raw < SOUTH_LUXURY_PLOT_BASE) {
       validOccupied.add(raw);
       if (raw > maxOccupied) maxOccupied = raw;
     }
@@ -137,11 +299,14 @@ export interface HouseInventoryEntry {
   quantity: number;
 }
 
-export interface OwnerHouseDetail {
+export interface PublicHouseInteriorDetail {
   house: PublicIslandHouse;
+  placements: HousePlacementRecord[];
+}
+
+export interface OwnerHouseDetail extends PublicHouseInteriorDetail {
   inventory: HouseInventoryEntry[];
   unlockedThemes: string[];
-  placements: HousePlacementRecord[];
   points: number;
 }
 

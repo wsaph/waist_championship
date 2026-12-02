@@ -555,6 +555,7 @@ export class VolleyballRoomController {
       ...opts.me,
       joinedAt: now,
       slotUpdatedAt: now,
+      stateUpdatedAt: now,
     };
 
     this.base = new BaseRoomController<PresencePlayer>({
@@ -566,6 +567,19 @@ export class VolleyballRoomController {
       events: VOLLEYBALL_2D_EVENTS,
       isMatchActive: opts.isMatchActive,
       getRoomStatus: opts.getRoomStatus,
+      mergeMember: (cached, incoming) => {
+        const cachedVer = cached.stateUpdatedAt ?? cached.slotUpdatedAt;
+        const incomingVer = incoming.stateUpdatedAt ?? incoming.slotUpdatedAt;
+        const cachedWins = cachedVer > incomingVer;
+        const newer = cachedWins ? cached : incoming;
+        const older = cachedWins ? incoming : cached;
+        return {
+          ...newer,
+          isHidden: newer.isHidden ?? older.isHidden,
+          pingMs: newer.pingMs ?? older.pingMs,
+          isDesktop: newer.isDesktop ?? older.isDesktop,
+        };
+      },
       onMembersChange: (members, electedHostId) => {
         const resolved = this.emitLobby(members, electedHostId);
         if (resolved.hostClientId === this.clientId && members.length > 1) {
@@ -655,11 +669,14 @@ export class VolleyballRoomController {
   ): Promise<void> {
     if (this.destroyed) return;
     const prev = this.base.getMe();
+    const now = Date.now();
+    const prevVer = prev.stateUpdatedAt ?? prev.slotUpdatedAt;
     const slotChanged =
       patch.desiredSlot !== undefined && patch.desiredSlot !== prev.desiredSlot;
     await this.base.updateMyPresence({
       ...patch,
-      slotUpdatedAt: slotChanged ? Date.now() : prev.slotUpdatedAt,
+      slotUpdatedAt: slotChanged ? now : prev.slotUpdatedAt,
+      stateUpdatedAt: Math.max(now, prevVer + 1),
     });
   }
 

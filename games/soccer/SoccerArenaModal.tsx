@@ -5,6 +5,7 @@ import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import { sessionFetch } from '@/lib/client_session';
 import { detectDeviceTier } from '@/engine/scene/scene_manager';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   GK_DECISION_SECONDS,
   GOAL_ZONES,
@@ -749,7 +750,7 @@ export function PenaltyShootoutGame({
       }
 
       const slotsSnap = matchSlotsRef.current;
-      if (amIMatchHostRef.current || isPracticeRef.current) {
+      if (amIMatchHostRef.current && !isPracticeRef.current) {
         onLobbyBroadcastRef.current?.({
           roomCode: roomCode || '6666',
           mode: selectedMode,
@@ -1144,6 +1145,29 @@ export function PenaltyShootoutGame({
       const cleanName = nickname.trim() || 'กัปตันสายฟ้า';
       setNickname(cleanName);
 
+      // Clear our own waiting-room banner before entering offline AI practice (never lock the island)
+      if (
+        screenRef.current === 'lobby' &&
+        !isPracticeRef.current &&
+        roomCode &&
+        lobbyStateRef.current.hostClientId === clientIdRef.current &&
+        lobbyStateRef.current.humanCount <= 1
+      ) {
+        const myEmoji =
+          activeMyAvatarRef.current?.emoji || getPenaltyCharacter(selectedModelId).emoji;
+        onLobbyBroadcastRef.current?.({
+          roomCode,
+          mode: targetMode === 'penalty' ? 'penalty' : '3v3',
+          hostUserId: currentUserId || 0,
+          hostName: cleanName,
+          hostEmoji: myEmoji,
+          count: 0,
+          max: targetMode === 'penalty' ? 2 : 6,
+          status: 'closed',
+          roster: [],
+        });
+      }
+
       const meMember: PenaltyPresenceMember = {
         clientId: clientIdRef.current,
         userId: currentUserId,
@@ -1170,7 +1194,15 @@ export function PenaltyShootoutGame({
         startedAt: Date.now(),
       });
     },
-    [activeMyAvatar, currentUserId, launchMatchWithSlots, nickname, selectedMode, selectedModelId]
+    [
+      activeMyAvatar,
+      currentUserId,
+      launchMatchWithSlots,
+      nickname,
+      roomCode,
+      selectedMode,
+      selectedModelId,
+    ]
   );
 
   const returnToLobbyOrHome = useCallback((target: 'home' | 'lobby') => {
@@ -1324,7 +1356,7 @@ export function PenaltyShootoutGame({
     const isPlayingNow =
       (screen === 'playing_3v3' && !fbWinnerTeam) ||
       (screen === 'playing_penalty' && !scoreSummary.isFinished);
-    if (isPlayingNow && (amIMatchHost || isPractice)) {
+    if (isPlayingNow && amIMatchHost && !isPractice) {
       const emitStarted = () => {
         const is3v3Context = screen === 'playing_3v3' || cameFrom3v3TieScore !== null;
         const slotOrder: readonly FootballSlotId[] = is3v3Context
@@ -1386,9 +1418,10 @@ export function PenaltyShootoutGame({
     invitedTargetName,
   ]);
 
-  // Connect Supabase Realtime Presence + Broadcast Room when `roomCode` is active
+  // Connect Supabase Realtime Presence + Broadcast Room when `roomCode` is active (skipped during offline AI practice)
   useEffect(() => {
     const shouldStayConnected =
+      !isPractice &&
       Boolean(roomCode) &&
       (screen === 'lobby' ||
         screen === 'playing_3v3' ||
@@ -1758,6 +1791,7 @@ export function PenaltyShootoutGame({
   }, [
     roomCode,
     screen,
+    isPractice,
     currentUserId,
     nickname,
     selectedModelId,
@@ -2472,6 +2506,7 @@ export function PenaltyShootoutGame({
       (p) => p.clientId !== clientIdRef.current
     );
     if (
+      !isPracticeRef.current &&
       lobbyState.hostClientId === clientIdRef.current &&
       roomCode &&
       !hasOtherHumans
@@ -2922,7 +2957,7 @@ export function PenaltyShootoutGame({
                     {embeddedModal ? 'สนามฟุตบอล 3D' : `ห้องฟุตบอล #${roomCode}`}
                   </h2>
                   <div className="text-[11px] font-bold text-emerald-300">
-                    ออนไลน์ {lobbyState.humanCount}/{lobbyState.maxPlayers} คน • ชนะรับ +5 💰
+                    ออนไลน์ {lobbyState.humanCount}/{lobbyState.maxPlayers} คน • ชนะรับ +5 <GoldCoinIcon size={12} />
                   </div>
                 </div>
               </div>
@@ -3306,7 +3341,7 @@ export function PenaltyShootoutGame({
 
                 {rewardNotice && (
                   <div className="rounded-xl bg-emerald-950/90 border border-emerald-400 px-3 py-2 text-xs font-extrabold text-emerald-200">
-                    {rewardNotice}
+                    <CoinText text={rewardNotice} size={13} />
                   </div>
                 )}
                 {dbSaveNotice && (
@@ -3667,7 +3702,7 @@ export function PenaltyShootoutGame({
 
                 {rewardNotice && (
                   <div className="rounded-xl bg-emerald-950/90 border border-emerald-400 px-3 py-2 text-xs font-extrabold text-emerald-200">
-                    {rewardNotice}
+                    <CoinText text={rewardNotice} size={13} />
                   </div>
                 )}
                 {dbSaveNotice && (

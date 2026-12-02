@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export const QUICK_SYNC_STORAGE_KEY = 'waist_quick_sync_key';
 const EXISTING_ARENA_USER_ID_KEY = 'waist_user_id';
@@ -700,9 +701,12 @@ export default function QuickStepsPage() {
                     <div className="font-[family-name:var(--font-kanit)] font-black text-base text-white truncate">
                       {profile.user.name}
                     </div>
-                    <div className="text-xs font-extrabold text-amber-300">
-                      💰 {profile.user.points.toLocaleString()} เหรียญ
-                      {tycoonInfo ? ` • 🎲 ลูกเต๋า ${tycoonInfo.diceTotal}` : ''}
+                    <div className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-300">
+                      <GoldCoinIcon size={14} />
+                      <span>
+                        {profile.user.points.toLocaleString()} เหรียญ
+                        {tycoonInfo ? ` • 🎲 ลูกเต๋า ${tycoonInfo.diceTotal}` : ''}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -921,8 +925,9 @@ export default function QuickStepsPage() {
                       : '✅ ยอดก้าววันนี้เป็นปัจจุบันแล้ว'}
                   </span>
                   {lastResult.earnedPoints > 0 && (
-                    <span className="bg-amber-400 text-slate-950 font-black text-xs px-2.5 py-0.5 rounded-full border border-black">
-                      +{lastResult.earnedPoints} 💰
+                    <span className="inline-flex items-center gap-1 bg-amber-400 text-slate-950 font-black text-xs px-2.5 py-0.5 rounded-full border border-black">
+                      <span>+{lastResult.earnedPoints}</span>
+                      <GoldCoinIcon size={13} />
                     </span>
                   )}
                 </div>

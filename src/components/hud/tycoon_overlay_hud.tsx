@@ -16,6 +16,7 @@ import {
   type TycoonPlayerView,
   type TycoonTileState,
 } from '@/engine/physics/tycoon_rules';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export interface DiceRollerProps {
   diceQuota: number;
@@ -271,8 +272,9 @@ export function IslandTycoonOverlay({
       {currentPlayer && (
         <div className="fixed top-[58px] md:top-[68px] right-2.5 z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
           <div className="flex items-center gap-1.5 rounded-2xl bg-white/95 border-2 border-slate-900 px-3 py-1.5 shadow-[0_3px_0_#0f172a]">
-            <span className="text-xs font-black text-emerald-700">
-              💰 {currentPlayer.cash.toLocaleString()}
+            <span className="inline-flex items-center gap-1 text-xs font-black text-emerald-700">
+              <GoldCoinIcon size={14} />
+              <span>{currentPlayer.cash.toLocaleString()}</span>
             </span>
             <span className="text-slate-300">|</span>
             <button
@@ -776,8 +778,9 @@ export function TycoonHud({
               )}
               <div className="text-right">
                 <div className="text-[10px] font-bold text-emerald-200/80 leading-none">เงินสด</div>
-                <div className="text-xs sm:text-sm font-black text-emerald-300">
-                  💰 {currentPlayer.cash.toLocaleString()}
+                <div className="inline-flex items-center gap-1 text-xs sm:text-sm font-black text-emerald-300">
+                  <GoldCoinIcon size={14} />
+                  <span>{currentPlayer.cash.toLocaleString()}</span>
                 </div>
               </div>
               <div className="h-6 w-px bg-white/20" />
@@ -871,8 +874,9 @@ export function TycoonHud({
                           />
                         </div>
                         <div className="flex items-center justify-between text-[10px] font-bold text-slate-600">
-                          <span>
-                            💰 {p.cash.toLocaleString()} • 🏠 {p.ownedTileCount} เมือง
+                          <span className="inline-flex items-center gap-1">
+                            <GoldCoinIcon size={12} />
+                            <span>{p.cash.toLocaleString()} • 🏠 {p.ownedTileCount} เมือง</span>
                           </span>
                           <span className="text-emerald-700">
                             👟 {p.todaySteps.toLocaleString()} ก้าว

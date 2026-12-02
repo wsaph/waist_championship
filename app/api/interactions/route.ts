@@ -69,7 +69,7 @@ export async function POST(req: Request) {
     const cleanMsg = typeof message === 'string' ? message.trim().slice(0, 120) : '';
 
     const insertRes = await turso.execute({
-      sql: 'INSERT INTO interactions (sender_id, sender_name, sender_emoji, target_user_id, kind, gift_item, message, dividend_claimed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
+      sql: 'INSERT INTO interactions (sender_id, sender_name, sender_emoji, target_user_id, kind, gift_item, message) VALUES (?, ?, ?, ?, ?, ?, ?)',
       args: [validSenderId, senderName, senderEmoji, Number(targetUserId), finalKind, giftItem, cleanMsg],
     });
 

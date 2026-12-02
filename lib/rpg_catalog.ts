@@ -168,46 +168,6 @@ export function computeGoalProgress(
   return { pct: clamped, diffLabel, isInFoodStall };
 }
 
-export const SIDE_QUEST_SEASON_CAP = 500;
-
-/**
- * คำนวณเหรียญสะสมสูงสุดที่ควรได้รับจาก "ภารกิจรอง" ตามปริมาณที่ทำได้จริง (ไม่สน % เป้าที่ตั้งเอง)
- * เพดานสูงสุด 500 🪙/ซีซั่น เพื่อป้องกันการตั้งเป้าง่ายเกินไปจนปั๊มกาชาเฟ้อ
- */
-export function computeSideQuestCoins(
-  goalType: string,
-  startVal: number,
-  currentVal: number
-): number {
-  if (goalType === 'weight_loss') {
-    const achievedKg = Math.max(0, startVal - currentVal);
-    return Math.min(SIDE_QUEST_SEASON_CAP, Math.floor(achievedKg * 80));
-  }
-  if (goalType === 'weight_gain' || goalType === 'muscle_gain') {
-    const achievedKg = Math.max(0, currentVal - startVal);
-    return Math.min(SIDE_QUEST_SEASON_CAP, Math.floor(achievedKg * 80));
-  }
-  if (goalType === 'distance_accumulate') {
-    const achievedKm = Math.max(0, currentVal);
-    return Math.min(SIDE_QUEST_SEASON_CAP, Math.floor(achievedKm * 10));
-  }
-  if (goalType === 'reps_accumulate') {
-    const achievedReps = Math.max(0, currentVal);
-    return Math.min(SIDE_QUEST_SEASON_CAP, Math.floor(achievedReps / 10));
-  }
-  return 0;
-}
-
-export function getSideQuestRewardHint(goalType?: string): string {
-  if (goalType === 'distance_accumulate') {
-    return 'สะสมจริง +10 💰/กม. (สูงสุด 500 💰/ซีซั่น) + โบนัสส่งผลรายวัน +10 💰';
-  }
-  if (goalType === 'reps_accumulate') {
-    return 'สะสมจริง +1 💰/10 ครั้ง (สูงสุด 500 💰/ซีซั่น) + โบนัสส่งผลรายวัน +10 💰';
-  }
-  return 'ทำได้จริง +80 💰/กก. (สูงสุด 500 💰/ซีซั่น) + โบนัสส่งผลรายวัน +10 💰';
-}
-
 export type GenderType = 'female' | 'male';
 
 export interface BmiMeta {
@@ -796,6 +756,66 @@ export function parsePropColors(raw: unknown): PropColorMap {
   }
 }
 
+export type GachaBannerId = 'fashion' | 'companion' | 'aura';
+
+export interface GachaBannerConfig {
+  id: GachaBannerId;
+  name: string;
+  shortName: string;
+  icon: string;
+  subtitle: string;
+  categories: readonly ShopCategory[];
+  accentGradient: string;
+  borderClass: string;
+}
+
+export const DEFAULT_GACHA_BANNER_ID: GachaBannerId = 'fashion';
+
+export const GACHA_BANNERS: readonly GachaBannerConfig[] = [
+  {
+    id: 'fashion',
+    name: 'ตู้แฟชั่น & อาวุธ',
+    shortName: 'แฟชั่น&อาวุธ',
+    icon: '👗',
+    subtitle: 'หมวก • หน้า/แว่น • ชุด • อาวุธ',
+    categories: ['hat', 'face', 'armor', 'weapon'],
+    accentGradient: 'from-fuchsia-950 via-purple-950 to-slate-950',
+    borderClass: 'border-pink-400/80',
+  },
+  {
+    id: 'companion',
+    name: 'ตู้สัตว์เลี้ยง & สัตว์ขี่',
+    shortName: 'สัตว์เลี้ยง&ขี่',
+    icon: '🐾',
+    subtitle: 'สัตว์ขี่ • สัตว์เลี้ยงคู่หู',
+    categories: ['mount', 'pet'],
+    accentGradient: 'from-amber-950 via-orange-950 to-slate-950',
+    borderClass: 'border-amber-400/80',
+  },
+  {
+    id: 'aura',
+    name: 'ตู้ปีก ออร่า & หลักปักลู่',
+    shortName: 'ปีก&ออร่า',
+    icon: '✨',
+    subtitle: 'ปีก/กระเป๋า • ออร่า • หลักปักลู่',
+    categories: ['wings', 'aura', 'marker'],
+    accentGradient: 'from-cyan-950 via-indigo-950 to-slate-950',
+    borderClass: 'border-cyan-400/80',
+  },
+] as const;
+
+export const GACHA_RATES: Record<GachaRarity, number> = {
+  legendary: 0.05,
+  epic: 0.25,
+  rare: 0.70,
+};
+
+export const GACHA_RARITY_RANK: Record<GachaRarity, number> = {
+  rare: 1,
+  epic: 2,
+  legendary: 3,
+};
+
 export const GACHA_SPIN_COST = 180;
 export const GACHA_MULTI_COUNT = 8;
 export const GACHA_MULTI_COST = 1280;
@@ -989,6 +1009,170 @@ export const SHOP_ITEMS: ShopItem[] = [
 ];
 
 export const GACHA_EXCLUSIVE_ITEMS = SHOP_ITEMS.filter((it) => it.isGachaOnly);
+
+const GACHA_BANNER_MAP: Record<GachaBannerId, GachaBannerConfig> = {
+  fashion: GACHA_BANNERS[0],
+  companion: GACHA_BANNERS[1],
+  aura: GACHA_BANNERS[2],
+};
+
+export function isValidGachaBannerId(value: unknown): value is GachaBannerId {
+  return value === 'fashion' || value === 'companion' || value === 'aura';
+}
+
+export function getGachaBannerConfig(bannerId?: GachaBannerId): GachaBannerConfig {
+  return GACHA_BANNER_MAP[bannerId ?? DEFAULT_GACHA_BANNER_ID] ?? GACHA_BANNERS[0];
+}
+
+export function getGachaBannerForCategory(category: ShopCategory): GachaBannerConfig {
+  return GACHA_BANNERS.find((b) => b.categories.includes(category)) ?? GACHA_BANNERS[0];
+}
+
+export function getGachaBannerItems(bannerId: GachaBannerId): ShopItem[] {
+  const banner = getGachaBannerConfig(bannerId);
+  return GACHA_EXCLUSIVE_ITEMS.filter((it) => banner.categories.includes(it.category));
+}
+
+export function rollGachaTargetRarity(rng: () => number = Math.random): GachaRarity {
+  const r = rng();
+  if (r < GACHA_RATES.legendary) return 'legendary';
+  if (r < GACHA_RATES.legendary + GACHA_RATES.epic) return 'epic';
+  return 'rare';
+}
+
+export function rollGachaGuaranteedHighRarity(
+  rng: () => number = Math.random
+): 'epic' | 'legendary' {
+  const highTotal = GACHA_RATES.legendary + GACHA_RATES.epic;
+  const r = rng();
+  if (highTotal > 0 && r < GACHA_RATES.legendary / highTotal) return 'legendary';
+  return 'epic';
+}
+
+export function resolveEquipColumnForCategory(category: ShopCategory): string {
+  switch (category) {
+    case 'hat':
+      return 'equip_hat';
+    case 'face':
+      return 'equip_face';
+    case 'armor':
+      return 'equip_armor';
+    case 'weapon':
+      return 'equip_weapon';
+    case 'wings':
+      return 'equip_wings';
+    case 'aura':
+      return 'equip_aura';
+    case 'mount':
+      return 'equip_mount';
+    case 'marker':
+      return 'equip_marker';
+    case 'pet':
+    default:
+      return 'equip_pet_gear';
+  }
+}
+
+export interface GachaExecutionSummary {
+  banner: GachaBannerConfig;
+  results: GachaRollResult[];
+  newItemIds: string[];
+  totalRefund: number;
+  bestNew: ShopItem | undefined;
+  bestItem: ShopItem;
+  unlockedItems: string[];
+  remainingUnowned: number;
+  remainingUnownedInBanner: number;
+}
+
+export function executeGachaRolls(params: {
+  bannerId?: GachaBannerId;
+  count: number;
+  ownedIds: Iterable<string>;
+  rng?: () => number;
+}): GachaExecutionSummary {
+  const rng = params.rng ?? Math.random;
+  const banner = getGachaBannerConfig(params.bannerId);
+  const bannerPool = getGachaBannerItems(banner.id);
+  const effectivePool = bannerPool.length > 0 ? bannerPool : GACHA_EXCLUSIVE_ITEMS;
+  const actualCount = params.count === GACHA_MULTI_COUNT ? GACHA_MULTI_COUNT : 1;
+
+  const ownedSet = new Set<string>(params.ownedIds);
+  const results: GachaRollResult[] = [];
+  const newItemIds: string[] = [];
+  let totalRefund = 0;
+
+  for (let i = 0; i < actualCount; i++) {
+    const isLastOfMulti = actualCount >= GACHA_MULTI_COUNT && i === actualCount - 1;
+    const hasHighTierAlready = results.some(
+      (r) => r.item.rarity === 'epic' || r.item.rarity === 'legendary'
+    );
+
+    let candidatePool = effectivePool;
+    if (isLastOfMulti && !hasHighTierAlready) {
+      const guaranteedRarity = rollGachaGuaranteedHighRarity(rng);
+      const inGuaranteedTier = effectivePool.filter((it) => it.rarity === guaranteedRarity);
+      if (inGuaranteedTier.length > 0) {
+        candidatePool = inGuaranteedTier;
+      } else {
+        const highTier = effectivePool.filter(
+          (it) => it.rarity === 'epic' || it.rarity === 'legendary'
+        );
+        if (highTier.length > 0) candidatePool = highTier;
+      }
+    } else {
+      const rolledRarity = rollGachaTargetRarity(rng);
+      const inTier = effectivePool.filter((it) => it.rarity === rolledRarity);
+      if (inTier.length > 0) candidatePool = inTier;
+    }
+
+    const idx = Math.min(candidatePool.length - 1, Math.floor(rng() * candidatePool.length));
+    const picked = candidatePool[idx];
+    const isDuplicate = ownedSet.has(picked.id);
+    const refundPoints = isDuplicate ? GACHA_DUPLICATE_REFUND[picked.rarity || 'rare'] : 0;
+
+    if (isDuplicate) {
+      totalRefund += refundPoints;
+    } else {
+      ownedSet.add(picked.id);
+      newItemIds.push(picked.id);
+    }
+
+    results.push({ item: picked, isDuplicate, refundPoints });
+  }
+
+  const wonItems = results.map((r) => r.item);
+  const bestNew = results
+    .filter((r) => !r.isDuplicate)
+    .sort(
+      (a, b) =>
+        (GACHA_RARITY_RANK[b.item.rarity || 'rare'] || 1) -
+        (GACHA_RARITY_RANK[a.item.rarity || 'rare'] || 1)
+    )[0]?.item;
+
+  const bestItem =
+    bestNew ||
+    [...wonItems].sort(
+      (a, b) =>
+        (GACHA_RARITY_RANK[b.rarity || 'rare'] || 1) -
+        (GACHA_RARITY_RANK[a.rarity || 'rare'] || 1)
+    )[0];
+
+  const remainingUnowned = GACHA_EXCLUSIVE_ITEMS.filter((it) => !ownedSet.has(it.id)).length;
+  const remainingUnownedInBanner = effectivePool.filter((it) => !ownedSet.has(it.id)).length;
+
+  return {
+    banner,
+    results,
+    newItemIds,
+    totalRefund,
+    bestNew,
+    bestItem,
+    unlockedItems: Array.from(ownedSet),
+    remainingUnowned,
+    remainingUnownedInBanner,
+  };
+}
 
 export const FREE_DEFAULT_ITEMS = new Set([
   'none',

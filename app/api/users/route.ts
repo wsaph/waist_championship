@@ -158,8 +158,8 @@ export async function POST(req: Request) {
     if (finalRole === 'competitor') {
       await turso.execute({
         sql: `INSERT INTO season_entries (
-          season_id, user_id, goal_type, start_val, current_val, target_val, max_progress_awarded
-        ) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+          season_id, user_id, goal_type, start_val, current_val, target_val
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
         args: [activeSeasonId, newUserId, finalGoalType, safeStart, safeStart, safeGoal],
       });
 
@@ -402,7 +402,7 @@ export async function PATCH(req: Request) {
         });
       } else {
         await turso.execute({
-          sql: `INSERT INTO season_entries (season_id, user_id, goal_type, start_val, current_val, target_val, max_progress_awarded) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+          sql: `INSERT INTO season_entries (season_id, user_id, goal_type, start_val, current_val, target_val) VALUES (?, ?, ?, ?, ?, ?)`,
           args: [activeSeasonId, userId, finalGoalType, entryStart, entryStart, nextGoal],
         });
       }

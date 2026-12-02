@@ -4,13 +4,13 @@ import React, { useEffect } from 'react';
 import { resolvePowerBoostMeta } from '@/lib/power_boost';
 import { useGameUiStore } from '@/store/game_ui_store';
 import type { ActiveSeasonSummary, PlayerProfile } from '@/types/game_types';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export interface IslandScoreboardDrawerProps {
   isOpen: boolean;
   rankedPlayers: PlayerProfile[];
   petWalkingUserIds?: Set<number>;
   activeSeason: ActiveSeasonSummary | null;
-  activeQuestTagByUserId: Record<number, string>;
   onOpenStepAdmin: () => void;
   onFocusPlayer: (playerId: number) => void;
   onCloseMobileDrawer: () => void;
@@ -21,7 +21,6 @@ export function IslandScoreboardDrawer({
   rankedPlayers,
   petWalkingUserIds,
   activeSeason,
-  activeQuestTagByUserId,
   onOpenStepAdmin,
   onFocusPlayer,
   onCloseMobileDrawer,
@@ -135,11 +134,6 @@ export function IslandScoreboardDrawer({
                           <span className="px-1 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 font-bold">
                             👟 {(p.stepCount ?? 0).toLocaleString()} ก้าว
                           </span>
-                          {activeQuestTagByUserId[p.id] && (
-                            <span className="px-1 rounded bg-amber-950/75 text-amber-200 border border-amber-500/40 truncate max-w-[140px]">
-                              📜 {activeQuestTagByUserId[p.id]}
-                            </span>
-                          )}
                           {pBoost.netPower !== 0 && (
                             <span
                               className={`px-1.5 rounded-full border text-[9px] font-extrabold ${pBoost.badgeBgClass}`}
@@ -158,8 +152,9 @@ export function IslandScoreboardDrawer({
                       >
                         {pctVal}%
                       </div>
-                      <div className="text-[9px] font-bold text-amber-300/80">
-                        💰 {p.points ?? 100}
+                      <div className="text-[9px] font-bold text-amber-300/80 inline-flex items-center justify-end gap-0.5">
+                        <GoldCoinIcon size={11} />
+                        <span>{p.points ?? 100}</span>
                       </div>
                     </div>
                   </div>
@@ -178,7 +173,6 @@ export interface CompetitorProgressHudProps {
   defaultStepTarget: number;
   isWalkingFree: boolean;
   hideForTouchGamepad?: boolean;
-  questTag?: string;
   onInspectPlayer: (player: PlayerProfile) => void;
 }
 
@@ -187,7 +181,6 @@ export function CompetitorProgressHud({
   defaultStepTarget,
   isWalkingFree,
   hideForTouchGamepad = false,
-  questTag,
   onInspectPlayer,
 }: CompetitorProgressHudProps) {
   if (!me) return null;
@@ -219,9 +212,6 @@ export function CompetitorProgressHud({
         <span>
           👟 {(me.stepCount ?? 0).toLocaleString()} / {target.toLocaleString()} ก้าว
         </span>
-        {questTag && (
-          <span className="text-amber-300 truncate max-w-[180px]">📜 {questTag}</span>
-        )}
       </div>
     </div>
   );

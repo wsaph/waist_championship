@@ -122,8 +122,12 @@ const { createLoyKrathongSceneController } = await import(
 );
 const { registerLoyKrathongBgm } = await import('../festivals/loy-krathong/bgm.ts');
 const {
+  DEFAULT_ISLAND_BGM_TRACK,
+  WINTER_SONATA_BGM_TRACK_ID,
+  WINTER_SONATA_YT_ID,
   __resetBgmStateForTests,
   getCurrentBgmTrack,
+  getRegisteredFestivalBgmTrack,
   isBgmPlaying,
   preloadBgm,
   registerFestivalBgmTrack,
@@ -866,7 +870,19 @@ test('lib/bgm switches dynamically across multiple festival YouTube tracks and a
     assert.equal(ytCalls[0].op, 'seekTo');
     assert.equal(ytCalls[1].op, 'playVideo');
 
-    // 5. Switching back to normal 'arena' pauses YouTube and starts WebAudio synth, then stopBgm stops all
+    // 5. Default Hokkaido Winter Sonata instrumental BGM switches cleanly via loadVideoById('v6qtCmCNbbM', 0)
+    assert.equal(DEFAULT_ISLAND_BGM_TRACK, WINTER_SONATA_BGM_TRACK_ID);
+    assert.equal(WINTER_SONATA_YT_ID, 'v6qtCmCNbbM');
+    assert.equal(getRegisteredFestivalBgmTrack(WINTER_SONATA_BGM_TRACK_ID)?.youtubeVideoId, 'v6qtCmCNbbM');
+    ytCalls.length = 0;
+    startBgm(DEFAULT_ISLAND_BGM_TRACK);
+    assert.equal(getCurrentBgmTrack(), 'winter_sonata');
+    assert.ok(
+      ytCalls.some((c) => c.op === 'loadVideoById' && c.videoId === 'v6qtCmCNbbM'),
+      `Expected loadVideoById('v6qtCmCNbbM'), got: ${JSON.stringify(ytCalls)}`
+    );
+
+    // 6. Switching back to legacy 'arena' pauses YouTube and starts WebAudio synth, then stopBgm stops all
     ytCalls.length = 0;
     startBgm('arena');
     assert.equal(getCurrentBgmTrack(), 'arena');

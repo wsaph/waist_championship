@@ -5,7 +5,6 @@ import { turso } from '@/lib/turso_client';
 import {
   computeBmiMeta,
   computeGoalProgress,
-  computeSideQuestCoins,
   FREE_DEFAULT_ITEMS,
   getGoalTypeMeta,
   parsePropColors,
@@ -422,8 +421,6 @@ export async function POST(req: Request) {
     let startVal = Number(user.start_weight || 65);
     let prevVal = Number(user.start_weight || 65);
     let targetVal = Number(user.goal_weight || 55);
-    let prevMaxAwarded = 0;
-    let prevSideCoinsAwarded = 0;
     let prevStepCount = 0;
 
     if (entryRes.rows.length > 0) {
@@ -432,16 +429,10 @@ export async function POST(req: Request) {
       startVal = Number(eRow.start_val);
       prevVal = Number(eRow.current_val);
       targetVal = Number(eRow.target_val);
-      prevMaxAwarded = Number(eRow.max_progress_awarded ?? 0);
-      prevSideCoinsAwarded = Number(eRow.side_coins_awarded ?? 0);
-      // กรณีข้อมูลเก่าก่อนเพิ่มคอลัมน์ side_coins_awarded: กันจ่ายซ้ำสำหรับผลงานเดิมที่เคยรับเหรียญไปแล้ว
-      if (prevSideCoinsAwarded === 0 && prevMaxAwarded > 0) {
-        prevSideCoinsAwarded = computeSideQuestCoins(goalType, startVal, prevVal);
-      }
       prevStepCount = Math.max(0, Number(eRow.step_count ?? 0));
     } else {
       await turso.execute({
-        sql: `INSERT INTO season_entries (season_id, user_id, goal_type, start_val, current_val, target_val, max_progress_awarded, side_coins_awarded, step_count, max_steps_pct_awarded) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0)`,
+        sql: `INSERT INTO season_entries (season_id, user_id, goal_type, start_val, current_val, target_val, step_count) VALUES (?, ?, ?, ?, ?, ?, 0)`,
         args: [targetSeasonId, userId, goalType, startVal, prevVal, targetVal],
       });
     }
@@ -474,24 +465,12 @@ export async function POST(req: Request) {
     const nextPct = sideCalc.pct;
     const isInFoodStall = sideCalc.isInFoodStall;
 
-    // แนวทาง A: แจกเหรียญภารกิจรองตาม "ปริมาณที่ทำได้จริง" (ไม่สน % เป้าที่ตั้งเอง) สูงสุด 500 🪙/ซีซั่น
-    // - ลด/เพิ่มน้ำหนัก/ปั้นกล้าม: +80 🪙/กก. | สะสมระยะทาง: +10 🪙/กม. | สะสมครั้ง: +1 🪙/10 ครั้ง
-    const nextIntPct = Math.min(100, Math.floor(nextPct));
-    const nextMaxAwarded = Math.max(prevMaxAwarded, nextIntPct);
-    const totalEligibleSideCoins = computeSideQuestCoins(goalType, startVal, nextVal);
-    let progressBonus = 0;
-    let nextSideCoinsAwarded = prevSideCoinsAwarded;
-    if (totalEligibleSideCoins > prevSideCoinsAwarded) {
-      progressBonus = totalEligibleSideCoins - prevSideCoinsAwarded;
-      nextSideCoinsAwarded = totalEligibleSideCoins;
-    }
-
-    const earnedPoints = progressBonus + dailyLogBonus;
+    const earnedPoints = dailyLogBonus;
     const nextPoints = Number(user.points ?? 100) + earnedPoints;
 
     await turso.execute({
-      sql: `UPDATE season_entries SET current_val = ?, max_progress_awarded = ?, side_coins_awarded = ?, updated_at = CURRENT_TIMESTAMP WHERE season_id = ? AND user_id = ?`,
-      args: [nextVal, nextMaxAwarded, nextSideCoinsAwarded, targetSeasonId, userId],
+      sql: `UPDATE season_entries SET current_val = ?, updated_at = CURRENT_TIMESTAMP WHERE season_id = ? AND user_id = ?`,
+      args: [nextVal, targetSeasonId, userId],
     });
 
     if (!meta.isCumulative) {
@@ -509,110 +488,6 @@ export async function POST(req: Request) {
     const isGoodProgress =
       (goalType === 'weight_loss' && diff < 0) ||
       (goalType !== 'weight_loss' && diff > 0);
-    const isRegressed =
-      (goalType === 'weight_loss' && diff > 0) ||
-      (!meta.isCumulative && goalType !== 'weight_loss' && diff < 0);
-
-    // =========================================================================
-    // 🤝 ระบบเล่นแชร์ปันผลสายเชียร์ (Cheer Dividend) & แทงสวนแกล้งเพื่อน (Sabotage Bounty)
-    // จำกัดเพดานปันผลสูงสุด 40 🪙/คน/วัน (รีเซ็ต 07:00 น. เวลาไทย = 00:00 UTC) เพื่อกันปั๊มเหรียญกาชาเฟ้อ
-    // =========================================================================
-    const DAILY_DIVIDEND_CAP = 40;
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const dividends: Array<{
-      userId: number;
-      name: string;
-      emoji: string;
-      kind: 'cheer' | 'tempt';
-      stacks: number;
-      payout: number;
-      jackpot?: boolean;
-    }> = [];
-
-    if (isGoodProgress || progressBonus > 0 || isRegressed) {
-      const backersRes = await turso.execute({
-        sql: `
-          SELECT i.sender_id, i.kind, COUNT(*) AS cnt, u.name, u.avatar_emoji,
-                 u.dividend_earned_date, u.dividend_earned_today
-          FROM interactions i
-          JOIN users u ON u.id = i.sender_id
-          WHERE i.target_user_id = ?
-            AND i.dividend_claimed = 0
-            AND i.sender_id IS NOT NULL
-            AND i.sender_id != ?
-          GROUP BY i.sender_id, i.kind
-        `,
-        args: [userId, userId],
-      });
-
-      const shareBonusFromProgress = Math.round(progressBonus * 0.25);
-      const earnedTodayMap = new Map<number, number>();
-
-      for (const bRow of backersRes.rows) {
-        const sid = Number(bRow.sender_id);
-        const bKind = String(bRow.kind) === 'tempt' ? 'tempt' : 'cheer';
-        const stacks = Math.min(3, Math.max(1, Number(bRow.cnt)));
-
-        if (!earnedTodayMap.has(sid)) {
-          const prevDate = String(bRow.dividend_earned_date || '');
-          const prevAmt = prevDate === todayKey ? Number(bRow.dividend_earned_today ?? 0) : 0;
-          earnedTodayMap.set(sid, prevAmt);
-        }
-        const alreadyToday = earnedTodayMap.get(sid) ?? 0;
-        const remainingCap = Math.max(0, DAILY_DIVIDEND_CAP - alreadyToday);
-        if (remainingCap <= 0) continue;
-
-        if ((isGoodProgress || progressBonus > 0) && bKind === 'cheer') {
-          // เพื่อนพัฒนาขึ้น/ได้แต้ม -> คนส่งไฟได้ปันผลเหมือนเล่นแชร์! (+8🪙/ดวง + 25% แต้มความคืบหน้าเพื่อน สูงสุดไม่เกินเพดาน 40🪙/วัน)
-          const rawPayout = Math.min(DAILY_DIVIDEND_CAP, stacks * 8 + shareBonusFromProgress);
-          const payout = Math.min(rawPayout, remainingCap);
-          if (payout > 0) {
-            const nextToday = alreadyToday + payout;
-            earnedTodayMap.set(sid, nextToday);
-            await turso.execute({
-              sql: `UPDATE users SET points = points + ?, dividend_earned_date = ?, dividend_earned_today = ? WHERE id = ?`,
-              args: [payout, todayKey, nextToday, sid],
-            });
-            dividends.push({
-              userId: sid,
-              name: String(bRow.name),
-              emoji: String(bRow.avatar_emoji),
-              kind: 'cheer',
-              stacks,
-              payout,
-            });
-          }
-        } else if (isRegressed && bKind === 'tempt') {
-          // เพื่อนพัฒนาถอยหลัง -> สายมารที่ส่งของกินแกล้งรับทรัพย์! (ถ้าร่วงเข้าซุ้มอาหารรับแจ็กพอต 20🪙/ชิ้น สูงสุดไม่เกินเพดาน 40🪙/วัน)
-          const perTempt = isInFoodStall ? 20 : 12;
-          const rawPayout = Math.min(DAILY_DIVIDEND_CAP, stacks * perTempt);
-          const payout = Math.min(rawPayout, remainingCap);
-          if (payout > 0) {
-            const nextToday = alreadyToday + payout;
-            earnedTodayMap.set(sid, nextToday);
-            await turso.execute({
-              sql: `UPDATE users SET points = points + ?, dividend_earned_date = ?, dividend_earned_today = ? WHERE id = ?`,
-              args: [payout, todayKey, nextToday, sid],
-            });
-            dividends.push({
-              userId: sid,
-              name: String(bRow.name),
-              emoji: String(bRow.avatar_emoji),
-              kind: 'tempt',
-              stacks,
-              payout,
-              jackpot: isInFoodStall,
-            });
-          }
-        }
-      }
-
-      // เคลียร์รอบบิลเชียร์/แกล้งของตานี้ เพื่อเปิดรอบลงขันใหม่ในการอัปเดตครั้งถัดไป!
-      await turso.execute({
-        sql: `UPDATE interactions SET dividend_claimed = 1 WHERE target_user_id = ? AND dividend_claimed = 0`,
-        args: [userId],
-      });
-    }
 
     const roastText =
       isInFoodStall && !isGoodProgress
@@ -637,10 +512,8 @@ export async function POST(req: Request) {
       stepCount: prevStepCount,
       stepTarget: seasonStepTarget,
       isInFoodStall,
-      progressBonus,
       dailyLogBonus,
       earnedPoints,
-      dividends,
       points: nextPoints,
       currentVal: nextVal,
     });

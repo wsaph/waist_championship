@@ -89,6 +89,7 @@ export interface PresencePlayer {
   color: string;
   desiredSlot: PlayerSlot;
   slotUpdatedAt: number;
+  stateUpdatedAt?: number;
   ready: boolean;
   joinedAt: number;
   isCreator: boolean;

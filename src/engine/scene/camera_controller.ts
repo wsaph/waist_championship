@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export type CameraMode = 'follow' | 'closeup' | 'overview';
 export type CameraStylePreset =
+  | 'street_walk'
   | 'standard'
   | 'over_shoulder'
   | 'wide_center'
@@ -29,6 +30,16 @@ export interface CameraPresetConfig {
   targetOffsetY: number;
   defaultPitchDeg?: number;
 }
+
+const STREET_WALK_PRESET: CameraPresetConfig = {
+  id: 'street_walk',
+  label: 'เดินในเมือง',
+  followFov: 48,
+  shoulderOffsetX: 0.4,
+  defaultDistance: 11.5,
+  targetOffsetY: 1.55,
+  defaultPitchDeg: 24,
+};
 
 const STANDARD_PRESET: CameraPresetConfig = {
   id: 'standard',
@@ -59,6 +70,7 @@ const WIDE_CENTER_PRESET: CameraPresetConfig = {
 };
 
 export const CAMERA_STYLE_PRESETS: Record<CameraStylePreset, CameraPresetConfig> = {
+  street_walk: STREET_WALK_PRESET,
   standard: STANDARD_PRESET,
   over_shoulder: OVER_SHOULDER_PRESET,
   wide_center: WIDE_CENTER_PRESET,
@@ -115,6 +127,13 @@ export interface CameraControllerOptions {
    * map controls (such as Three.js OrbitControls for free island panning).
    */
   captureInputInOverview?: boolean;
+  /**
+   * Gently turns follow camera yaw behind the character's movement direction when steering.
+   * Automatically pauses after manual camera orbit and skips when walking toward the camera.
+   */
+  autoAlignYaw?: boolean;
+  autoAlignSpeed?: number;
+  autoAlignPauseSec?: number;
   onModeChange?: (mode: CameraMode) => void;
   onPointerLockChange?: (locked: boolean) => void;
 }
@@ -242,6 +261,10 @@ export class CameraController {
   private joystickZone: JoystickSafeZone;
   private shouldIgnorePointer?: (clientX: number, clientY: number, event: Event) => boolean;
   private captureInputInOverview: boolean;
+  private autoAlignYaw: boolean;
+  private autoAlignSpeed: number;
+  private autoAlignPauseSec: number;
+  private manualOrbitCooldownSec = 0;
   private activeDragButton: 0 | 2 | null = null;
   private dragMovedBeyondThreshold = false;
   private dragStartX = 0;
@@ -298,7 +321,7 @@ export class CameraController {
     this.maxPitchRad = maxPitchDeg * DEG2RAD;
 
     const startPitch = clamp(
-      (options.initialPitchDeg ?? 18) * DEG2RAD,
+      (options.initialPitchDeg ?? presetCfg.defaultPitchDeg ?? 18) * DEG2RAD,
       this.minPitchRad,
       this.maxPitchRad
     );
@@ -354,6 +377,9 @@ export class CameraController {
     };
     this.shouldIgnorePointer = options.shouldIgnorePointer;
     this.captureInputInOverview = options.captureInputInOverview ?? false;
+    this.autoAlignYaw = options.autoAlignYaw ?? false;
+    this.autoAlignSpeed = options.autoAlignSpeed ?? 1.85;
+    this.autoAlignPauseSec = options.autoAlignPauseSec ?? 2.0;
     this.onModeChange = options.onModeChange;
     this.onPointerLockChange = options.onPointerLockChange;
 
@@ -431,25 +457,80 @@ export class CameraController {
   public setColliders(objects: THREE.Object3D[]): void {
     const solidMeshes: THREE.Object3D[] = [];
     const seen = new Set<THREE.Object3D>();
-    for (let i = 0; i < objects.length; i++) {
-      const root = objects[i];
-      if (!root) continue;
-      root.traverse((child) => {
-        if (seen.has(child)) return;
-        // Only collide with solid 3D Meshes — never Sprites, Points, Lines, or translucent FX halos
-        if (!(child as THREE.Mesh).isMesh || (child as THREE.Sprite).isSprite) return;
-        const mat = (child as THREE.Mesh).material;
+    const collect = (node: THREE.Object3D) => {
+      if (node.userData?.ignoreCameraCollision === true) return;
+      if (!seen.has(node) && (node as THREE.Mesh).isMesh && !(node as THREE.Sprite).isSprite) {
+        const mat = (node as THREE.Mesh).material;
+        let skipTranslucent = false;
         if (mat && !Array.isArray(mat)) {
           const stdMat = mat as THREE.Material & { opacity?: number; transparent?: boolean };
           if (stdMat.transparent && typeof stdMat.opacity === 'number' && stdMat.opacity < 0.82) {
-            return;
+            skipTranslucent = true;
           }
         }
-        seen.add(child);
-        solidMeshes.push(child);
-      });
+        if (!skipTranslucent) {
+          seen.add(node);
+          solidMeshes.push(node);
+        }
+      }
+      const children = node.children;
+      for (let c = 0; c < children.length; c++) {
+        collect(children[c]);
+      }
+    };
+
+    for (let i = 0; i < objects.length; i++) {
+      const root = objects[i];
+      if (!root) continue;
+      collect(root);
     }
     this.colliders = solidMeshes;
+  }
+
+  public setAutoAlignYaw(enabled: boolean): void {
+    this.autoAlignYaw = enabled;
+  }
+
+  /**
+   * True when actively in third-person follow mode at a low street-level pitch (< 28°).
+   */
+  public isStreetLevelView(): boolean {
+    return this.mode === 'follow' && this.currentPitch < 28 * DEG2RAD;
+  }
+
+  /**
+   * Gently steers follow camera yaw behind the character's movement direction.
+   * Skips while manually orbiting, during the post-drag cooldown, or when walking
+   * toward the camera (`dot < -0.35`) so players can inspect their own front fashion freely.
+   */
+  public notifyTargetMoving(moveDirX: number, moveDirZ: number, deltaTime: number): void {
+    if (!this.autoAlignYaw || this.mode !== 'follow') return;
+    if (
+      this.activeDragButton !== null ||
+      this.activeCameraTouches.length > 0 ||
+      this.isPointerLocked() ||
+      this.manualOrbitCooldownSec > 0
+    ) {
+      return;
+    }
+
+    const len = Math.hypot(moveDirX, moveDirZ);
+    if (len < 0.05) return;
+    const nx = moveDirX / len;
+    const nz = moveDirZ / len;
+
+    // Camera horizontal forward = (-sin(currentYaw), -cos(currentYaw))
+    const camFwdX = -Math.sin(this.currentYaw);
+    const camFwdZ = -Math.cos(this.currentYaw);
+    const dotForward = nx * camFwdX + nz * camFwdZ;
+    if (dotForward < -0.35) {
+      return;
+    }
+
+    const desiredBehindYaw = Math.atan2(-nx, -nz);
+    const yawDiff = shortestAngleDelta(this.targetYaw, desiredBehindYaw);
+    const dt = clamp(Number.isFinite(deltaTime) ? deltaTime : 1 / 60, 0.0005, 0.1);
+    this.targetYaw += yawDiff * dampFactor(this.autoAlignSpeed, dt);
   }
 
   public setJoystickSafeZone(zone: JoystickSafeZone): void {
@@ -654,6 +735,9 @@ export class CameraController {
    */
   public update(deltaTime: number): void {
     const dt = clamp(Number.isFinite(deltaTime) ? deltaTime : 1 / 60, 0.0005, 0.1);
+    if (this.manualOrbitCooldownSec > 0) {
+      this.manualOrbitCooldownSec = Math.max(0, this.manualOrbitCooldownSec - dt);
+    }
 
     // 1. Evaluate Action Zoom + Shake envelope (active in any mode!)
     let actionZoomPull = 0;
@@ -1023,6 +1107,7 @@ export class CameraController {
   }
 
   private applyOrbitDelta(deltaPixelsX: number, deltaPixelsY: number, sensitivity: number): void {
+    this.manualOrbitCooldownSec = this.autoAlignPauseSec;
     if (this.mode === 'closeup') {
       this.closeupOrbitYawOffset -= deltaPixelsX * sensitivity;
       this.closeupOrbitPitchRad = clamp(

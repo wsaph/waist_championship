@@ -51,8 +51,8 @@ const DEFAULT_MATCH_HUD: MatchScoreHudState = {
 
 export function createInitialGameUiSnapshot(): GameUiSnapshot {
   return {
-    cameraMode: 'overview',
-    cameraPreset: 'over_shoulder',
+    cameraMode: 'follow',
+    cameraPreset: 'street_walk',
     pointerLocked: false,
     isWalkingFree: false,
     walkingPlayerId: null,

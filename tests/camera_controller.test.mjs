@@ -352,3 +352,110 @@ test('CameraController Town Walk Mode preset & options: Distance 14.5 (13..16), 
 
   ctrl.dispose();
 });
+
+test('CameraController Street Walk preset (FOV 48°, dist 11.5, pitch 24°, offset +0.4), Smart Auto-Align Yaw, and ignoreCameraCollision', () => {
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  const player = new THREE.Group();
+  player.position.set(0, 0, 0);
+  scene.add(player);
+
+  // Decorative pole marked with ignoreCameraCollision = true right between player and camera
+  const poleGroup = new THREE.Group();
+  poleGroup.userData.ignoreCameraCollision = true;
+  const poleMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 6, 0.4),
+    new THREE.MeshBasicMaterial()
+  );
+  poleMesh.position.set(0, 3.0, 5.0);
+  poleGroup.add(poleMesh);
+  scene.add(poleGroup);
+  scene.updateMatrixWorld(true);
+
+  const listeners = new Map();
+  const mockCanvas = {
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 1280, height: 720 };
+    },
+  };
+
+  const ctrl = new CameraController(cam, mockCanvas, {
+    initialMode: 'follow',
+    initialPreset: 'street_walk',
+    initialYawRad: 0,
+    minDistance: 2.8,
+    maxDistance: 22.0,
+    autoAlignYaw: true,
+    autoAlignSpeed: 2.2,
+    autoAlignPauseSec: 2.0,
+    colliders: [poleGroup],
+  });
+  ctrl.setTarget(player, { immediate: true });
+  stepFrames(ctrl, 90);
+
+  assert.equal(CAMERA_STYLE_PRESETS.street_walk.followFov, 48);
+  assert.equal(CAMERA_STYLE_PRESETS.street_walk.defaultDistance, 11.5);
+  assert.equal(CAMERA_STYLE_PRESETS.street_walk.defaultPitchDeg, 24);
+  assert.equal(CAMERA_STYLE_PRESETS.street_walk.shoulderOffsetX, 0.4);
+  assert.equal(CAMERA_STYLE_PRESETS.street_walk.targetOffsetY, 1.55);
+  assert.ok(Math.abs(cam.fov - 48) < 0.25, `Expected Street Walk FOV ~48, got ${cam.fov}`);
+  assert.ok(Math.abs(ctrl.getDistance() - 11.5) < 0.05, `Expected Street Walk distance ~11.5, got ${ctrl.getDistance()}`);
+  assert.ok(
+    Math.abs(ctrl.getAngles().pitch - THREE.MathUtils.degToRad(24)) < 1e-4,
+    `Expected Street Walk pitch 24°, got ${THREE.MathUtils.radToDeg(ctrl.getAngles().pitch)}`
+  );
+  assert.equal(ctrl.isStreetLevelView(), true);
+  // Ignored pole must NOT pull camera inward
+  assert.ok(cam.position.z > 9.8, `Ignored collider must not pull camera in, got z=${cam.position.z}`);
+
+  // 1) Walking toward the camera (+Z when camera sits at +Z looking -Z) must NOT auto-flip 180° (fashion inspection!)
+  const yawStart = ctrl.getAngles().yaw;
+  for (let i = 0; i < 45; i++) {
+    ctrl.notifyTargetMoving(0, 1, 1 / 60);
+    ctrl.update(1 / 60);
+  }
+  assert.ok(
+    Math.abs(ctrl.getAngles().yaw - yawStart) < 1e-3,
+    `Walking toward camera should not auto-align yaw, moved from ${yawStart} to ${ctrl.getAngles().yaw}`
+  );
+
+  // 2) Walking sideways (+X) gently aligns camera yaw behind movement (-PI/2)
+  for (let i = 0; i < 60; i++) {
+    ctrl.notifyTargetMoving(1, 0, 1 / 60);
+    ctrl.update(1 / 60);
+  }
+  assert.ok(
+    ctrl.getAngles().yaw < -0.5,
+    `Walking +X should gently steer yaw toward -PI/2, got ${ctrl.getAngles().yaw}`
+  );
+
+  // 3) Manual touch orbit pauses auto-align during cooldown
+  const touchStart = { identifier: 7, clientX: 800, clientY: 360, target: null };
+  listeners.get('touchstart')({ changedTouches: [touchStart], touches: [touchStart] });
+  const touchMove = { identifier: 7, clientX: 720, clientY: 360, target: null };
+  listeners.get('touchmove')({ touches: [touchMove], preventDefault() {} });
+  listeners.get('touchend')({ changedTouches: [touchMove], touches: [] });
+  stepFrames(ctrl, 30);
+  const yawAfterManual = ctrl.getAngles().yaw;
+  // Notify movement immediately during 2.0s cooldown -> yaw stays held at manual angle
+  for (let i = 0; i < 20; i++) {
+    ctrl.notifyTargetMoving(0, -1, 1 / 60);
+    ctrl.update(1 / 60);
+  }
+  assert.ok(
+    Math.abs(ctrl.getAngles().yaw - yawAfterManual) < 0.05,
+    `Manual orbit cooldown must pause auto-align, drifted from ${yawAfterManual} to ${ctrl.getAngles().yaw}`
+  );
+
+  // Tilting up above 26° disables street-level tag flag
+  ctrl.setAngles(0, THREE.MathUtils.degToRad(34), true);
+  assert.equal(ctrl.isStreetLevelView(), false);
+
+  ctrl.dispose();
+});

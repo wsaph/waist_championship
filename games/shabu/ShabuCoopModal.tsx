@@ -14,6 +14,7 @@ import {
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   buildCharacterMesh,
   buildCustomGuardCharacter,
@@ -1401,6 +1402,7 @@ export function ShabuCoopModal({
       });
       disposeObject3D(scene);
       renderer.dispose();
+      renderer.domElement.remove();
     };
   }, [isOpen, screen, qualityMode, shabuRunId]);
 
@@ -1497,7 +1499,10 @@ export function ShabuCoopModal({
       )}
 
       {screen === 'waiting' ? (
-        <div className="w-full h-dvh overflow-y-auto flex items-center justify-center p-3 sm:p-5 pt-safe pb-safe">
+        <div
+          key="shabu-waiting"
+          className="w-full h-dvh overflow-y-auto flex items-center justify-center p-3 sm:p-5 pt-safe pb-safe"
+        >
           <div className="rpg-stone-frame rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-4 relative my-auto">
             <button
               type="button"
@@ -1516,7 +1521,7 @@ export function ShabuCoopModal({
                   ตั้งวงชาบูบุฟเฟ่ต์ป้อนพี่ยาม!
                 </h2>
                 <p className="text-[11px] sm:text-xs text-amber-100/80 font-semibold">
-                  Co-op 1–4 คน • ช่วยกันตักของลงหม้อก่อนพี่ยามโมโหคว่ำโต๊ะ • ทุก 100 แต้ม = +1 💰 GP
+                  Co-op 1–4 คน • ช่วยกันตักของลงหม้อก่อนพี่ยามโมโหคว่ำโต๊ะ • ทุก 100 แต้ม = +1 <GoldCoinIcon size={13} /> GP
                 </p>
               </div>
             </div>
@@ -1593,7 +1598,10 @@ export function ShabuCoopModal({
           </div>
         </div>
       ) : (
-        <div className="relative w-full h-dvh overflow-hidden select-none">
+        <div
+          key="shabu-playing"
+          className="relative w-full h-dvh overflow-hidden select-none"
+        >
           <div ref={canvasWrapRef} className="fixed inset-0 w-full h-full touch-none" />
 
           {isDanger && !isFinished && (
@@ -1620,8 +1628,9 @@ export function ShabuCoopModal({
                     🔥x{hudCombo}
                   </span>
                 )}
-                <span className="text-[10.5px] font-extrabold text-emerald-300">
-                  ≈ +{estGp}💰
+                <span className="inline-flex items-center gap-0.5 text-[10.5px] font-extrabold text-emerald-300">
+                  <span>≈ +{estGp}</span>
+                  <GoldCoinIcon size={12} />
                 </span>
               </div>
 
@@ -1809,7 +1818,7 @@ export function ShabuCoopModal({
                 </div>
                 {rewardStatus && (
                   <div className="bg-emerald-950/80 border border-emerald-400/70 rounded-xl px-3 py-2 text-xs font-extrabold text-emerald-200">
-                    {rewardStatus}
+                    <CoinText text={rewardStatus} size={13} />
                   </div>
                 )}
                 {amIMatchHost ? (

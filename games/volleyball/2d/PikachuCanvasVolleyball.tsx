@@ -5,6 +5,7 @@ import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import type { PropColorMap } from '@/lib/rpg_catalog';
 import type { QualityMode } from '@/engine/scene/scene_manager';
+import { CoinText } from '@/src/components/ui/gold_coin_icon';
 import {
   CHIBI_SKINS,
   COURT_HEIGHT,
@@ -2070,7 +2071,7 @@ export function PikachuVolleyballGame({
 
                     {rewardNotice && (
                       <div className="rounded-xl bg-emerald-950/90 border border-emerald-400 px-3 py-2 text-xs font-extrabold text-emerald-200">
-                        {rewardNotice}
+                        <CoinText text={rewardNotice} size={13} />
                       </div>
                     )}
                     {dbSaveNotice && (
@@ -2104,6 +2105,16 @@ export function PikachuVolleyballGame({
                           className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-white cursor-pointer"
                         >
                           🏠 พาทุกคนกลับห้องรอ (Lobby)
+                        </button>
+                      )}
+
+                      {((!isPracticeMatch && !amIAuthoritativeHost) || (isPracticeMatch && Boolean(roomCode))) && (
+                        <button
+                          type="button"
+                          onClick={() => resetMatchToTargetScreen('lobby')}
+                          className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-white cursor-pointer"
+                        >
+                          🏠 กลับห้องรอ (Lobby)
                         </button>
                       )}
 
@@ -2195,7 +2206,7 @@ export function PikachuVolleyballGame({
         <div className="flex-1 flex items-center justify-center">
           <LeaderboardPanel
             standaloneLink
-            onBack={() => setScreen(roomCode && !isPracticeMatch ? 'lobby' : 'home')}
+            onBack={() => resetMatchToTargetScreen(roomCode ? 'lobby' : 'home')}
           />
         </div>
       )}

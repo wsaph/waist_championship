@@ -11,6 +11,7 @@ import {
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   buildCharacterMesh,
   type CharacterMeshParts,
@@ -25,7 +26,6 @@ import {
 import { sessionFetch } from '@/lib/client_session';
 import {
   createInitialMatchState,
-  resetRallyPositions,
   stepVolleyballMatch,
   stepLocalVolleyballPlayer,
   computeBotInput,
@@ -41,6 +41,16 @@ import {
 import { mapEmojiToChibiSkin } from '@/engine/physics/volleyball_2d_physics';
 import { recordMatchResultByHost } from './stats';
 import { LeaderboardPanel } from './2d/PikachuCanvasVolleyball';
+import {
+  clearVolleyballMatchStateOnMember,
+  mergeVolleyballPresenceMember,
+  resolveVolleyballLockState,
+  type VbCourtRosterSlot,
+  type VbLobbyBroadcastInfo,
+  type VbPresenceSlotMember,
+} from './lobbyState';
+
+export type { VbCourtRosterSlot, VbLobbyBroadcastInfo };
 
 export interface VolleyballPlayerSummary {
   id: number;
@@ -65,30 +75,6 @@ export interface VolleyballPlayerSummary {
 
 export const SINGLE_VB_ROOM_CODE = '7777';
 
-export interface VbCourtRosterSlot {
-  slotId: VbSlotId;
-  clientId?: string;
-  playerId: number;
-  name: string;
-  emoji: string;
-  isBot?: boolean;
-}
-
-export interface VbLobbyBroadcastInfo {
-  roomCode: string;
-  mode: VbMode;
-  hostUserId: number;
-  hostName: string;
-  hostEmoji: string;
-  targetName?: string;
-  count: number;
-  max: number;
-  status: 'waiting' | 'started' | 'closed';
-  scoreLeft?: number;
-  scoreRight?: number;
-  roster?: VbCourtRosterSlot[];
-}
-
 interface BeachVolleyballModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -104,23 +90,10 @@ interface BeachVolleyballModalProps {
   onRewardEarned?: (earned: number, newPoints: number) => void;
 }
 
-interface PresenceSlotMember {
-  clientId: string;
-  playerId: number;
-  name: string;
-  emoji: string;
-  desiredSlot: VbSlotId;
-  slotUpdatedAt: number;
-  ready: boolean;
-  joinedAt: number;
-  isHidden?: boolean;
-  isDesktop?: boolean;
-  pingMs?: number;
-  inMatch?: boolean;
-  matchMode?: VbMode;
-  scoreLeft?: number;
-  scoreRight?: number;
-  matchRoster?: VbCourtRosterSlot[];
+type PresenceSlotMember = VbPresenceSlotMember;
+
+function createFreshVbClientId(): string {
+  return `vb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 interface CompactNetPlayer {
@@ -346,7 +319,14 @@ export function BeachVolleyballModal({
   const slideOriginXRef = useRef<number>(0);
   const slideOriginYRef = useRef<number>(0);
 
-  const myClientIdRef = useRef<string>(`vb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const [myClientId, setMyClientId] = useState<string>(() => createFreshVbClientId());
+  const myClientIdRef = useRef<string>(myClientId);
+  myClientIdRef.current = myClientId;
+  const initialMountTimeRef = useRef<number>(Date.now());
+  const [leftActiveMatchUid, setLeftActiveMatchUid] = useState<string>('');
+  const suppressExternalLockUntilRef = useRef<number>(0);
+  const shakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [presenceMembers, setPresenceMembers] = useState<PresenceSlotMember[]>([]);
   const [activeMatchSlots, setActiveMatchSlots] = useState<
     Partial<Record<VbSlotId, PresenceSlotMember>>
@@ -424,28 +404,55 @@ export function BeachVolleyballModal({
     }, 4200);
   }, []);
 
+  const triggerShake = useCallback(() => {
+    setShakeActive(true);
+    if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
+    shakeTimerRef.current = setTimeout(() => {
+      shakeTimerRef.current = null;
+      setShakeActive(false);
+    }, 260);
+  }, []);
+
+  const showTimedPointBanner = useCallback((text: string) => {
+    setPointBanner(text);
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = setTimeout(() => {
+      bannerTimerRef.current = null;
+      setPointBanner('');
+    }, 1050);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    };
+  }, []);
+
   const effectivePresenceMembers = useMemo<PresenceSlotMember[]>(() => {
-    if (isPractice || presenceMembers.some((m) => m.clientId === myClientIdRef.current)) {
+    if (isPractice || presenceMembers.some((m) => m.clientId === myClientId)) {
       return presenceMembers;
     }
     const me =
       currentUserId != null
         ? players.find((p) => p.id === currentUserId)
         : undefined;
+    const fallbackTs = initialMountTimeRef.current;
     return [
       {
-        clientId: myClientIdRef.current,
+        clientId: myClientId,
         playerId: me?.id ?? 0,
-        name: me?.name ?? `ผู้เล่น #${myClientIdRef.current.slice(-3)}`,
+        name: me?.name ?? `ผู้เล่น #${myClientId.slice(-3)}`,
         emoji: me?.emoji ?? '🏐',
         desiredSlot: 'L1',
-        slotUpdatedAt: 0,
+        slotUpdatedAt: fallbackTs,
+        stateUpdatedAt: fallbackTs,
         ready: false,
-        joinedAt: 0,
+        joinedAt: fallbackTs,
       },
       ...presenceMembers,
     ];
-  }, [presenceMembers, isPractice, currentUserId, players]);
+  }, [presenceMembers, isPractice, myClientId, currentUserId, players]);
 
   const lobbyResolved = useMemo(
     () => resolvePresenceSlots(effectivePresenceMembers, mode),
@@ -453,18 +460,18 @@ export function BeachVolleyballModal({
   );
   currentHostIdRef.current = lobbyResolved.hostClientId;
 
-  const amILobbyHost = lobbyResolved.hostClientId === myClientIdRef.current;
+  const amILobbyHost = lobbyResolved.hostClientId === myClientId;
 
   const myLobbySlot = useMemo<VbSlotId>(() => {
     for (const [sid, m] of Object.entries(lobbyResolved.slots)) {
-      if (m?.clientId === myClientIdRef.current) return sid as VbSlotId;
+      if (m?.clientId === myClientId) return sid as VbSlotId;
     }
     return 'L1';
-  }, [lobbyResolved.slots]);
+  }, [lobbyResolved.slots, myClientId]);
 
   const myPresenceEntry = useMemo(
-    () => effectivePresenceMembers.find((m) => m.clientId === myClientIdRef.current),
-    [effectivePresenceMembers]
+    () => effectivePresenceMembers.find((m) => m.clientId === myClientId),
+    [effectivePresenceMembers, myClientId]
   );
 
   const buildMatchRosterSnapshot = useCallback(
@@ -521,74 +528,54 @@ export function BeachVolleyballModal({
     return out;
   }, [lobbyResolved.slots, mode]);
 
-  // Detect if another group is currently playing a live round on the single court
-  const amIInExternalMatch = useMemo(() => {
-    if (!externalLobbyInfo || externalLobbyInfo.status !== 'started') return false;
-    if (screen === 'playing') return true;
-    const roster = externalLobbyInfo.roster || [];
-    return roster.some(
-      (r) =>
-        !r.isBot &&
-        (r.clientId === myClientIdRef.current ||
-          Boolean(currentUserId && currentUserId > 0 && r.playerId === currentUserId))
-    );
-  }, [externalLobbyInfo, screen, currentUserId]);
-
   const amIAssignedInConnectedLobby = useMemo(() => {
     if (!roomCtrlRef.current) return false;
-    if (!presenceMembers.some((m) => m.clientId === myClientIdRef.current)) return false;
-    return Object.values(lobbyResolved.slots).some(
-      (m) => m?.clientId === myClientIdRef.current
-    );
-  }, [presenceMembers, lobbyResolved.slots]);
+    if (!presenceMembers.some((m) => m.clientId === myClientId)) return false;
+    return Object.values(lobbyResolved.slots).some((m) => m?.clientId === myClientId);
+  }, [presenceMembers, lobbyResolved.slots, myClientId]);
 
-  const externalLockedMatch = useMemo<VbLobbyBroadcastInfo | null>(() => {
-    if (screen === 'playing') return null;
-    if (
-      externalLobbyInfo &&
-      externalLobbyInfo.status === 'started' &&
-      !amIInExternalMatch &&
-      !amIAssignedInConnectedLobby
-    ) {
-      return externalLobbyInfo;
-    }
-    return null;
-  }, [screen, externalLobbyInfo, amIInExternalMatch, amIAssignedInConnectedLobby]);
-
-  const presenceLockedMatch = useMemo<VbLobbyBroadcastInfo | null>(() => {
-    if (screen === 'playing') return null;
-    const activeHost = presenceMembers.find(
-      (m) => m.inMatch && m.clientId !== myClientIdRef.current
-    );
-    if (!activeHost) return null;
-    const mRoster = activeHost.matchRoster || [];
-    const amIListed = mRoster.some(
-      (r) => !r.isBot && r.clientId === myClientIdRef.current
-    );
-    if (amIListed) return null;
-    const mMode: VbMode = activeHost.matchMode === '1v1' ? '1v1' : '2v2';
-    return {
+  const lockState = useMemo(
+    () =>
+      resolveVolleyballLockState({
+        screen,
+        roomCode,
+        myClientId,
+        currentUserId,
+        externalLobbyInfo,
+        presenceMembers,
+        amIAssignedInConnectedLobby,
+        leftActiveMatchUid,
+        suppressExternalLockUntilMs: suppressExternalLockUntilRef.current,
+        nowMs: Date.now(),
+      }),
+    [
+      screen,
       roomCode,
-      mode: mMode,
-      hostUserId: activeHost.playerId,
-      hostName: activeHost.name,
-      hostEmoji: activeHost.emoji,
-      count: mRoster.filter((r) => !r.isBot).length || 1,
-      max: mMode === '2v2' ? 4 : 2,
-      status: 'started',
-      scoreLeft: activeHost.scoreLeft ?? 0,
-      scoreRight: activeHost.scoreRight ?? 0,
-      roster: mRoster,
-    };
-  }, [screen, presenceMembers, roomCode]);
+      myClientId,
+      currentUserId,
+      externalLobbyInfo,
+      presenceMembers,
+      amIAssignedInConnectedLobby,
+      leftActiveMatchUid,
+    ]
+  );
 
-  const lockedMatchInfo = externalLockedMatch || presenceLockedMatch;
-  const isLockedSpectator = Boolean(lockedMatchInfo) && screen !== 'playing';
+  const {
+    externalLockedMatch,
+    lockedMatchInfo,
+    isLockedSpectator,
+    hasActivePresenceMatch,
+  } = lockState;
   const isLockedSpectatorRef = useRef<boolean>(isLockedSpectator);
   isLockedSpectatorRef.current = isLockedSpectator;
-  const lockedMatchInfoRef = useRef<VbLobbyBroadcastInfo | null>(lockedMatchInfo);
-  lockedMatchInfoRef.current = lockedMatchInfo;
   const skipRoomConnection = Boolean(externalLockedMatch) || isPractice;
+
+  // Automatically clear leftActiveMatchUid once the ongoing match finishes so the returning guest re-enters the waiting room seamlessly
+  useEffect(() => {
+    if (leftActiveMatchUid && screen === 'waiting' && !hasActivePresenceMatch) {
+      setLeftActiveMatchUid('');
+    }
+  }, [leftActiveMatchUid, screen, hasActivePresenceMatch]);
 
   const sendBroadcast = useCallback((event: string, payload: unknown) => {
     roomCtrlRef.current?.broadcast(event, payload);
@@ -596,7 +583,7 @@ export function BeachVolleyballModal({
 
   const broadcastActiveMatchToIsland = useCallback(
     (sl: number, sr: number, statusOverride: 'started' | 'closed' = 'started') => {
-      if (!amIMatchHostRef.current && !isPracticeRef.current) return;
+      if (!amIMatchHostRef.current || isPracticeRef.current) return;
       const me = playersRef.current.find((p) => p.id === currentUserId) || playersRef.current[0];
       const mMode = modeRef.current;
       const roster = buildMatchRosterSnapshot(
@@ -665,11 +652,12 @@ export function BeachVolleyballModal({
         }
       }
 
-      // Clear court lock immediately once the single round finishes!
-      if (amIMatchHostRef.current || isPracticeRef.current) {
+      // Clear court lock immediately once the single round finishes (online matches only)
+      if (amIMatchHostRef.current && !isPracticeRef.current) {
         broadcastActiveMatchToIslandRef.current(st.scoreLeft, st.scoreRight, 'closed');
         void updateMyPresenceRef.current({
           inMatch: false,
+          matchUid: undefined,
           matchRoster: undefined,
         });
       }
@@ -779,6 +767,8 @@ export function BeachVolleyballModal({
     setScoreRight(0);
     setWinnerTeam(null);
     winnerTeamRef.current = null;
+    setLeftActiveMatchUid('');
+    suppressExternalLockUntilRef.current = 0;
     setPointBanner('');
     setRewardStatus('');
     setShakeActive(false);
@@ -790,6 +780,7 @@ export function BeachVolleyballModal({
       const initRoster = buildMatchRosterSnapshot(pkt.slots, pkt.mode, null);
       void updateMyPresenceRef.current({
         inMatch: true,
+        matchUid: pkt.matchUid,
         matchMode: pkt.mode,
         scoreLeft: 0,
         scoreRight: 0,
@@ -804,7 +795,14 @@ export function BeachVolleyballModal({
       patch: Partial<
         Pick<
           PresenceSlotMember,
-          'desiredSlot' | 'ready' | 'inMatch' | 'matchMode' | 'scoreLeft' | 'scoreRight' | 'matchRoster'
+          | 'desiredSlot'
+          | 'ready'
+          | 'inMatch'
+          | 'matchUid'
+          | 'matchMode'
+          | 'scoreLeft'
+          | 'scoreRight'
+          | 'matchRoster'
         >
       >
     ) => Promise<void>
@@ -812,27 +810,109 @@ export function BeachVolleyballModal({
 
   const returnToWaitingRoom = useCallback(
     (origin: 'practice' | 'host_all' | 'guest_self' | 'from_remote') => {
+      const now = Date.now();
+      const exitingMatchUid = activeMatchUidRef.current;
+      const wasMidMatch =
+        screenRef.current === 'playing' && !winnerTeamRef.current && Boolean(exitingMatchUid);
+
+      if (shakeTimerRef.current) {
+        clearTimeout(shakeTimerRef.current);
+        shakeTimerRef.current = null;
+      }
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = null;
+      }
+
       if (origin === 'host_all') {
-        sendBroadcastRef.current('back_to_waiting', {});
-      } else if (origin === 'practice') {
-        broadcastActiveMatchToIslandRef.current(0, 0, 'closed');
-      } else if (origin === 'guest_self') {
-        sendBroadcastRef.current('guest_leave_match', {
-          clientId: myClientIdRef.current,
-          slot: myPlayingSlotRef.current,
-          name: mePresenceRef.current?.name || 'ผู้เล่น',
-          emoji: mePresenceRef.current?.emoji || '🏐',
+        sendBroadcastRef.current('back_to_waiting', {
+          matchUid: exitingMatchUid,
+          ts: now,
         });
+        suppressExternalLockUntilRef.current = now + 2200;
+        setLeftActiveMatchUid('');
+        roomCtrlRef.current?.patchCachedPeers((m) => clearVolleyballMatchStateOnMember(m, now));
+        setPresenceMembers((prev) => prev.map((m) => clearVolleyballMatchStateOnMember(m, now)));
+
+        // Immediately transition island lock from 'started' -> 'waiting' even if Host Election shifts!
+        const me =
+          playersRef.current.find((p) => p.id === currentUserId) || playersRef.current[0];
+        const mMode = modeRef.current;
+        const maxPlayers = mMode === '2v2' ? 4 : 2;
+        const slotList: VbSlotId[] = mMode === '2v2' ? ['L1', 'L2', 'R1', 'R2'] : ['L1', 'R1'];
+        const currentMembers = roomCtrlRef.current?.getMembers() || [];
+        const resolvedNow = resolvePresenceSlots(currentMembers, mMode);
+        const rosterNow: VbCourtRosterSlot[] = [];
+        for (const sid of slotList) {
+          const occ = resolvedNow.slots[sid];
+          if (occ) {
+            rosterNow.push({
+              slotId: sid,
+              clientId: occ.clientId,
+              playerId: occ.playerId,
+              name: occ.name,
+              emoji: occ.emoji,
+              isBot: false,
+            });
+          }
+        }
+        onLobbyBroadcastRef.current?.({
+          roomCode,
+          mode: mMode,
+          hostUserId: me?.id ?? (currentUserId || 0),
+          hostName: me?.name || 'เพื่อนในสนาม',
+          hostEmoji: me?.emoji || '🏐',
+          targetName: invitedTargetName,
+          count: Math.min(maxPlayers, rosterNow.length || 1),
+          max: maxPlayers,
+          status: 'waiting',
+          scoreLeft: 0,
+          scoreRight: 0,
+          roster: rosterNow,
+        });
+      } else if (origin === 'practice') {
+        suppressExternalLockUntilRef.current = 0;
+        setLeftActiveMatchUid('');
+        // Rotate clientId before reconnecting BaseRoomController so Supabase Presence never
+        // collides with the prior session's untracking/leaving clientId.
+        const freshClientId = createFreshVbClientId();
+        myClientIdRef.current = freshClientId;
+        setMyClientId(freshClientId);
+        mePresenceRef.current = null;
+        setPresenceMembers([]);
+      } else if (origin === 'guest_self') {
+        if (wasMidMatch) {
+          sendBroadcastRef.current('guest_leave_match', {
+            matchUid: exitingMatchUid,
+            clientId: myClientIdRef.current,
+            slot: myPlayingSlotRef.current,
+            name: mePresenceRef.current?.name || 'ผู้เล่น',
+            emoji: mePresenceRef.current?.emoji || '🏐',
+          });
+          setLeftActiveMatchUid(exitingMatchUid);
+          showRoomToast('ℹ️ ออกจากรอบนี้แล้ว (บอท AI เล่นแทนจนจบ • จบรอบกลับเข้าห้องรออัตโนมัติ)');
+        } else {
+          setLeftActiveMatchUid('');
+        }
+      } else if (origin === 'from_remote') {
+        suppressExternalLockUntilRef.current = now + 2200;
+        setLeftActiveMatchUid('');
+        roomCtrlRef.current?.patchCachedPeers((m) => clearVolleyballMatchStateOnMember(m, now));
+        setPresenceMembers((prev) => prev.map((m) => clearVolleyballMatchStateOnMember(m, now)));
+        showRoomToast('🏠 หัวห้องพาทุกคนกลับห้องรอแล้ว!');
       }
 
       screenRef.current = 'waiting';
       isPracticeRef.current = false;
+      amIMatchHostRef.current = false;
+      activeMatchSlotsRef.current = {};
       winnerTeamRef.current = null;
       winHandledRef.current = false;
       rewardClaimedRef.current = false;
       matchSavedRef.current = false;
       activeMatchUidRef.current = '';
       matchStateRef.current = null;
+      guestInputSeqRef.current = 0;
       netRingRef.current.reset();
       inputHistoryRef.current.clear();
       guestAckSeqRef.current = {};
@@ -847,6 +927,8 @@ export function BeachVolleyballModal({
       };
 
       setIsPractice(false);
+      setAmIMatchHost(false);
+      setActiveMatchSlots({});
       setWinnerTeam(null);
       setScoreLeft(0);
       setScoreRight(0);
@@ -855,16 +937,19 @@ export function BeachVolleyballModal({
       setShakeActive(false);
       setScreen('waiting');
 
-      // Reset Ready & Match lock state so players can change slots/modes cleanly in the waiting room
-      void updateMyPresenceRef.current({
-        ready: false,
-        inMatch: false,
-        matchRoster: undefined,
-        scoreLeft: 0,
-        scoreRight: 0,
-      });
+      // Reset Ready & Match lock state for connected room peers (practice reconnects fresh via useEffect)
+      if (origin !== 'practice') {
+        void updateMyPresenceRef.current({
+          ready: false,
+          inMatch: false,
+          matchUid: undefined,
+          matchRoster: undefined,
+          scoreLeft: 0,
+          scoreRight: 0,
+        });
+      }
     },
-    []
+    [currentUserId, invitedTargetName, roomCode, showRoomToast]
   );
   const returnToWaitingRoomRef = useRef(returnToWaitingRoom);
   returnToWaitingRoomRef.current = returnToWaitingRoom;
@@ -886,8 +971,9 @@ export function BeachVolleyballModal({
       );
     if (
       !isLockedSpectatorRef.current &&
-      (isPracticeRef.current ||
-        (currentHostIdRef.current === myClientIdRef.current && !otherHumansStillPlaying))
+      !isPracticeRef.current &&
+      currentHostIdRef.current === myClientIdRef.current &&
+      !otherHumansStillPlaying
     ) {
       const me = playersRef.current.find((p) => p.id === currentUserId) || playersRef.current[0];
       onLobbyBroadcastRef.current?.({
@@ -910,7 +996,16 @@ export function BeachVolleyballModal({
 
   // Broadcast open lobby banner + waiting roster to the 3D Arena island when waiting as Host
   useEffect(() => {
-    if (!isOpen || isPractice || isLockedSpectator || screen !== 'waiting' || !amILobbyHost) return;
+    if (
+      !isOpen ||
+      isPractice ||
+      isLockedSpectator ||
+      hasActivePresenceMatch ||
+      screen !== 'waiting' ||
+      !amILobbyHost
+    ) {
+      return;
+    }
     const emitWaiting = () => {
       const me = playersRef.current.find((p) => p.id === currentUserId) || playersRef.current[0];
       const maxPlayers = mode === '2v2' ? 4 : 2;
@@ -934,6 +1029,7 @@ export function BeachVolleyballModal({
     isOpen,
     isPractice,
     isLockedSpectator,
+    hasActivePresenceMatch,
     screen,
     amILobbyHost,
     roomCode,
@@ -943,9 +1039,9 @@ export function BeachVolleyballModal({
     invitedTargetName,
   ]);
 
-  // Lightweight island heartbeat (every 4.5s) while a match is running so all islanders see the playing characters & lock!
+  // Lightweight island heartbeat (every 4.5s) while an online match is running (never for solo bot practice!)
   useEffect(() => {
-    if (!isOpen || screen !== 'playing' || Boolean(winnerTeam) || (!amIMatchHost && !isPractice)) {
+    if (!isOpen || screen !== 'playing' || Boolean(winnerTeam) || !amIMatchHost || isPractice) {
       return;
     }
     const emitLiveMatch = () => {
@@ -991,6 +1087,7 @@ export function BeachVolleyballModal({
       emoji: me?.emoji ?? '🏐',
       desiredSlot: 'L1',
       slotUpdatedAt: now,
+      stateUpdatedAt: now,
       ready: false,
       joinedAt: now,
     };
@@ -999,12 +1096,27 @@ export function BeachVolleyballModal({
 
     const markPeerBotMidMatch = (leftClientId: string) => {
       if (screenRef.current === 'playing' && matchStateRef.current) {
+        let changed = false;
+        const nextSlots = { ...activeMatchSlotsRef.current };
         for (const [sid, m] of Object.entries(activeMatchSlotsRef.current)) {
           if (m?.clientId === leftClientId) {
-            const pl = matchStateRef.current.players.find((p) => p.slotId === (sid as VbSlotId));
+            const slotKey = sid as VbSlotId;
+            const pl = matchStateRef.current.players.find((p) => p.slotId === slotKey);
             if (pl) pl.isBot = true;
-            remoteInputsRef.current[sid as VbSlotId] = { ...EMPTY_INPUT };
-            delete guestAckSeqRef.current[sid as VbSlotId];
+            delete nextSlots[slotKey];
+            remoteInputsRef.current[slotKey] = { ...EMPTY_INPUT };
+            delete guestAckSeqRef.current[slotKey];
+            changed = true;
+          }
+        }
+        if (changed) {
+          activeMatchSlotsRef.current = nextSlots;
+          setActiveMatchSlots(nextSlots);
+          if (amIMatchHostRef.current && !isPracticeRef.current) {
+            const st = matchStateRef.current;
+            const nextRoster = buildMatchRosterSnapshot(nextSlots, modeRef.current, st);
+            void updateMyPresenceRef.current({ matchRoster: nextRoster });
+            broadcastActiveMatchToIslandRef.current(st.scoreLeft, st.scoreRight, 'started');
           }
         }
       }
@@ -1026,15 +1138,7 @@ export function BeachVolleyballModal({
       ],
       isMatchActive: () => screenRef.current === 'playing' && !isPracticeRef.current,
       getRoomStatus: () => (screenRef.current === 'playing' ? 'playing' : 'waiting'),
-      mergeMember: (cached, incoming) => {
-        const base = cached.slotUpdatedAt > incoming.slotUpdatedAt ? cached : incoming;
-        return {
-          ...base,
-          isHidden: cached.isHidden ?? incoming.isHidden,
-          pingMs: cached.pingMs ?? incoming.pingMs,
-          isDesktop: cached.isDesktop ?? incoming.isDesktop,
-        };
-      },
+      mergeMember: mergeVolleyballPresenceMember,
       onMembersChange: (members, electedHostId) => {
         setPresenceMembers(members);
         if (electedHostId === myClientIdRef.current && members.length > 1) {
@@ -1053,6 +1157,23 @@ export function BeachVolleyballModal({
         if (screenRef.current === 'playing') {
           setAmIMatchHost(iAmNewHost);
           amIMatchHostRef.current = iAmNewHost;
+          if (iAmNewHost && !isPracticeRef.current && matchStateRef.current) {
+            const st = matchStateRef.current;
+            const nextRoster = buildMatchRosterSnapshot(
+              activeMatchSlotsRef.current,
+              modeRef.current,
+              st
+            );
+            void updateMyPresenceRef.current({
+              inMatch: true,
+              matchUid: activeMatchUidRef.current,
+              matchMode: modeRef.current,
+              scoreLeft: st.scoreLeft,
+              scoreRight: st.scoreRight,
+              matchRoster: nextRoster,
+            });
+            broadcastActiveMatchToIslandRef.current(st.scoreLeft, st.scoreRight, 'started');
+          }
         }
         showRoomToast(`👑 โอนสิทธิ์หัวห้องให้ ${newHost.name} อัตโนมัติ!`);
       },
@@ -1090,11 +1211,21 @@ export function BeachVolleyballModal({
           if (leftSlot && matchStateRef.current) {
             const expected = activeMatchSlotsRef.current[leftSlot]?.clientId;
             if (!expected || expected === leftClientId) {
-              const pl = matchStateRef.current.players.find((p) => p.slotId === leftSlot);
+              const st = matchStateRef.current;
+              const pl = st.players.find((p) => p.slotId === leftSlot);
               if (pl) pl.isBot = true;
+              const nextSlots = { ...activeMatchSlotsRef.current };
+              delete nextSlots[leftSlot];
+              activeMatchSlotsRef.current = nextSlots;
+              setActiveMatchSlots(nextSlots);
               remoteInputsRef.current[leftSlot] = { ...EMPTY_INPUT };
               delete guestAckSeqRef.current[leftSlot];
-              showRoomToast(`ℹ️ ${leftEmoji} ${leftName} กลับห้องรอ (บอท AI ลงเล่นแทน)`);
+              if (amIMatchHostRef.current) {
+                const nextRoster = buildMatchRosterSnapshot(nextSlots, modeRef.current, st);
+                void updateMyPresenceRef.current({ matchRoster: nextRoster });
+                broadcastActiveMatchToIslandRef.current(st.scoreLeft, st.scoreRight, 'started');
+              }
+              showRoomToast(`ℹ️ ${leftEmoji} ${leftName} ออกจากรอบนี้ (บอท AI ลงเล่นแทน)`);
             }
           }
         } else if (event === 'vb_input' && amIMatchHostRef.current && !isPracticeRef.current) {
@@ -1128,16 +1259,16 @@ export function BeachVolleyballModal({
           if (snap.ev) {
             if (snap.ev.sp) {
               playVbSound('spike', mutedRef.current);
-              setShakeActive(true);
-              setTimeout(() => setShakeActive(false), 260);
+              triggerShake();
             } else if (snap.ev.h) {
               playVbSound('hit', mutedRef.current);
             }
             if (snap.ev.dv) playVbSound('dive', mutedRef.current);
             if (snap.ev.sc) {
               playVbSound('score', mutedRef.current);
-              setPointBanner(snap.ev.sc === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!');
-              setTimeout(() => setPointBanner(''), 1050);
+              showTimedPointBanner(
+                snap.ev.sc === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!'
+              );
             }
           }
           if (snap.ph === 'finished' && snap.w && matchStateRef.current) {
@@ -1192,17 +1323,28 @@ export function BeachVolleyballModal({
       patch: Partial<
         Pick<
           PresenceSlotMember,
-          'desiredSlot' | 'ready' | 'inMatch' | 'matchMode' | 'scoreLeft' | 'scoreRight' | 'matchRoster'
+          | 'desiredSlot'
+          | 'ready'
+          | 'inMatch'
+          | 'matchUid'
+          | 'matchMode'
+          | 'scoreLeft'
+          | 'scoreRight'
+          | 'matchRoster'
         >
       >
     ) => {
       if (!mePresenceRef.current) return;
+      const now = Date.now();
+      const prevVer =
+        mePresenceRef.current.stateUpdatedAt ?? mePresenceRef.current.slotUpdatedAt;
       const slotChanged =
         patch.desiredSlot !== undefined && patch.desiredSlot !== mePresenceRef.current.desiredSlot;
       const updated: PresenceSlotMember = {
         ...mePresenceRef.current,
         ...patch,
-        slotUpdatedAt: slotChanged ? Date.now() : mePresenceRef.current.slotUpdatedAt,
+        slotUpdatedAt: slotChanged ? now : mePresenceRef.current.slotUpdatedAt,
+        stateUpdatedAt: Math.max(now, prevVer + 1),
       };
       mePresenceRef.current = updated;
       setPresenceMembers((prev) =>
@@ -1310,42 +1452,26 @@ export function BeachVolleyballModal({
     };
   }, [isOpen, screen, applyInputChange]);
 
-  const lockedShowcaseSig = useMemo(() => {
-    if (!lockedMatchInfo) return '';
-    const rKey = (lockedMatchInfo.roster || [])
-      .map((r) => `${r.slotId}:${r.playerId}:${r.name}:${r.isBot ? 1 : 0}`)
-      .join('|');
-    return `${lockedMatchInfo.mode}|${rKey}`;
-  }, [lockedMatchInfo]);
-
-  // Main 3D Beach Volleyball Scene with YOUR OWN 3D Arena Characters + 60FPS Host / 20Hz Sync / 60FPS Guest Lerp + Zero-Quota Locked Showcase!
+  // Main 3D Beach Volleyball Scene with YOUR OWN 3D Arena Characters + 60FPS Host / 20Hz Sync / 60FPS Guest Lerp
   useEffect(() => {
-    const show3dScene =
-      screen === 'playing' || (isLockedSpectator && screen !== 'leaderboard');
-    if (!isOpen || !show3dScene || !canvasWrapRef.current) return;
+    if (!isOpen || screen !== 'playing' || !canvasWrapRef.current) return;
     const container = canvasWrapRef.current;
     const labelsLayer = labelsOverlayRef.current;
     container.innerHTML = '';
     if (labelsLayer) labelsLayer.innerHTML = '';
 
-    const showcaseInfo = isLockedSpectatorRef.current ? lockedMatchInfoRef.current : null;
-    const isShowcaseOnly = Boolean(showcaseInfo) && screenRef.current !== 'playing';
-    const sceneMode: VbMode = showcaseInfo && isShowcaseOnly ? showcaseInfo.mode : mode;
+    const sceneMode: VbMode = mode;
     const activeSlotIds: VbSlotId[] = sceneMode === '2v2' ? ['L1', 'L2', 'R1', 'R2'] : ['L1', 'R1'];
     const slotsSnap = activeMatchSlotsRef.current;
-    const botFlags: Record<VbSlotId, boolean> = isShowcaseOnly
-      ? { L1: true, L2: true, R1: true, R2: true }
-      : {
-        L1: !slotsSnap.L1,
-        L2: !slotsSnap.L2,
-        R1: !slotsSnap.R1,
-        R2: !slotsSnap.R2,
-      };
+    const botFlags: Record<VbSlotId, boolean> = {
+      L1: !slotsSnap.L1,
+      L2: !slotsSnap.L2,
+      R1: !slotsSnap.R1,
+      R2: !slotsSnap.R2,
+    };
 
     const match = createInitialMatchState(sceneMode, botFlags, 'left');
-    if (!isShowcaseOnly) {
-      matchStateRef.current = match;
-    }
+    matchStateRef.current = match;
     const { court } = match;
 
     const width = container.clientWidth || window.innerWidth;
@@ -1527,13 +1653,9 @@ export function BeachVolleyballModal({
 
     const visuals: SlotVisual[] = activeSlotIds.map((slotId, idx) => {
       const wrapper = new THREE.Group();
-      const showcaseSlot =
-        isShowcaseOnly && showcaseInfo
-          ? (showcaseInfo.roster || []).find((r) => r.slotId === slotId)
-          : undefined;
-      const member = isShowcaseOnly ? undefined : slotsSnap[slotId];
+      const member = slotsSnap[slotId];
       const curPlayers = playersRef.current;
-      const lookupPlayerId = isShowcaseOnly ? showcaseSlot?.playerId : member?.playerId;
+      const lookupPlayerId = member?.playerId;
       const found = lookupPlayerId
         ? curPlayers.find((p) => p.id === lookupPlayerId) ||
         curPlayers[(idx + 1) % Math.max(1, curPlayers.length)]
@@ -1562,8 +1684,8 @@ export function BeachVolleyballModal({
       charParts.rootGroup.scale.setScalar(0.82);
       wrapper.add(charParts.rootGroup);
 
-      const isMe = !isShowcaseOnly && slotId === activeMySlot && Boolean(member);
-      const isTeammate = !isShowcaseOnly ? !isMe && team === myTeam : team === 'left';
+      const isMe = slotId === activeMySlot && Boolean(member);
+      const isTeammate = !isMe && team === myTeam;
       const ringColor = isMe ? 0xfacc15 : isTeammate ? 0x38bdf8 : 0xf43f5e;
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(0.56, 0.72, 24),
@@ -1585,21 +1707,15 @@ export function BeachVolleyballModal({
       if (labelsLayer) {
         tagEl = document.createElement('div');
         tagEl.className = 'absolute -translate-x-1/2 -translate-y-full pointer-events-none whitespace-nowrap';
-        const displayName = isShowcaseOnly
-          ? showcaseSlot?.name || found?.name || slotId
-          : member
-            ? member.name
-            : `AI ${found?.name || slotId}`;
-        const displayEmoji = isShowcaseOnly
-          ? showcaseSlot?.emoji || found?.emoji || '🏐'
-          : member?.emoji || '🤖';
+        const displayName = member ? member.name : `AI ${found?.name || slotId}`;
+        const displayEmoji = member?.emoji || '🤖';
         const pillCls =
           team === 'left'
             ? 'bg-sky-950/90 border-sky-400 text-sky-100'
             : 'bg-rose-950/90 border-rose-400 text-rose-100';
         tagEl.innerHTML = `
           <div class="px-2 py-0.5 rounded-full border ${isMe ? 'ring-2 ring-amber-300' : ''} ${pillCls} text-[10px] sm:text-[11px] font-extrabold shadow">
-            ${displayEmoji} ${displayName}${isMe ? ' (คุณ)' : isShowcaseOnly && !showcaseSlot?.isBot ? ' • กำลังเล่น' : ''}
+            ${displayEmoji} ${displayName}${isMe ? ' (คุณ)' : ''}
           </div>
         `;
         labelsLayer.appendChild(tagEl);
@@ -1630,32 +1746,10 @@ export function BeachVolleyballModal({
 
     const stepVb3dTick = (delta: number, nowMs: number, skipWebgl: boolean) => {
       elapsed += delta;
-      const st = isShowcaseOnly ? match : matchStateRef.current;
+      const st = matchStateRef.current;
       if (!st) return;
 
-      if (isShowcaseOnly) {
-        // Zero-network local 60FPS showcase of the active players' 3D characters rallying on court!
-        physAccum += delta;
-        while (physAccum >= FIXED_DT) {
-          physAccum -= FIXED_DT;
-          const stepInputs: Record<VbSlotId, VbInputState> = {
-            L1: { ...EMPTY_INPUT },
-            L2: { ...EMPTY_INPUT },
-            R1: { ...EMPTY_INPUT },
-            R2: { ...EMPTY_INPUT },
-          };
-          for (const p of st.players) {
-            stepInputs[p.slotId] = computeBotInput(st, p, 'normal');
-          }
-          stepVolleyballMatch(st, stepInputs, FIXED_DT);
-          if (st.phase === 'finished') {
-            st.scoreLeft = 0;
-            st.scoreRight = 0;
-            st.winner = null;
-            resetRallyPositions(st, 'left');
-          }
-        }
-      } else if (amIMatchHostRef.current || isPracticeRef.current) {
+      if (amIMatchHostRef.current || isPracticeRef.current) {
         // Host-Authoritative Fixed-60FPS Physics Simulation
         physAccum += delta;
         while (physAccum >= FIXED_DT) {
@@ -1680,8 +1774,7 @@ export function BeachVolleyballModal({
           const ev = stepVolleyballMatch(st, stepInputs, FIXED_DT);
           if (ev.spike) {
             if (!skipWebgl) playVbSound('spike', mutedRef.current);
-            setShakeActive(true);
-            setTimeout(() => setShakeActive(false), 260);
+            triggerShake();
             pendingEv = { ...pendingEv, sp: 1 };
           } else if (ev.hit) {
             if (!skipWebgl) playVbSound('hit', mutedRef.current);
@@ -1695,8 +1788,9 @@ export function BeachVolleyballModal({
             if (!skipWebgl) playVbSound('score', mutedRef.current);
             setScoreLeft(st.scoreLeft);
             setScoreRight(st.scoreRight);
-            setPointBanner(ev.score === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!');
-            setTimeout(() => setPointBanner(''), 1050);
+            showTimedPointBanner(
+              ev.score === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!'
+            );
             pendingEv = { ...pendingEv, sc: ev.score };
             if (!ev.win) {
               broadcastActiveMatchToIslandRef.current(st.scoreLeft, st.scoreRight, 'started');
@@ -2021,31 +2115,29 @@ export function BeachVolleyballModal({
     };
 
     let lastBgVbMs = performance.now();
-    if (!isShowcaseOnly) {
-      roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
-        if (amIMatchHostRef.current && !isPracticeRef.current) {
-          const bgDt = Math.min(0.05, Math.max(0.016, (bgNowMs - lastBgVbMs) / 1000));
-          lastBgVbMs = bgNowMs;
-          stepVb3dTick(bgDt, bgNowMs, true);
-        }
-      });
-    }
+    roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {
+      if (amIMatchHostRef.current && !isPracticeRef.current) {
+        const bgDt = Math.min(0.05, Math.max(0.016, (bgNowMs - lastBgVbMs) / 1000));
+        lastBgVbMs = bgNowMs;
+        stepVb3dTick(bgDt, bgNowMs, true);
+      }
+    });
 
     animate();
 
     return () => {
       cancelAnimationFrame(frameId);
-      if (!isShowcaseOnly) {
-        roomCtrlRef.current?.setBackgroundHostTick(null);
-      }
+      roomCtrlRef.current?.setBackgroundHostTick(null);
       window.removeEventListener('resize', onResize);
       visuals.forEach((v) => {
         v.charParts.rootGroup.userData.disposed = true;
+        v.tagEl?.remove();
       });
       disposeObject3D(scene);
       renderer.dispose();
+      renderer.domElement.remove();
     };
-  }, [isOpen, screen, isLockedSpectator, lockedShowcaseSig, mode, qualityMode, matchRunId]);
+  }, [isOpen, screen, mode, qualityMode, matchRunId]);
 
   if (!isOpen) return null;
 
@@ -2077,7 +2169,8 @@ export function BeachVolleyballModal({
   };
 
   const handleStartPracticeVsBot = () => {
-    if (isLockedSpectator) return;
+    if (isLockedSpectator || presenceMembers.length > 1) return;
+    const now = Date.now();
     const me = players.find((p) => p.id === currentUserId) || players[0];
     const myMember: PresenceSlotMember = {
       clientId: myClientIdRef.current,
@@ -2085,10 +2178,27 @@ export function BeachVolleyballModal({
       name: me?.name ?? 'ผู้กล้า',
       emoji: me?.emoji ?? '🐰',
       desiredSlot: 'L1',
-      slotUpdatedAt: Date.now(),
+      slotUpdatedAt: now,
+      stateUpdatedAt: now,
       ready: true,
-      joinedAt: Date.now(),
+      joinedAt: now,
     };
+    // Clear our own open waiting-room banner before entering offline bot practice (never lock the island)
+    if (amILobbyHost && presenceMembers.length <= 1) {
+      onLobbyBroadcastRef.current?.({
+        roomCode,
+        mode: modeRef.current,
+        hostUserId: me?.id ?? (currentUserId || 0),
+        hostName: me?.name || 'เพื่อน',
+        hostEmoji: me?.emoji || '🏐',
+        count: 0,
+        max: modeRef.current === '2v2' ? 4 : 2,
+        status: 'closed',
+        roster: [],
+      });
+    }
+    setLeftActiveMatchUid('');
+    suppressExternalLockUntilRef.current = 0;
     setIsPractice(true);
     isPracticeRef.current = true;
     setActiveMatchSlots({ L1: myMember });
@@ -2114,7 +2224,6 @@ export function BeachVolleyballModal({
     setMatchRunId((n) => n + 1);
     screenRef.current = 'playing';
     setScreen('playing');
-    broadcastActiveMatchToIslandRef.current(0, 0, 'started');
   };
 
   const setSlideKnobDom = (px: number, py: number) => {
@@ -2167,117 +2276,89 @@ export function BeachVolleyballModal({
       )}
 
       {screen === 'leaderboard' ? (
-        <div className="w-full h-dvh overflow-y-auto flex items-center justify-center p-3">
+        <div
+          key="vb-leaderboard"
+          className="w-full h-dvh overflow-y-auto flex items-center justify-center p-3"
+        >
           <LeaderboardPanel onBack={() => setScreen('waiting')} />
         </div>
       ) : isLockedSpectator && lockedMatchInfo ? (
-        <div className="relative w-full h-dvh overflow-hidden select-none">
-          {/* Live 3D Beach Court Showcase of the Active Players' 3D Characters (0 Supabase messages!) */}
-          <div ref={canvasWrapRef} className="fixed inset-0 w-full h-full touch-none" />
-          <div ref={labelsOverlayRef} className="fixed inset-0 pointer-events-none z-10 overflow-hidden" />
-
-          {/* Top Live Spectator Scoreboard */}
-          <div className="fixed top-2 sm:top-3 inset-x-2 sm:inset-x-4 pt-safe z-20 flex items-center justify-between gap-2 pointer-events-none">
-            <div className="pointer-events-auto flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleCloseToIsland}
-                className="rpg-panel px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold text-amber-100 hover:bg-rose-600 hover:text-white cursor-pointer"
-              >
-                ← 🏖️ กลับเกาะหลัก
-              </button>
-            </div>
-
-            <div className="pointer-events-auto rpg-banner rounded-2xl px-3 sm:px-5 py-1.5 flex items-center gap-2 sm:gap-3.5 shadow-xl border-2 border-amber-300">
-              <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black animate-pulse">
-                🔴 LIVE
-              </span>
-              <div className="flex items-center gap-2 font-[family-name:var(--font-kanit)] font-black text-xl sm:text-2xl">
-                <span className="bg-sky-400 text-black px-2.5 py-0.5 rounded-lg min-w-[34px] text-center">
-                  {lockedMatchInfo.scoreLeft ?? 0}
+        <div
+          key="vb-locked"
+          className="w-full h-dvh overflow-y-auto flex items-center justify-center p-4 pt-safe pb-safe select-none"
+        >
+          <div className="rpg-stone-frame rounded-2xl max-w-lg w-full p-5 space-y-3.5 shadow-2xl border-2 border-amber-400/90 my-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-10 h-10 rounded-xl bg-rose-600 border border-amber-300 flex items-center justify-center text-lg shadow shrink-0">
+                  🔒
                 </span>
-                <span className="text-amber-300 text-base">⚡</span>
-                <span className="bg-rose-500 text-white px-2.5 py-0.5 rounded-lg min-w-[34px] text-center">
-                  {lockedMatchInfo.scoreRight ?? 0}
-                </span>
+                <div>
+                  <h3 className="font-[family-name:var(--font-kanit)] text-base sm:text-lg font-extrabold text-amber-300 leading-tight">
+                    สนามวอลเลย์บอลไม่ว่าง — กำลังแข่ง ({lockedMatchInfo.mode.toUpperCase()})
+                  </h3>
+                  <p className="text-xs text-amber-100/85 font-semibold">
+                    จำกัดเล่นทีละ 1 รอบ • จบรอบนี้แล้วจะปลดล็อกให้เข้าต่ออัตโนมัติ
+                  </p>
+                </div>
               </div>
-              <span className="hidden sm:inline text-xs font-extrabold text-amber-200">
-                โหมด {lockedMatchInfo.mode.toUpperCase()}
-              </span>
-            </div>
-
-            <div className="pointer-events-auto flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setScreen('leaderboard')}
-                className="rpg-panel px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold text-amber-200 hover:bg-amber-400 hover:text-slate-950 cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/60 text-xs font-extrabold text-amber-200 hover:bg-amber-400 hover:text-black cursor-pointer shrink-0"
               >
-                🏆 <span className="hidden sm:inline">อันดับ</span>
+                🏆 อันดับ
               </button>
             </div>
-          </div>
 
-          {/* Bottom Compact Locked Court Banner showing who is playing */}
-          <div className="fixed bottom-3 sm:bottom-4 inset-x-3 sm:inset-x-4 pb-safe z-30 flex justify-center pointer-events-none">
-            <div className="pointer-events-auto rpg-stone-frame rounded-2xl max-w-xl w-full p-3.5 sm:p-4 space-y-2.5 shadow-2xl border-2 border-amber-400/90 bg-slate-950/90 backdrop-blur-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-8 h-8 rounded-xl bg-rose-600 border border-amber-300 flex items-center justify-center text-base shadow">
-                    🔒
-                  </span>
-                  <div>
-                    <h3 className="font-[family-name:var(--font-kanit)] text-sm sm:text-base font-extrabold text-amber-300 leading-tight">
-                      สนามไม่ว่าง — กำลังแข่งขันอยู่ (ล็อกเล่นทีละ 1 รอบ)
-                    </h3>
-                    <p className="text-[11px] text-amber-100/85 font-semibold">
-                      จำกัดทีละ 1 คู่เพื่อแบ่งโควตาเซิร์ฟเวอร์ให้เพื่อนๆ เล่นกิจกรรมอื่นบนเกาะได้ลื่นไหล • จบรอบนี้เข้าต่อได้ทันที!
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="bg-sky-950/80 border border-sky-400/70 rounded-xl px-2.5 py-1.5">
-                  <div className="text-[10px] font-extrabold text-sky-300">🔵 ทีมซ้ายกำลังลงสนาม</div>
-                  <div className="font-extrabold text-white truncate">
-                    {(lockedMatchInfo.roster || [])
-                      .filter((r) => r.slotId.startsWith('L'))
-                      .map((r) => `${r.emoji} ${r.name}`)
-                      .join(' • ') || `${lockedMatchInfo.hostEmoji} ${lockedMatchInfo.hostName}`}
-                  </div>
-                </div>
-                <div className="bg-rose-950/80 border border-rose-400/70 rounded-xl px-2.5 py-1.5">
-                  <div className="text-[10px] font-extrabold text-rose-300">🔴 ทีมขวากำลังลงสนาม</div>
-                  <div className="font-extrabold text-white truncate">
-                    {(lockedMatchInfo.roster || [])
-                      .filter((r) => r.slotId.startsWith('R'))
-                      .map((r) => `${r.emoji} ${r.name}`)
-                      .join(' • ') || '🤖 บอท AI'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled
-                  className="flex-1 py-2 px-3 rounded-xl bg-slate-800/90 border border-slate-600 text-slate-300 text-xs font-extrabold cursor-not-allowed"
-                >
-                  ⏳ รอคู่นี้แข่งถึง {VB_WIN_SCORE} แต้มก่อนนะ (จะปลดล็อกอัตโนมัติ)
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCloseToIsland}
-                  className="rpg-btn-gold py-2 px-3.5 rounded-xl text-xs font-extrabold cursor-pointer shrink-0"
-                >
-                  🏖️ ไปเล่นกิจกรรมอื่นก่อน
-                </button>
+            <div className="bg-slate-900/90 border border-amber-400/40 rounded-xl px-3.5 py-2 flex items-center justify-between">
+              <span className="text-xs font-extrabold text-amber-200">สกอร์ล่าสุด</span>
+              <div className="flex items-center gap-2 font-[family-name:var(--font-kanit)] font-black text-xl">
+                <span className="bg-sky-400 text-black px-2.5 py-0.5 rounded-lg min-w-[32px] text-center">
+                  {lockedMatchInfo.scoreLeft ?? 0}
+                </span>
+                <span className="text-amber-300 text-sm">-</span>
+                <span className="bg-rose-500 text-white px-2.5 py-0.5 rounded-lg min-w-[32px] text-center">
+                  {lockedMatchInfo.scoreRight ?? 0}
+                </span>
               </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="bg-sky-950/80 border border-sky-400/70 rounded-xl px-2.5 py-2">
+                <div className="text-[10px] font-extrabold text-sky-300">🔵 ทีมซ้าย</div>
+                <div className="font-extrabold text-white truncate">
+                  {(lockedMatchInfo.roster || [])
+                    .filter((r) => r.slotId.startsWith('L'))
+                    .map((r) => `${r.emoji} ${r.name}`)
+                    .join(' • ') || `${lockedMatchInfo.hostEmoji} ${lockedMatchInfo.hostName}`}
+                </div>
+              </div>
+              <div className="bg-rose-950/80 border border-rose-400/70 rounded-xl px-2.5 py-2">
+                <div className="text-[10px] font-extrabold text-rose-300">🔴 ทีมขวา</div>
+                <div className="font-extrabold text-white truncate">
+                  {(lockedMatchInfo.roster || [])
+                    .filter((r) => r.slotId.startsWith('R'))
+                    .map((r) => `${r.emoji} ${r.name}`)
+                    .join(' • ') || '🤖 บอท AI'}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCloseToIsland}
+              className="w-full rpg-btn-gold py-2.5 px-4 rounded-xl text-sm font-extrabold cursor-pointer"
+            >
+              🏖️ กลับเกาะหลัก (รอแข่งถึง {VB_WIN_SCORE} แต้ม)
+            </button>
           </div>
         </div>
       ) : screen === 'waiting' ? (
-        <div className="w-full h-dvh overflow-y-auto flex items-center justify-center p-3 sm:p-5 pt-safe pb-safe">
+        <div
+          key="vb-waiting"
+          className="w-full h-dvh overflow-y-auto flex items-center justify-center p-3 sm:p-5 pt-safe pb-safe"
+        >
           <div className="rpg-stone-frame rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 relative my-auto">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2289,7 +2370,7 @@ export function BeachVolleyballModal({
                     วอลเลย์บอลชายหาด 3D
                   </h2>
                   <p className="text-[11px] text-emerald-300 font-bold">
-                    ออนไลน์ {joinedCount}/{maxPlayers} คน • {VB_WIN_SCORE} แต้ม • ชนะ +5 💰
+                    ออนไลน์ {joinedCount}/{maxPlayers} คน • {VB_WIN_SCORE} แต้ม • ชนะ +5 <GoldCoinIcon size={12} />
                   </p>
                 </div>
               </div>
@@ -2532,7 +2613,10 @@ export function BeachVolleyballModal({
           </div>
         </div>
       ) : (
-        <div className="relative w-full h-dvh overflow-hidden select-none">
+        <div
+          key="vb-playing"
+          className="relative w-full h-dvh overflow-hidden select-none"
+        >
           <div ref={canvasWrapRef} className="fixed inset-0 w-full h-full touch-none" />
           <div ref={labelsOverlayRef} className="fixed inset-0 pointer-events-none z-10 overflow-hidden" />
 
@@ -2714,7 +2798,7 @@ export function BeachVolleyballModal({
                 </div>
                 {rewardStatus && (
                   <div className="bg-emerald-950/80 border border-emerald-400/70 rounded-xl px-3 py-2 text-xs font-extrabold text-emerald-200">
-                    {rewardStatus}
+                    <CoinText text={rewardStatus} size={13} />
                   </div>
                 )}
                 <div className="bg-slate-900/85 border border-amber-400/40 rounded-xl px-3 py-2 text-[11px] font-bold text-amber-200/90">

@@ -46,11 +46,8 @@ export function CasinoModalHost({
       'คาสิโนพี่ยาม (วงไพ่ 3D)';
     return (
       <LockedArenaShowcaseModal
-        gameId="casino"
         gameTitleTh={title}
         lobby={externalLobbyInfo}
-        players={players}
-        qualityMode={qualityMode}
         onClose={onClose}
       />
     );

@@ -1,4 +1,9 @@
-export type BgmTrack = 'arena' | (string & {});
+export type BgmTrack = 'arena' | 'winter_sonata' | (string & {});
+
+export const WINTER_SONATA_BGM_TRACK_ID = 'winter_sonata' as const;
+/** Verified embeddable YouTube Instrumental: Winter Sonata OST — From the Beginning Until Now */
+export const WINTER_SONATA_YT_ID = 'v6qtCmCNbbM';
+export const DEFAULT_ISLAND_BGM_TRACK: BgmTrack = WINTER_SONATA_BGM_TRACK_ID;
 
 export interface SynthBgmHelpers {
   audioCtx: AudioContext;
@@ -81,12 +86,50 @@ const ARENA_BASS = [
   174.61, 261.63, 220.0, 329.63, 196.0, 261.63, 174.61, 174.61,
 ];
 
+// Gentle original Hokkaido winter piano/celesta progression (offline fallback when YouTube IFrame is unavailable)
+const WINTER_PIANO_LEAD = [
+  587.33, 0, 659.25, 698.46, 880.0, 0, 783.99, 698.46,
+  659.25, 0, 523.25, 587.33, 659.25, 0, 0, 0,
+  466.16, 0, 587.33, 698.46, 783.99, 0, 698.46, 659.25,
+  587.33, 0, 523.25, 587.33, 659.25, 0, 587.33, 0,
+];
+const WINTER_PIANO_ARP = [
+  293.66, 349.23, 440.0, 349.23, 261.63, 329.63, 392.0, 329.63,
+  233.08, 293.66, 349.23, 293.66, 220.0, 261.63, 329.63, 293.66,
+];
+
+const WINTER_SONATA_TRACK_SPEC: FestivalBgmTrackSpec = {
+  trackId: WINTER_SONATA_BGM_TRACK_ID,
+  youtubeVideoId: WINTER_SONATA_YT_ID,
+  volume: 48,
+  stepIntervalMs: 340,
+  onSynthStep: (stepIndex, { playTone: tone }) => {
+    const lead = WINTER_PIANO_LEAD[stepIndex % WINTER_PIANO_LEAD.length];
+    const arp = WINTER_PIANO_ARP[stepIndex % WINTER_PIANO_ARP.length];
+    if (lead > 0) {
+      tone(lead, 0.72, 'sine', 0.036);
+      tone(lead * 2, 0.38, 'triangle', 0.008);
+    }
+    if (arp > 0) {
+      tone(arp, 0.56, 'triangle', 0.02);
+    }
+  },
+};
+
+const builtInYoutubeTracks = new Map<string, FestivalBgmTrackSpec>([
+  [WINTER_SONATA_BGM_TRACK_ID, WINTER_SONATA_TRACK_SPEC],
+]);
+
+function resolveTrackSpec(trackId: string): FestivalBgmTrackSpec | undefined {
+  return festivalTracks.get(trackId) ?? builtInYoutubeTracks.get(trackId);
+}
+
 export function registerFestivalBgmTrack(spec: FestivalBgmTrackSpec): void {
   festivalTracks.set(spec.trackId, spec);
 }
 
 export function getRegisteredFestivalBgmTrack(trackId: string): FestivalBgmTrackSpec | undefined {
-  return festivalTracks.get(trackId);
+  return resolveTrackSpec(trackId);
 }
 
 function stopSynthTimer() {
@@ -151,10 +194,13 @@ function startFestivalSynthFallback(spec: FestivalBgmTrackSpec) {
 
 function resolveDefaultYoutubeVideoId(trackId?: string): string | null {
   if (trackId) {
-    const spec = festivalTracks.get(trackId);
+    const spec = resolveTrackSpec(trackId);
     if (spec?.youtubeVideoId) return spec.youtubeVideoId;
   }
   for (const spec of festivalTracks.values()) {
+    if (spec.youtubeVideoId) return spec.youtubeVideoId;
+  }
+  for (const spec of builtInYoutubeTracks.values()) {
     if (spec.youtubeVideoId) return spec.youtubeVideoId;
   }
   return null;
@@ -207,7 +253,7 @@ function ensureYoutubePlayerBootstrapped(videoId: string): void {
           onReady: (ev) => {
             ytReady = true;
             try {
-              const activeSpec = festivalTracks.get(currentTrack);
+              const activeSpec = resolveTrackSpec(currentTrack);
               ev.target.unMute();
               ev.target.setVolume(activeSpec?.volume ?? 55);
               if (wantPlaying && activeSpec?.youtubeVideoId) {
@@ -227,7 +273,7 @@ function ensureYoutubePlayerBootstrapped(videoId: string): void {
             }
           },
           onStateChange: (ev) => {
-            const activeSpec = festivalTracks.get(currentTrack);
+            const activeSpec = resolveTrackSpec(currentTrack);
             if (ev.data === 0 && wantPlaying && activeSpec?.youtubeVideoId) {
               try {
                 if (
@@ -248,7 +294,7 @@ function ensureYoutubePlayerBootstrapped(videoId: string): void {
           onError: () => {
             ytFailed = true;
             ytReady = false;
-            const activeSpec = festivalTracks.get(currentTrack);
+            const activeSpec = resolveTrackSpec(currentTrack);
             if (wantPlaying && activeSpec) {
               startFestivalSynthFallback(activeSpec);
             }
@@ -257,7 +303,7 @@ function ensureYoutubePlayerBootstrapped(videoId: string): void {
       });
     } catch {
       ytFailed = true;
-      const activeSpec = festivalTracks.get(currentTrack);
+      const activeSpec = resolveTrackSpec(currentTrack);
       if (wantPlaying && activeSpec) {
         startFestivalSynthFallback(activeSpec);
       }
@@ -282,7 +328,7 @@ function ensureYoutubePlayerBootstrapped(videoId: string): void {
     tag.async = true;
     tag.onerror = () => {
       ytFailed = true;
-      const activeSpec = festivalTracks.get(currentTrack);
+      const activeSpec = resolveTrackSpec(currentTrack);
       if (wantPlaying && activeSpec) {
         startFestivalSynthFallback(activeSpec);
       }
@@ -324,7 +370,7 @@ export function startBgm(track?: BgmTrack) {
   if (track) currentTrack = track;
   wantPlaying = true;
 
-  const festSpec = festivalTracks.get(currentTrack);
+  const festSpec = resolveTrackSpec(currentTrack);
   if (festSpec) {
     stopSynthTimer();
     if (!festSpec.youtubeVideoId || ytFailed) {

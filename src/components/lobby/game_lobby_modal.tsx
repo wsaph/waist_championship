@@ -77,25 +77,27 @@ export function GameFloatingBanners({
                     }`
                   : `${lobby.hostEmoji} ${lobby.hostName} ชวน${isPersonalInvite ? 'คุณ' : ''}เล่น${def.nameTh}${modeText} (${lobby.count}/${lobby.max})`}
               </span>
-              <button
-                type="button"
-                onClick={() =>
-                  games.openGame({
-                    gameId: def.id,
-                    roomCode: lobby.roomCode,
-                    mode: lobby.mode,
-                    isHost: false,
-                    targetName: lobby.hostName,
-                  })
-                }
-                className="rpg-btn-gold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                {isStarted
-                  ? '👀 ดูผู้เล่น'
-                  : lobby.count >= lobby.max
-                    ? 'เต็มแล้ว'
-                    : 'เข้าร่วมเลย!'}
-              </button>
+              {isStarted ? (
+                <span className="px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full bg-rose-600/85 border border-rose-300/60 text-white text-[10.5px] sm:text-xs font-extrabold shrink-0 whitespace-nowrap">
+                  🔒 กำลังแข่ง
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    games.openGame({
+                      gameId: def.id,
+                      roomCode: lobby.roomCode,
+                      mode: lobby.mode,
+                      isHost: false,
+                      targetName: lobby.hostName,
+                    })
+                  }
+                  className="rpg-btn-gold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  {lobby.count >= lobby.max ? 'เต็มแล้ว' : 'เข้าร่วมเลย!'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => games.dismissLobbyBanner(def.id)}
@@ -151,30 +153,43 @@ export function GameProximityActions({
           typeof lobby?.scoreLeft === 'number' &&
           typeof lobby?.scoreRight === 'number';
 
+        const isDisabledLocked = isLockedActive && def.id !== 'taekwondo';
+
         return (
           <button
             key={def.id}
             type="button"
-            onClick={() =>
+            disabled={isDisabledLocked}
+            onClick={() => {
+              if (isDisabledLocked) return;
               games.openGame({
                 gameId: def.id,
                 roomCode: lobby?.roomCode || def.defaultRoomCode,
                 mode: lobby?.mode || def.defaultMode,
                 isHost: false,
-              })
-            }
-            className={`neo-btn font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-5 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap ${
+              });
+            }}
+            className={`neo-btn font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-5 py-1.5 sm:py-2 rounded-full shadow-[0_3px_0_#000] whitespace-nowrap ${
               isLockedActive
-                ? 'bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 text-white border-2 border-white'
-                : def.proximityBtnClass
+                ? isDisabledLocked
+                  ? 'bg-gradient-to-r from-rose-700 via-slate-800 to-rose-700 text-amber-100 border-2 border-rose-300/80 cursor-not-allowed opacity-90'
+                  : 'bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 text-white border-2 border-white cursor-pointer'
+                : `${def.proximityBtnClass} cursor-pointer`
             }`}
           >
             {isLockedActive ? (
-              <>
-                🔒 {def.shortNameTh}กำลังแข่ง
-                {hasScore ? ` (${lobby!.scoreLeft}-${lobby!.scoreRight})` : ''}
-                <span className="hidden sm:inline"> • กดดูตัวละครที่กำลังเล่น</span>
-              </>
+              def.id === 'taekwondo' ? (
+                <>
+                  🥋 {def.proximityIdleText}
+                  <span className="hidden sm:inline"> (ซ้อมเตะเป้า • PvP กำลังแข่ง)</span>
+                </>
+              ) : (
+                <>
+                  🔒 {def.shortNameTh}กำลังแข่ง
+                  {hasScore ? ` (${lobby!.scoreLeft}-${lobby!.scoreRight})` : ''}
+                  <span className="hidden sm:inline"> • รอรอบนี้จบ</span>
+                </>
+              )
             ) : isFullWaiting ? (
               <>
                 ⏳ ห้องรอ{def.shortNameTh}เต็ม ({lobby!.count}/{lobby!.max}) • รอรอบถัดไป

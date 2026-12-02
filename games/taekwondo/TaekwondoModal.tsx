@@ -19,6 +19,7 @@ import type { QualityMode } from '@/engine/scene/scene_manager';
 import { sessionFetch } from '@/lib/client_session';
 
 import { LockedArenaShowcaseModal } from '@/src/components/lobby/locked_arena_showcase_modal';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import { isViewerLockedOutOfActiveMatch } from '@/engine/entities/sports_zones_entity';
 import type { GameLobbyBroadcastInfo, GameLobbyBroadcastInput } from '../types';
 
@@ -1184,12 +1185,17 @@ export function TaekwondoModal({
         <div className="px-4 py-1.5 bg-zinc-950/90 border-b border-zinc-800 space-y-1">
           <div className="flex items-center justify-between text-[10.5px] font-extrabold gap-2">
             <span className="text-amber-200 truncate">
-              {nextBelt
-                ? `สายถัดไป: ${nextBelt.name} (${nextBelt.minXp.toLocaleString()} XP)${nextBelt.unlockMoveId
-                  ? ` • ปลดล็อกท่า ${getMoveById(nextBelt.unlockMoveId).emoji} ${getMoveById(nextBelt.unlockMoveId).thName}`
-                  : ''
-                } +${nextBelt.promotionCoins}💰`
-                : '👑 GRANDMASTER BLACK BELT — ปลดล็อกครบทุกท่าไม้ตายแล้ว!'}
+              {nextBelt ? (
+                <>
+                  สายถัดไป: {nextBelt.name} ({nextBelt.minXp.toLocaleString()} XP)
+                  {nextBelt.unlockMoveId
+                    ? ` • ปลดล็อกท่า ${getMoveById(nextBelt.unlockMoveId).emoji} ${getMoveById(nextBelt.unlockMoveId).thName}`
+                    : ''}
+                  {' '}+{nextBelt.promotionCoins} <GoldCoinIcon size={12} />
+                </>
+              ) : (
+                '👑 GRANDMASTER BLACK BELT — ปลดล็อกครบทุกท่าไม้ตายแล้ว!'
+              )}
             </span>
             <span className="text-yellow-300 shrink-0">{progressPct}%</span>
           </div>
@@ -1321,7 +1327,11 @@ export function TaekwondoModal({
                           <div className="flex items-center justify-between gap-1.5 mt-0.5">
                             <span className="text-[10px] text-zinc-300/85 truncate">
                               {move ? move.bonusDesc : 'สายขั้นเตรียมเลื่อนระดับ (สาย 2 สี)'}
-                              {b.promotionCoins > 0 ? ` • +${b.promotionCoins}💰` : ''}
+                              {b.promotionCoins > 0 ? (
+                                <>
+                                  {' • '}+{b.promotionCoins} <GoldCoinIcon size={11} />
+                                </>
+                              ) : null}
                             </span>
                             {unlocked && (
                               <button
@@ -1387,17 +1397,37 @@ export function TaekwondoModal({
                 >
                   🎯 ฝึกเตะเป้าลอย ({ROUND_SECONDS} วิ)
                 </button>
-                <button
-                  type="button"
-                  disabled={loadingProfile}
-                  onClick={() => {
-                    phaseRef.current = 'pvp';
-                    setPhase('pvp');
-                  }}
-                  className="py-3.5 px-3 rounded-xl bg-gradient-to-r from-orange-600 via-amber-500 to-rose-600 hover:brightness-110 text-white border-2 border-white font-[family-name:var(--font-kanit)] font-black italic tracking-wide text-sm sm:text-base shadow-[0_4px_0_#7c2d12] cursor-pointer uppercase"
-                >
-                  ⛩️ ดวลตัวละคร 1v1 หน้าเสาโทริอิ!
-                </button>
+                {(() => {
+                  const isPvpLocked = Boolean(
+                    externalLobbyInfo &&
+                      isViewerLockedOutOfActiveMatch({
+                        lobby: externalLobbyInfo,
+                        viewerClientId: pvpClientId,
+                        viewerUserId: currentUserId,
+                        isCurrentlyPlayingLocally: isParticipatingPvpLocally,
+                      })
+                  );
+                  return (
+                    <button
+                      type="button"
+                      disabled={loadingProfile || isPvpLocked}
+                      onClick={() => {
+                        if (isPvpLocked) return;
+                        phaseRef.current = 'pvp';
+                        setPhase('pvp');
+                      }}
+                      className={`py-3.5 px-3 rounded-xl border-2 font-[family-name:var(--font-kanit)] font-black italic tracking-wide text-sm sm:text-base uppercase ${
+                        isPvpLocked
+                          ? 'bg-zinc-800/90 border-rose-400/60 text-zinc-300 cursor-not-allowed'
+                          : 'bg-gradient-to-r from-orange-600 via-amber-500 to-rose-600 hover:brightness-110 text-white border-white shadow-[0_4px_0_#7c2d12] cursor-pointer'
+                      }`}
+                    >
+                      {isPvpLocked
+                        ? '🔒 กำลังดวล PvP อยู่ (รอรอบนี้จบ)'
+                        : '⛩️ ดวลตัวละคร 1v1 หน้าเสาโทริอิ!'}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -1410,11 +1440,9 @@ export function TaekwondoModal({
               isCurrentlyPlayingLocally: isParticipatingPvpLocally,
             }) && externalLobbyInfo ? (
               <LockedArenaShowcaseModal
-                gameId="taekwondo"
                 gameTitleTh="ศึกเทควันโด 1v1 หน้าเสาโทริอิ"
                 lobby={externalLobbyInfo}
-                players={players}
-                qualityMode={qualityMode}
+                closeLabelTh="← กลับหน้าสำนัก"
                 onClose={() => {
                   phaseRef.current = 'lobby';
                   setPhase('lobby');
@@ -1793,7 +1821,7 @@ export function TaekwondoModal({
                   )}
                   {lastResult.coinsEarned > 0 && (
                     <div className="text-xs font-extrabold text-emerald-300">
-                      🎁 รับโบนัสเลื่อนสายเข้ากระเป๋า +{lastResult.coinsEarned} 💰 Gacha!
+                      🎁 รับโบนัสเลื่อนสายเข้ากระเป๋า +{lastResult.coinsEarned} <GoldCoinIcon size={13} /> Gacha!
                     </div>
                   )}
                   {lastResult.cappedToOneBelt && (

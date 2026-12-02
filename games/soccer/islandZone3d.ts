@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
 import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
 import { convertGroupToStylizedToon, setMaterialOutline } from '@/engine/scene/toon_art_system';
-import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createSoccerIslandZone(
@@ -261,11 +260,6 @@ export function createSoccerIslandZone(
   penBallMascot.castShadow = true;
   penaltyPitchGroup.add(penBallMascot);
   convertGroupToStylizedToon(penaltyPitchGroup, { outline: true });
-
-  const actorShowcase = createIslandActorShowcaseController(
-    penaltyPitchGroup,
-    ctx.labelsContainer
-  );
   ctx.scene.add(penaltyPitchGroup);
 
   const penaltyTagEl = document.createElement('div');
@@ -276,7 +270,10 @@ export function createSoccerIslandZone(
       new THREE.Vector3(penaltyPitchPos.x, 8.2, penaltyPitchPos.z + 13.5)
     );
     const liveFb = ctx.getLiveLobby('soccer');
-    if (ctx.isNearZone('soccer') || liveFb?.status === 'started') {
+    if (liveFb?.status === 'started') {
+      return;
+    }
+    if (ctx.isNearZone('soccer')) {
       ctx.openGame({
         gameId: 'soccer',
         roomCode: '6666',
@@ -297,53 +294,8 @@ export function createSoccerIslandZone(
     group: penaltyPitchGroup,
     position: penaltyPitchPos,
     proximityRadius: ov?.proximityRadius ?? 6.8,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
+    update: ({ elapsed, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveFb = ctx.getLiveLobby('soccer');
-      const isPenaltyMode = liveFb?.mode === 'penalty';
-
-      actorShowcase.syncRoster(
-        liveFb?.roster,
-        liveFb ? `${liveFb.status}|${liveFb.mode || ''}` : '',
-        ctx.getPlayers(),
-        (slotEntry, idx) => {
-          const isLeftTeam = slotEntry.team
-            ? slotEntry.team === 'left'
-            : slotEntry.slotId.startsWith('B') || slotEntry.slotId.startsWith('L') || idx % 2 === 0;
-          if (isPenaltyMode) {
-            return {
-              x: isLeftTeam ? 2.85 : 5.35,
-              y: 0.15,
-              z: idx >= 2 ? (idx % 2 === 0 ? -1.2 : 1.2) : 0,
-              rotY: isLeftTeam ? 0 : Math.PI,
-              scale: 0.82,
-            };
-          }
-          const parsedSlotNum = Number(slotEntry.slotId.replace(/\D/g, ''));
-          const teamRank =
-            parsedSlotNum >= 1 && parsedSlotNum <= 3
-              ? parsedSlotNum - 1
-              : Math.min(2, Math.floor(idx / 2));
-          const x = isLeftTeam
-            ? teamRank === 0
-              ? -1.85
-              : teamRank === 1
-                ? -3.55
-                : -4.85
-            : teamRank === 0
-              ? 1.85
-              : teamRank === 1
-                ? 3.55
-                : 4.85;
-          const z = teamRank === 0 ? 0 : teamRank === 1 ? -1.65 : 1.65;
-          return {
-            x,
-            y: 0.15,
-            z,
-            rotY: isLeftTeam ? 0 : Math.PI,
-            scale: 0.82,
-          };
-        }
-      );
 
       const nextTagSig = liveFb
         ? `${liveFb.status}|${liveFb.mode || ''}|${liveFb.count}|${liveFb.max}|${liveFb.scoreLeft ?? 0}|${liveFb.scoreRight ?? 0}`
@@ -354,7 +306,7 @@ export function createSoccerIslandZone(
           const modeLbl = liveFb.mode === 'penalty' ? 'จุดโทษ' : '3v3';
           penaltyTagEl.innerHTML = `
             <div class="player-tag-pill player-tag-pill--live">
-              🔒 ⚽ ฟุตบอล ${liveFb.scoreLeft ?? 0}:${liveFb.scoreRight ?? 0}<span class="tag-detail"> • ${modeLbl} คลิกดู!</span>
+              🔒 ⚽ ฟุตบอล ${liveFb.scoreLeft ?? 0}:${liveFb.scoreRight ?? 0}<span class="tag-detail"> • ${modeLbl} กำลังแข่ง</span>
             </div>
           `;
         } else if (liveFb?.status === 'waiting') {
@@ -372,40 +324,8 @@ export function createSoccerIslandZone(
         }
       }
 
-      const actors = actorShowcase.getActors();
-      if (liveFb?.status === 'started') {
-        if (isPenaltyMode) {
-          const kickPhase = (elapsed * 1.9) % 1;
-          penBallMascot.position.set(
-            2.65 + kickPhase * 3.1,
-            0.55 + Math.sin(kickPhase * Math.PI) * 1.05,
-            Math.sin(elapsed * 2.2) * 0.75
-          );
-          penBallMascot.rotation.z = -elapsed * 5.5;
-        } else {
-          const passSin = Math.sin(elapsed * 2.1);
-          penBallMascot.position.set(
-            passSin * 4.6,
-            0.58 + Math.abs(Math.cos(elapsed * 4.2)) * 0.95,
-            Math.sin(elapsed * 1.5) * 1.7
-          );
-          penBallMascot.rotation.z = -passSin * 4.5;
-          penBallMascot.rotation.y = elapsed * 2.4;
-        }
-        actors.forEach((act, ai) => {
-          const hop = Math.abs(Math.sin(elapsed * 5.8 + ai * 1.5)) * 0.32;
-          act.root.position.set(act.baseX, act.baseY + hop, act.baseZ);
-          act.charParts.mixer?.update(delta);
-        });
-      } else {
-        penBallMascot.position.set(0, 0.62 + Math.abs(Math.sin(elapsed * 3.1)) * 0.28, 0);
-        penBallMascot.rotation.y = elapsed * 1.5;
-        actors.forEach((act, ai) => {
-          const hop = Math.abs(Math.sin(elapsed * 4.0 + ai)) * 0.12;
-          act.root.position.set(act.baseX, act.baseY + hop, act.baseZ);
-          act.charParts.mixer?.update(delta);
-        });
-      }
+      penBallMascot.position.set(0, 0.62 + Math.abs(Math.sin(elapsed * 3.1)) * 0.28, 0);
+      penBallMascot.rotation.y = elapsed * 1.5;
 
       const soccerTagY = penaltyPitchPos.y + 3.8 * (ov?.scaleY ?? 1);
       if (tagLayout) {
@@ -434,18 +354,8 @@ export function createSoccerIslandZone(
           tempVec: tempProj,
         });
       }
-
-      actorShowcase.projectLabels(
-        penaltyPitchPos,
-        camera,
-        viewportWidth,
-        viewportHeight,
-        2.2,
-        minVisibleY
-      );
     },
     dispose: () => {
-      actorShowcase.dispose();
       penaltyTagEl.remove();
       ctx.scene.remove(penaltyPitchGroup);
       disposeObject3D(penaltyPitchGroup);

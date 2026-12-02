@@ -123,6 +123,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         earned: rewardMeta.earned,
+        stepsAt7Am: rewardMeta.stepsAt7Am,
         points: nextPoints,
         checkedInToday: true,
         isMorningChampion: rewardMeta.isMorningChampion,

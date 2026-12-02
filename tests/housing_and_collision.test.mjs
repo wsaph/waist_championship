@@ -298,13 +298,15 @@ test('Headless 3D Housing Builders: all 3 house tiers, 4 room themes, and all 18
   assert.equal(obstacles[0].kind, 'box');
 });
 
-test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO overlaps across Track, Ring Road, Lighthouse, Food Market, 2-Tier Onsen, Real Estate Booth, Unified South Plaza, 2×2 Sports Park, 6 Coastal Gazebos, 4 Scenic Corner Houses, Street Dressing & 10 Lv.3 Houses', () => {
+test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO overlaps across Track, Ring Road, Lighthouse, Food Market, 2-Tier Onsen, South Semi-Circular Fountain Plaza, NE Villa Quarter, 2×2 Sports Park, 6 Coastal Gazebos, 2 Fishing Piers, Street Dressing & 10 Staggered Lv.3 Houses', () => {
   const streetDressing = villageMesh.buildTownStreetDressingMesh();
   const scenicHouses = villageMesh.buildScenicTownHousesMesh();
-  assert.equal(scenicHouses.obstacles.length, 4, 'Should build 4 unique scenic corner town houses');
-  assert.equal(scenicHouses.windmillSails.length, 1, 'SW Windmill Bakery should expose 1 animated sail hub');
-  assert.equal(scenicHouses.swayingLanterns.length, 2, 'NW Japanese Ryokan should expose 2 swaying Chōchin lanterns');
+  const fishingPiers = villageMesh.buildIslandFishingPiersMesh(toonArt.ISLAND_SEA_LEVEL_Y);
+  assert.equal(scenicHouses.obstacles.length, 4, 'Should build 4 unique scenic luxury villas');
+  assert.equal(scenicHouses.windmillSails.length, 1, 'SE Windmill Bakery should expose 1 animated sail hub');
+  assert.equal(scenicHouses.swayingLanterns.length, 2, 'SE Japanese Ryokan should expose 2 swaying Chōchin lanterns');
   assert.equal(scenicHouses.smokePuffs.length, 12, 'All 4 scenic houses should emit curling chimney smoke puffs');
+  assert.equal(fishingPiers.lamps.length, 2, 'West Pier & NE Pier should each mount a glowing harbor lantern');
   assert.ok(streetDressing.lamps.length >= 14, `Expected >= 14 glowing town streetlamps, got ${streetDressing.lamps.length}`);
   assert.ok(streetDressing.obstacles.length >= 14, `Expected >= 14 street dressing obstacles, got ${streetDressing.obstacles.length}`);
   assert.ok(streetDressing.group.children.length >= 30, 'Street dressing should include lamps, fences, benches, signposts & snowmen');
@@ -316,11 +318,10 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
     const foodZoneCenter = { x: -58.5, z: -1.0 };
     const lighthousePos = { x: -65.5, z: -39.5 };
     const onsenCenter = { x: -33.0, z: -37.5 };
-    const realEstatePos = { x: -15.5, z: -33.5 };
-    const cafePos = { x: -50.5, z: 30.5 };
-    const fortunePos = { x: -35.0, z: 33.0 };
-    const questBoardPos = { x: -22.0, z: 30.5 };
-    const fountainPos = { x: -8.0, z: 33.5 };
+    const cafePos = { x: -46.5, z: 30.5 };
+    const fortunePos = { x: -32.5, z: 32.0 };
+    const questBoardPos = { x: -19.0, z: 28.5 };
+    const fountainPos = { x: 0.0, z: 37.5 };
     const sportsPlazaX = 50.0;
     const sportsCourtyardX = 58.5;
     const sportsPlazaBackX = 67.5;
@@ -365,10 +366,14 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       // 10 occupied plots auto-expands to 12 plots (3 rows -> +36 north expansion for Hero-scale houses)
       assert.equal(northMetrics.northHalfD, 92);
     }
-    // Single-row empty village keeps exact 164×112 centered footprint
+    // Single-row village keeps exact 164×112 centered footprint despite organic Z-stagger
     const singleRowMetrics = housing3d.computeDynamicNorthEdgeMetrics(slots.slice(0, 5), baseSouthHalfD);
     assert.equal(singleRowMetrics.northHalfD, 56);
     assert.equal(singleRowMetrics.northHalfD + baseSouthHalfD, 112);
+
+    // Verify organic Z-stagger is active across row 1 houses
+    const row1Zs = slots.slice(0, 5).map((s) => s.position.z);
+    assert.ok(new Set(row1Zs).size >= 3, `North village row 1 should stagger front/back, got Z=${row1Zs.join(',')}`);
 
     // Verify Dynamic North Edge clearance >= 4.5 units between northernmost house back and north pines/edge
     assert.ok(
@@ -376,27 +381,21 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       `Expected >= 4.5 units clearance from top house back (${northMetrics.topHouseBackZ}) to north pines (${northMetrics.northPineZ})`
     );
 
-    // Verify Hero Real Estate Booth gap from 2-Tier Onsen (>= 4.0u) & from Plot #0 Lv.3 (X=-2.0, >= 3.5u)
+    // Verify generous breathing gap between 2-Tier Onsen East edge and Village Plot #0 West edge
     const onsenEastEdge = onsenCenter.x + 9.5; // -23.5
-    const boothWestEdge = realEstatePos.x - 3.2; // -18.7
-    const boothEastEdge = realEstatePos.x + 3.2; // -12.3
-    const firstHouseWestEdge = slots[0].position.x - slots[0].halfW; // -2.0 - 6.5 = -8.5
+    const firstHouseWestEdge = slots[0].position.x - slots[0].halfW; // -2.2 - 6.5 = -8.7
     assert.ok(
-      boothWestEdge - onsenEastEdge >= 4.0,
-      `Real Estate Booth too close to 2-Tier Onsen: gap=${(boothWestEdge - onsenEastEdge).toFixed(2)}`
-    );
-    assert.ok(
-      firstHouseWestEdge - boothEastEdge >= 3.5,
-      `Village Row 1 too close to Real Estate Booth: gap=${(firstHouseWestEdge - boothEastEdge).toFixed(2)}`
+      firstHouseWestEdge - onsenEastEdge >= 10.0,
+      `Village Row 1 too close to 2-Tier Onsen: gap=${(firstHouseWestEdge - onsenEastEdge).toFixed(2)}`
     );
 
     const coastalGazebos = [
-      [-69.0, 17.5],
-      [-62.5, 35.0],
-      [-38.0, 48.5],
-      [-4.0, 49.5],
-      [36.5, 48.5],
-      [58.5, 37.5],
+      [-66.5, 17.5],
+      [-58.0, 37.5],
+      [-24.0, 46.5],
+      [24.0, 46.5],
+      [58.0, 36.5],
+      [76.5, 0.0],
     ];
 
     const boxes = [
@@ -406,10 +405,9 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       { name: 'FoodMarket', minX: foodZoneCenter.x - 12.0, maxX: foodZoneCenter.x + 12.0, minZ: foodZoneCenter.z - 9.5, maxZ: foodZoneCenter.z + 9.5 },
       { name: 'LighthouseHill', minX: lighthousePos.x - 10.0, maxX: lighthousePos.x + 10.0, minZ: lighthousePos.z - 10.0, maxZ: lighthousePos.z + 10.0 },
       { name: 'Onsen2Tier', minX: onsenCenter.x - 9.5, maxX: onsenCenter.x + 9.5, minZ: onsenCenter.z - 9.5, maxZ: onsenCenter.z + 9.5 },
-      { name: 'RealEstateBooth', minX: realEstatePos.x - 3.2, maxX: realEstatePos.x + 3.2, minZ: realEstatePos.z - 2.6, maxZ: realEstatePos.z + 2.6 },
       { name: 'PetCafe', minX: cafePos.x - 5.48, maxX: cafePos.x + 5.48, minZ: cafePos.z - 5.98, maxZ: cafePos.z + 5.98 },
       { name: 'FortuneBooth', minX: fortunePos.x - 4.9, maxX: fortunePos.x + 4.9, minZ: fortunePos.z - 4.9, maxZ: fortunePos.z + 4.9 },
-      { name: 'QuestBoard', minX: questBoardPos.x - 3.2, maxX: questBoardPos.x + 3.2, minZ: questBoardPos.z - 1.45, maxZ: questBoardPos.z + 1.45 },
+      { name: 'QuestBoard', minX: questBoardPos.x - 3.3, maxX: questBoardPos.x + 3.3, minZ: questBoardPos.z - 2.1, maxZ: questBoardPos.z + 2.1 },
       { name: 'WinterFountain', minX: fountainPos.x - 6.2, maxX: fountainPos.x + 6.2, minZ: fountainPos.z - 6.2, maxZ: fountainPos.z + 6.2 },
       { name: 'Volleyball', minX: sportsPlazaX - 7.7, maxX: sportsPlazaX + 7.7, minZ: -15.5 - 5.0, maxZ: -15.5 + 5.0 },
       { name: 'Soccer', minX: sportsPlazaBackX - 8.0, maxX: sportsPlazaBackX + 8.0, minZ: -15.5 - 5.2, maxZ: -15.5 + 5.2 },
@@ -423,13 +421,19 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
         minZ: gz - 1.45,
         maxZ: gz + 1.45,
       })),
-      ...villageMesh.SCENIC_TOWN_HOUSES.map((sh) => ({
-        name: sh.id,
-        minX: sh.x - sh.halfW,
-        maxX: sh.x + sh.halfW,
-        minZ: sh.z - sh.halfD,
-        maxZ: sh.z + sh.halfD,
-      })),
+      ...villageMesh.SCENIC_TOWN_HOUSES.map((sh) => {
+        const c = Math.abs(Math.cos(sh.rotY));
+        const s = Math.abs(Math.sin(sh.rotY));
+        const extX = sh.halfW * c + sh.halfD * s;
+        const extZ = sh.halfW * s + sh.halfD * c;
+        return {
+          name: sh.id,
+          minX: sh.x - extX,
+          maxX: sh.x + extX,
+          minZ: sh.z - extZ,
+          maxZ: sh.z + extZ,
+        };
+      }),
       ...slots.map((sl) => ({
         name: `Plot#${sl.plotIndex}`,
         minX: sl.position.x - sl.halfW,
@@ -465,14 +469,18 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       }
     }
 
-    // 3. Every village doorway must be strictly unobstructed by ALL island + house + street dressing obstacles
+    // 3. Every village & luxury villa doorway must be strictly unobstructed by ALL island + house + sports structure + street dressing obstacles
+    const sportsStructureObstacles = collision.buildSportsZoneStructureObstacles({
+      sumo: { x: sportsPlazaX, z: 15.5, rotY: -0.52, scaleX: 1.64, scaleZ: 1.64 },
+      taekwondo: { x: sportsPlazaBackX, z: 15.5, rotY: -0.35, scaleX: 1.84, scaleZ: 1.86 },
+    });
     const allObstacles = collision.buildDefaultIslandObstacles({
       cafePos,
-      cafeRotY: 1.88,
+      cafeRotY: 0.78,
       cafeHalfW: 4.95,
       cafeHalfD: 4.15,
       fortunePos,
-      fortuneRotY: 1.94,
+      fortuneRotY: 0.48,
       fortuneRadius: 4.9,
       onsenCenter,
       onsenRadius: 9.2,
@@ -482,7 +490,7 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       foodHalfD: 8.2,
       foodBackOffset: 5.2,
       questBoardPos,
-      questBoardRotY: 0,
+      questBoardRotY: 0.24,
       questHalfW: 3.2,
       questHalfD: 1.45,
       finishersPodiumPos: { x: 30.0, z: 0 },
@@ -492,14 +500,28 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       iceMonumentRadius: 5.0,
       fountainPos,
       fountainRadius: 6.0,
-      realEstatePos,
-      realEstateRotY: 0.06,
-      realEstateHalfW: 3.2,
-      realEstateHalfD: 2.6,
       lighthousePos,
       lighthouseRadius: 4.2,
-      extraObstacles: [...slots.map((s) => s.obstacle), ...streetDressing.obstacles, ...scenicHouses.obstacles],
+      extraObstacles: [
+        ...slots.map((s) => s.obstacle),
+        ...streetDressing.obstacles,
+        ...scenicHouses.obstacles,
+        ...sportsStructureObstacles,
+      ],
     });
+    // Selective sports colliders leave Sumo & Taekwondo floor centers open while blocking pillars/walls
+    assert.equal(
+      collision.isPointBlockedByObstacles(sportsPlazaX, 15.5, 0.55, sportsStructureObstacles),
+      false,
+      'Sumo floor center must remain walkable'
+    );
+    assert.equal(
+      collision.isPointBlockedByObstacles(sportsPlazaBackX, 15.5, 0.55, sportsStructureObstacles),
+      false,
+      'Taekwondo dojang floor center must remain walkable'
+    );
+    assert.ok(sportsStructureObstacles.length === 7, 'Expected 4 Sumo pillars + 1 TKD back wall + 2 TKD front pillars');
+
     for (const sl of slots) {
       assert.equal(
         collision.isPointBlockedByObstacles(sl.doorPos.x, sl.doorPos.z, 0.5, allObstacles),
@@ -511,7 +533,7 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       assert.equal(
         collision.isPointBlockedByObstacles(sh.doorPos.x, sh.doorPos.z, 0.5, allObstacles),
         false,
-        `[houses=${houseCount}] Doorway of South Luxury House ${sh.id} is obstructed!`
+        `[houses=${houseCount}] Doorway of Luxury Villa ${sh.id} is obstructed!`
       );
     }
 
@@ -527,14 +549,12 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       }
     }
 
-    // 5. Pet Café, Fortune Pavilion, Sumo & Taekwondo face 3/4 inward toward the arena while staying visible from the South Overview camera (0, 68)
-    const angledInwardLandmarks = [
-      { name: 'PetCafe', x: cafePos.x, z: cafePos.z, rotY: 1.88 },
-      { name: 'FortuneBooth', x: fortunePos.x, z: fortunePos.z, rotY: 1.94 },
-      { name: 'Sumo', x: sportsPlazaX, z: 15.5, rotY: -1.78 },
-      { name: 'Taekwondo', x: sportsPlazaBackX, z: 15.5, rotY: -1.92 },
+    // 5. NE Cliff Villas face 3/4 inward toward central arena & South Overview camera (0, 68)
+    const neInwardLandmarks = [
+      { name: 'NordicTower', x: 65.0, z: -42.0, rotY: -0.58 },
+      { name: 'AlpineConservatory', x: 71.0, z: -28.4, rotY: -0.82 },
     ];
-    for (const lm of angledInwardLandmarks) {
+    for (const lm of neInwardLandmarks) {
       const fx = Math.sin(lm.rotY);
       const fz = Math.cos(lm.rotY);
       const arenaLen = Math.hypot(-lm.x, -lm.z);
@@ -546,16 +566,53 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
         `${lm.name} should face inward toward central arena (dot=${toArenaDot.toFixed(3)})`
       );
       assert.ok(
-        toCamDot >= 0.35,
-        `${lm.name} should remain 3/4-visible from South Overview camera (dot=${toCamDot.toFixed(3)})`
+        toCamDot >= 0.8,
+        `${lm.name} should face cleanly toward South Overview camera (dot=${toCamDot.toFixed(3)})`
       );
+    }
+
+    // South-facing landmarks & arenas (SW Wing PetCafe/Fortune, SE Wing Bakery/Ryokan, and Sumo/Taekwondo)
+    // must open clearly toward the South Overview camera (dot >= 0.80) so no storefront or dojang back wall turns away!
+    const southFacingShowcases = [
+      { name: 'PetCafe', x: cafePos.x, z: cafePos.z, rotY: 0.78, minFountainDot: 0.65 },
+      { name: 'FortuneBooth', x: fortunePos.x, z: fortunePos.z, rotY: 0.48, minFountainDot: 0.55 },
+      { name: 'Sumo', x: sportsPlazaX, z: 15.5, rotY: -0.52, minFountainDot: 0 },
+      { name: 'Taekwondo', x: sportsPlazaBackX, z: 15.5, rotY: -0.35, minFountainDot: 0 },
+      ...villageMesh.SCENIC_TOWN_HOUSES.filter(
+        (h) => h.style === 'windmill_bakery' || h.style === 'japanese_ryokan'
+      ).map((sh) => ({ name: sh.id, x: sh.x, z: sh.z, rotY: sh.rotY, minFountainDot: 0.65 })),
+    ];
+    for (const lm of southFacingShowcases) {
+      const fx = Math.sin(lm.rotY);
+      const fz = Math.cos(lm.rotY);
+      const toCamLen = Math.hypot(-lm.x, 68 - lm.z);
+      const toCamDot = (fx * -lm.x + fz * (68 - lm.z)) / toCamLen;
+      assert.ok(
+        toCamDot >= 0.8,
+        `${lm.name} front facade should face South Overview camera cleanly (dot=${toCamDot.toFixed(3)})`
+      );
+      if (lm.minFountainDot > 0) {
+        const toFountainLen = Math.hypot(fountainPos.x - lm.x, fountainPos.z - lm.z);
+        const toFountainDot = (fx * (fountainPos.x - lm.x) + fz * (fountainPos.z - lm.z)) / toFountainLen;
+        assert.ok(
+          toFountainDot >= lm.minFountainDot,
+          `${lm.name} should angle 3/4 toward South Fountain Plaza (dot=${toFountainDot.toFixed(3)})`
+        );
+      }
     }
   }
 });
 
-test('Rounded Island Physics & Organic Island Geometry: curved corner clamping, shore normals & ExtrudeGeometry island/foam', () => {
+test('Rounded Island Physics, Sculpted Cliff Depth, Walkable Fishing Piers & Pier/Shore Fishing', () => {
   const outer = { minX: -82, maxX: 82, minZ: -56, maxZ: 56, cornerRadius: 24 };
-  const walkBounds = { minX: -79.4, maxX: 79.4, minZ: -53.4, maxZ: 53.4, cornerRadius: 21.4 };
+  const walkBounds = {
+    minX: -79.4,
+    maxX: 79.4,
+    minZ: -53.4,
+    maxZ: 53.4,
+    cornerRadius: 21.4,
+    extensions: villageMesh.ISLAND_PIER_WALK_SPECS,
+  };
 
   // Attempting to walk into the far SW corner (-79, +53) clamps smoothly onto the rounded corner arc!
   const clamped = collision.clampPointToRoundedBounds(-79, 53, walkBounds);
@@ -567,6 +624,30 @@ test('Rounded Island Physics & Organic Island Geometry: curved corner clamping, 
     `Corner clamp should project onto corner arc r=${walkBounds.cornerRadius}, got ${arcDist}`
   );
 
+  // Walkable extensions allow stepping cleanly out onto West Pier, NE Pier & South Fountain Ocean Terrace!
+  const onWestPier = collision.clampPointToRoundedBounds(-88.5, 5.5, walkBounds);
+  assert.ok(Math.abs(onWestPier.x - -88.5) < 0.01 && Math.abs(onWestPier.z - 5.5) < 0.01);
+  const onNePier = collision.clampPointToRoundedBounds(88.5, -24.0, walkBounds);
+  assert.ok(Math.abs(onNePier.x - 88.5) < 0.01 && Math.abs(onNePier.z - -24.0) < 0.01);
+  const onSouthTerrace = collision.clampPointToRoundedBounds(0.0, 54.8, walkBounds);
+  assert.ok(Math.abs(onSouthTerrace.x) < 0.01 && Math.abs(onSouthTerrace.z - 54.8) < 0.01);
+
+  // Fishing evaluator triggers on West Pier (casts West), NE Pier (casts East), South Terrace (casts South) & normal rounded shoreline
+  const westFish = collision.evaluateIslandShoreAndPierFishing(-89.0, 5.5, outer, villageMesh.ISLAND_PIER_WALK_SPECS, 3.8);
+  assert.equal(westFish.nearOcean, true);
+  assert.equal(westFish.pierId, 'west_pier');
+  assert.equal(westFish.normalX, -1);
+
+  const neFish = collision.evaluateIslandShoreAndPierFishing(89.0, -24.0, outer, villageMesh.ISLAND_PIER_WALK_SPECS, 3.8);
+  assert.equal(neFish.nearOcean, true);
+  assert.equal(neFish.pierId, 'ne_pier');
+  assert.equal(neFish.normalX, 1);
+
+  const terraceFish = collision.evaluateIslandShoreAndPierFishing(0, 55.2, outer, villageMesh.ISLAND_PIER_WALK_SPECS, 3.8);
+  assert.equal(terraceFish.nearOcean, true);
+  assert.equal(terraceFish.pierId, 'south_fountain_terrace');
+  assert.equal(terraceFish.normalZ, 1);
+
   // Curved shore distance at straight South shore (0, +53.0) -> dist = 3.0, outward normal (0, +1)
   const southShore = collision.computeDistanceToRoundedShore(0, 53.0, outer);
   assert.ok(Math.abs(southShore.dist - 3.0) < 0.01);
@@ -577,15 +658,26 @@ test('Rounded Island Physics & Organic Island Geometry: curved corner clamping, 
   assert.ok(swCornerShore.dist <= 3.8 && swCornerShore.dist >= 2.0, `Expected SW walk edge dist ~2.6, got ${swCornerShore.dist}`);
   assert.ok(swCornerShore.normalX < -0.5 && swCornerShore.normalZ > 0.5, 'Corner normal should point outward SW');
 
-  // Organic rounded island & foam geometries build cleanly in headless Node with top strictly at Y = 0
-  const islandGeo = toonArt.createOrganicRoundedIslandGeometry(164, 112, 24, 0.65);
+  // Organic rounded island snow cap + 2-tier sculpted rocky cliff skirt + protruding South Fountain Bay bulge
+  assert.equal(toonArt.ISLAND_SEA_LEVEL_Y, -2.4);
+  const islandGeo = toonArt.createOrganicRoundedIslandGeometry(164, 112, 24, 0.78, 3.8);
   islandGeo.computeBoundingBox();
   assert.ok(Math.abs(islandGeo.boundingBox.max.y) < 0.02, `Island top should sit at Y≈0, got ${islandGeo.boundingBox.max.y}`);
-  assert.ok(islandGeo.boundingBox.min.y < -0.5, 'Island cliff should extend below Y=-0.5 into ocean');
+  assert.ok(islandGeo.boundingBox.min.y < -0.7, 'Overhanging snow cap lip should be thick (>= 0.78u)');
+  assert.ok(islandGeo.boundingBox.max.z > 59.0, `South Fountain Bay bulge should protrude past Z=59, got ${islandGeo.boundingBox.max.z}`);
 
-  const foamGeo = toonArt.createRoundedShoreFoamGeometry(164, 112, 24, 2.6);
+  const cliffGeo = toonArt.createIslandCliffSkirtGeometry(164, 112, 24, {
+    topY: -0.52,
+    bottomY: toonArt.ISLAND_SEA_LEVEL_Y - 0.85,
+    southBayBulge: 3.8,
+  });
+  cliffGeo.computeBoundingBox();
+  assert.ok(cliffGeo.boundingBox.min.y <= toonArt.ISLAND_SEA_LEVEL_Y - 0.8, 'Rocky cliff skirt must plunge deep below sea level');
+  assert.ok(cliffGeo.getAttribute('position').count > 200, 'Cliff skirt should have smooth organic perimeter rings');
+
+  const foamGeo = toonArt.createRoundedShoreFoamGeometry(164, 112, 24, 3.6, 3.8);
   foamGeo.computeBoundingBox();
-  assert.ok(foamGeo.boundingBox.max.x > 83, 'Shore foam should extend past island half-width 82');
+  assert.ok(foamGeo.boundingBox.max.x > 84, 'Shore foam should extend past island cliff base');
 });
 
 test('Procedural Art & Ghibli Village Meshes (Phase 1): all 6 presets, 3 house tiers, Real Estate Booth, Winter Fountain & Pathways build in headless Node', () => {
@@ -729,7 +821,7 @@ test('Sims-style Hybrid North Village: pre-places 2 ready-built FOR SALE cabins 
   }
 });
 
-test('Soft Lineless Toon System: gradientMap [85,145,210,255], PCFSoft Shadow Rig (-98/98/78/-78), Cool Rim Light (#9ec5f0, 0.40), ACESFilmic 1.03, Dynamic Shader Sky Dome, 1.5s Stylized Lighting Lerp & 4 Unified Paved Plazas', () => {
+test('Soft Lineless Toon System: gradientMap [85,145,210,255], PCFSoft Shadow Rig (-108/108/96/-84), Cool Rim Light (#9ec5f0, 0.40), ACESFilmic 1.03, Dynamic Shader Sky Dome, 1.5s Stylized Lighting Lerp & Unified Paved Plazas', () => {
   const gradMap = toonArt.createToonGradientMap();
   assert.equal(gradMap.image.width, 4);
   assert.equal(gradMap.image.height, 1);
@@ -764,15 +856,15 @@ test('Soft Lineless Toon System: gradientMap [85,145,210,255], PCFSoft Shadow Ri
   assert.equal(sceneMgr.getQualityConfig('lite').shadowMapSize, 1024);
   assert.equal(sceneMgr.STYLIZED_TONE_MAPPING_EXPOSURE, 1.03);
 
-  // SceneManager sets up 164×112 Shadow Rig (-98/98/78/-78, near 10, far 260, bias -0.0004, normalBias 0.05)
+  // SceneManager sets up expanded 164×112+piers Shadow Rig (-108/108/96/-84, near 10, far 270, bias -0.0004, normalBias 0.05)
   // and Cool Rim DirectionalLight (#9ec5f0, intensity 0.40, (65, 28, -50), castShadow = false)
   const sm = new sceneMgr.SceneManager({ container: null });
-  assert.equal(sm.dirLight.shadow.camera.left, -98);
-  assert.equal(sm.dirLight.shadow.camera.right, 98);
-  assert.equal(sm.dirLight.shadow.camera.top, 78);
-  assert.equal(sm.dirLight.shadow.camera.bottom, -78);
+  assert.equal(sm.dirLight.shadow.camera.left, -108);
+  assert.equal(sm.dirLight.shadow.camera.right, 108);
+  assert.equal(sm.dirLight.shadow.camera.top, 96);
+  assert.equal(sm.dirLight.shadow.camera.bottom, -84);
   assert.equal(sm.dirLight.shadow.camera.near, 10);
-  assert.equal(sm.dirLight.shadow.camera.far, 260);
+  assert.equal(sm.dirLight.shadow.camera.far, 270);
   assert.equal(sm.dirLight.shadow.bias, -0.0004);
   assert.equal(sm.dirLight.shadow.normalBias, 0.05);
   assert.equal(sm.rimLight.color.getHex(), 0x9ec5f0);
@@ -868,29 +960,29 @@ test('Soft Lineless Toon System: gradientMap [85,145,210,255], PCFSoft Shadow Ri
   assert.equal(hasContactShadow(villageMesh.buildRealEstateBoothMesh().group), true);
   assert.equal(hasContactShadow(villageMesh.buildWinterFountainPlazaMesh().group), true);
 
-  // Hand-Painted High-Contrast Cobblestone Ring Road + 4 Unified Paved Town Plazas + Wooden Aprons: all outline: false
+  // Hand-Painted High-Contrast Cobblestone Ring Road + South Semi-Circular Fountain Plaza + Ocean Terrace + Wooden Aprons: all outline: false
   const pathways = villageMesh.buildIslandPathwaysMesh({
     trackStartX: -24,
     trackEndX: 24,
     trackWidth: 17.0,
     foodZoneCenter: { x: -58.5, z: -1.0 },
     onsenCenter: { x: -33.0, z: -37.5 },
-    realEstatePos: { x: -15.5, z: -33.5 },
-    villageStartX: -2.0,
-    villageEndX: 54.8,
-    villageRowZ: -36.0,
-    cafePos: { x: -50.5, z: 30.5 },
-    fortunePos: { x: -35.0, z: 33.0 },
-    questBoardPos: { x: -22.0, z: 30.5 },
-    fountainPos: { x: -8.0, z: 33.5 },
+    villageStartX: -2.2,
+    villageEndX: 51.4,
+    villageRowZ: -36.5,
+    cafePos: { x: -46.5, z: 30.5 },
+    fortunePos: { x: -32.5, z: 32.0 },
+    questBoardPos: { x: -19.0, z: 28.5 },
+    fountainPos: { x: 0.0, z: 37.5 },
     sportsPlazaX: 50.0,
     sportsCourtyardX: 58.5,
     lighthousePos: { x: -65.5, z: -39.5 },
   });
-  assert.ok(pathways.children.length >= 22, 'Should generate closed ring road + branch ribbons + 4 paved plazas + wooden transition aprons');
+  assert.ok(pathways.children.length >= 22, 'Should generate closed capsule ring road + branch ribbons + paved plazas + south ocean terrace + wooden aprons');
   let cobbleRibbons = 0;
   let pavedPlazas = 0;
-  for (const child of pathways.children) {
+  pathways.traverse((child) => {
+    if (!child.isMesh) return;
     assert.deepEqual(child.material.userData.outlineParameters, { visible: false });
     if (child.userData?.isPavedPlaza) {
       pavedPlazas += 1;
@@ -902,9 +994,9 @@ test('Soft Lineless Toon System: gradientMap [85,145,210,255], PCFSoft Shadow Ri
       const y0 = posAttr.getY(0);
       assert.ok(y0 >= 0.024 && y0 <= 0.04, `Ribbon Y (${y0}) should hug island snow near 0.025`);
     }
-  }
+  });
   assert.ok(cobbleRibbons >= 14, `Expected >= 14 curved cobblestone ribbons, got ${cobbleRibbons}`);
-  assert.ok(pavedPlazas >= 4, `Expected >= 4 unified paved town plaza meshes, got ${pavedPlazas}`);
+  assert.ok(pavedPlazas >= 5, `Expected >= 5 unified paved town plaza meshes, got ${pavedPlazas}`);
 });
 
 test('Organic Stylized Geometry & Mobile Cache Policy: OrganicRock, ScallopedSnowPine, SnowRoofOverhang (icicles outline:false), Lv.1-3 Houses, Booth & Cache Protection', () => {
@@ -992,10 +1084,21 @@ test('Organic Stylized Geometry & Mobile Cache Policy: OrganicRock, ScallopedSno
   sceneMgr.disposeObject3D(vacantLot.group);
 });
 
-test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly across all 7 districts with >= 4.0u spacing & ZERO obstacle/track overlaps', () => {
-  const walkBounds = { minX: -79.4, maxX: 79.4, minZ: -53.4, maxZ: 53.4, cornerRadius: 21.4 };
+test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly across all 7 districts & piers with >= 4.0u spacing & ZERO obstacle/track overlaps', () => {
+  const walkBounds = {
+    minX: -79.4,
+    maxX: 79.4,
+    minZ: -53.4,
+    maxZ: 53.4,
+    cornerRadius: 21.4,
+    extensions: villageMesh.ISLAND_PIER_WALK_SPECS,
+  };
   const streetDressing = villageMesh.buildTownStreetDressingMesh();
   const scenicHouses = villageMesh.buildScenicTownHousesMesh();
+  const sportsStructureObstacles = collision.buildSportsZoneStructureObstacles({
+    sumo: { x: 50.0, z: 15.5, rotY: -0.52, scaleX: 1.64, scaleZ: 1.64 },
+    taekwondo: { x: 67.5, z: 15.5, rotY: -0.35, scaleX: 1.84, scaleZ: 1.86 },
+  });
   const manors = Array.from({ length: 5 }, (_, i) => ({
     userId: i + 2,
     ownerName: `Owner${i + 2}`,
@@ -1014,12 +1117,12 @@ test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly
     trackStartX: -24.0,
   });
   const allObstacles = collision.buildDefaultIslandObstacles({
-    cafePos: { x: -50.5, z: 30.5 },
-    cafeRotY: 0.34,
+    cafePos: { x: -46.5, z: 30.5 },
+    cafeRotY: 0.78,
     cafeHalfW: 4.95,
     cafeHalfD: 4.15,
-    fortunePos: { x: -35.0, z: 33.0 },
-    fortuneRotY: 0.16,
+    fortunePos: { x: -32.5, z: 32.0 },
+    fortuneRotY: 0.48,
     fortuneRadius: 4.9,
     onsenCenter: { x: -33.0, z: -37.5 },
     onsenRadius: 9.2,
@@ -1028,8 +1131,8 @@ test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly
     foodHalfW: 4.5,
     foodHalfD: 8.2,
     foodBackOffset: 5.2,
-    questBoardPos: { x: -22.0, z: 30.5 },
-    questBoardRotY: 0,
+    questBoardPos: { x: -19.0, z: 28.5 },
+    questBoardRotY: 0.24,
     questHalfW: 3.2,
     questHalfD: 1.45,
     finishersPodiumPos: { x: 30.0, z: 0 },
@@ -1037,15 +1140,16 @@ test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly
     podiumHalfD: 2.4,
     sportsCourtyardX: 58.5,
     iceMonumentRadius: 5.0,
-    fountainPos: { x: -8.0, z: 33.5 },
+    fountainPos: { x: 0.0, z: 37.5 },
     fountainRadius: 6.0,
-    realEstatePos: { x: -15.5, z: -33.5 },
-    realEstateRotY: 0.06,
-    realEstateHalfW: 3.2,
-    realEstateHalfD: 2.6,
     lighthousePos: { x: -65.5, z: -39.5 },
     lighthouseRadius: 4.2,
-    extraObstacles: [...slots.map((s) => s.obstacle), ...streetDressing.obstacles, ...scenicHouses.obstacles],
+    extraObstacles: [
+      ...slots.map((s) => s.obstacle),
+      ...streetDressing.obstacles,
+      ...scenicHouses.obstacles,
+      ...sportsStructureObstacles,
+    ],
   });
 
   const samplePlayers = Array.from({ length: 36 }, (_, i) => ({
@@ -1105,7 +1209,7 @@ test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly
     assert.ok(shore.dist >= 0, `Spawn for player #${uid} outside rounded island walk bounds!`);
   }
 
-  // 4. Pairwise minimum spacing check: NO two characters spawn clumped together (< 4.0u)
+    // 4. Pairwise minimum spacing check: NO two characters spawn clumped together (< 4.0u)
   for (let i = 0; i < coords.length; i++) {
     for (let j = i + 1; j < coords.length; j++) {
       const [idA, a] = coords[i];
@@ -1115,6 +1219,73 @@ test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly
         d >= 4.0,
         `Players #${idA} (${a.x.toFixed(1)},${a.z.toFixed(1)}) and #${idB} (${b.x.toFixed(1)},${b.z.toFixed(1)}) are too close: dist=${d.toFixed(2)}u`
       );
+    }
+  }
+});
+
+test('Public House Interior Tour: visitors can inspect any owned house & furniture without leaking private points or inventory', async () => {
+  const tmpFile = path.join(os.tmpdir(), `waist_housing_visit_test_${Date.now()}.db`);
+  const db = createClient({ url: `file:${tmpFile}` });
+
+  try {
+    await db.execute(`
+      CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        avatar_emoji TEXT DEFAULT '🐰',
+        points INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+    await housingSchema.ensureHousingSchemas(db);
+
+    await db.execute(`INSERT INTO users (id, name, avatar_emoji, points) VALUES (1, 'Peace', '🌙', 5000)`);
+    await db.execute(`INSERT INTO users (id, name, avatar_emoji, points) VALUES (2, 'Visitor', '🦊', 300)`);
+
+    // Unowned house returns null for visitor tour
+    const beforeBuy = await housingDb.getPublicHouseInterior(db, 1);
+    assert.equal(beforeBuy, null);
+    const visitorHouse = await housingDb.getPublicHouseInterior(db, 2);
+    assert.equal(visitorHouse, null);
+
+    // Owner buys house, buys extra furniture & theme, and places items
+    const buy = await housingDb.buyHouse(db, 1, 0);
+    assert.equal(buy.ok, true);
+    const sofa = await housingDb.buyFurnitureItem(db, 1, 'furn_sofa_cream');
+    assert.equal(sofa.ok, true);
+    const lamp = await housingDb.buyFurnitureItem(db, 1, 'furn_lamp_warm');
+    assert.equal(lamp.ok, true);
+    const theme = await housingDb.buyOrApplyTheme(db, 1, 'theme_sakura_tatami');
+    assert.equal(theme.ok, true);
+    const style = await housingDb.updateHouseStyle(db, 1, { houseName: 'เรือนจันทร์ของ Peace' });
+    assert.equal(style.ok, true);
+    const saved = await housingDb.saveHousePlacements(db, 1, [
+      { itemId: 'furn_rug_cozy', gridX: 2, gridZ: 2, rotation: 0 },
+      { itemId: 'furn_sofa_cream', gridX: 2, gridZ: 2, rotation: 90 },
+    ]);
+    assert.equal(saved.ok, true);
+
+    // Visitor fetches public interior detail
+    const pub = await housingDb.getPublicHouseInterior(db, 1);
+    assert.ok(pub, 'Owned house must be viewable via getPublicHouseInterior');
+    assert.equal(pub.house.userId, 1);
+    assert.equal(pub.house.ownerName, 'Peace');
+    assert.equal(pub.house.ownerEmoji, '🌙');
+    assert.equal(pub.house.houseName, 'เรือนจันทร์ของ Peace');
+    assert.equal(pub.house.interiorTheme, 'theme_sakura_tatami');
+    assert.equal(pub.placements.length, 2);
+    assert.equal(pub.placements[1].itemId, 'furn_sofa_cream');
+    assert.equal(pub.placements[1].rotation, 90);
+
+    // Privacy guarantee: public tour payload must NOT expose owner's points, unplaced inventory, or unlocked themes
+    assert.equal('points' in pub, false);
+    assert.equal('inventory' in pub, false);
+    assert.equal('unlockedThemes' in pub, false);
+  } finally {
+    db.close();
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore
     }
   }
 });

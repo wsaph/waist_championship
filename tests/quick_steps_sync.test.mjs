@@ -88,9 +88,7 @@ test('Quick URL and Android Shortcut step sync computes non-duplicating daily de
       current_val REAL DEFAULT 60,
       target_val REAL DEFAULT 55,
       start_weight REAL DEFAULT 60,
-      goal_weight REAL DEFAULT 55,
-      dividend_earned_date TEXT DEFAULT '',
-      dividend_earned_today INTEGER DEFAULT 0
+      goal_weight REAL DEFAULT 55
     )
   `);
   await db.execute(`
@@ -102,11 +100,7 @@ test('Quick URL and Android Shortcut step sync computes non-duplicating daily de
       start_val REAL DEFAULT 60,
       current_val REAL DEFAULT 60,
       target_val REAL DEFAULT 55,
-      max_progress_awarded INTEGER DEFAULT 0,
-      side_coins_awarded INTEGER DEFAULT 0,
       step_count INTEGER DEFAULT 0,
-      max_steps_pct_awarded INTEGER DEFAULT 0,
-      max_pct_awarded INTEGER DEFAULT 0,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(season_id, user_id)
     )
@@ -148,13 +142,14 @@ test('Quick URL and Android Shortcut step sync computes non-duplicating daily de
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sender_id INTEGER,
       target_user_id INTEGER NOT NULL,
-      kind TEXT NOT NULL,
-      dividend_claimed INTEGER DEFAULT 0
+      kind TEXT NOT NULL
     )
   `);
 
   await db.execute(`INSERT INTO seasons (name, is_active, step_target) VALUES ('Season Test', 1, 100000)`);
   await db.execute(`INSERT INTO users (name, avatar_emoji, points) VALUES ('มินนี่', '🐱', 100)`);
+  await db.execute(`INSERT INTO users (name, avatar_emoji, points) VALUES ('เพื่อนเชียร์', '🔥', 100)`);
+  await db.execute(`INSERT INTO interactions (sender_id, target_user_id, kind) VALUES (2, 1, 'cheer')`);
 
   const fixedNowMs = Date.UTC(2026, 10, 30, 5, 0, 0); // 12:00 Bangkok time
 
@@ -164,7 +159,7 @@ test('Quick URL and Android Shortcut step sync computes non-duplicating daily de
   const lookedUp = await findUserBySyncKey(syncKey, db);
   assert.equal(Number(lookedUp?.id), 1);
 
-  // 1) Sync 6,000 steps from /steps Quick URL
+  // 1) Sync 6,000 steps from /steps Quick URL -> daily log bonus (+10) only, no step % progress bonus or cheer dividend
   const res1 = await recordStepsWithRewards(
     {
       userId: 1,
@@ -180,13 +175,14 @@ test('Quick URL and Android Shortcut step sync computes non-duplicating daily de
   assert.equal(res1.todaySyncedSteps, 6000);
   assert.equal(res1.stepCount, 6000);
   assert.equal(res1.dailyLogBonus, 10);
-  assert.equal(res1.progressBonus, 60); // 6% of 100,000 = +60 coins
+  assert.equal(res1.earnedPoints, 10);
+  assert.equal(res1.points, 110);
 
   const statusAfterQuick = await getTodaySyncStatus(1, 1, fixedNowMs, db);
   assert.equal(statusAfterQuick.lastSource, 'quick_url');
   assert.equal(statusAfterQuick.todaySyncedSteps, 6000);
 
-  // 2) Later in the evening, Android Shortcut sends 9,200 steps -> adds only +3,200 delta!
+  // 2) Later in the evening, Android Shortcut sends 9,200 steps -> adds only +3,200 delta and 0 coins
   const res2 = await recordStepsWithRewards(
     {
       userId: 1,
@@ -202,7 +198,12 @@ test('Quick URL and Android Shortcut step sync computes non-duplicating daily de
   assert.equal(res2.todaySyncedSteps, 9200);
   assert.equal(res2.stepCount, 9200);
   assert.equal(res2.dailyLogBonus, 0); // Already got daily log bonus today
-  assert.equal(res2.progressBonus, 30); // 9% - 6% = +30 coins
+  assert.equal(res2.earnedPoints, 0);
+  assert.equal(res2.points, 110);
+
+  // Verify cheer sender receives NO dividend payout
+  const cheerSenderRes = await db.execute(`SELECT points FROM users WHERE id = 2`);
+  assert.equal(Number(cheerSenderRes.rows[0]?.points), 100);
 
   // 3) Duplicate/lower sync (9,000) does not double count
   const res3 = await recordStepsWithRewards(

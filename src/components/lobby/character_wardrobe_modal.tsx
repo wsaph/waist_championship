@@ -12,6 +12,7 @@ import {
   disposeObject3D,
   type QualityMode,
 } from '@/engine/scene/scene_manager';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   GOAL_TYPES,
   SPECIES_CATEGORIES,
@@ -26,10 +27,18 @@ import {
   JOB_LIST,
   SHOP_ITEMS,
   GACHA_EXCLUSIVE_ITEMS,
+  GACHA_BANNERS,
+  GACHA_RATES,
+  GACHA_RARITY_RANK,
+  DEFAULT_GACHA_BANNER_ID,
   GACHA_SPIN_COST,
   GACHA_MULTI_COUNT,
   GACHA_MULTI_COST,
   GACHA_DUPLICATE_REFUND,
+  getGachaBannerConfig,
+  getGachaBannerForCategory,
+  getGachaBannerItems,
+  type GachaBannerId,
   type GachaRollResult,
   FREE_DEFAULT_ITEMS,
   type GoalType,
@@ -73,7 +82,7 @@ interface WardrobeModalProps {
   userPoints: number;
   unlockedItems: string[];
   onUnlockOrEquipItem: (itemId: string) => Promise<void>;
-  onSpinGacha: (count?: 1 | 8) => Promise<GachaRollResult[]>;
+  onSpinGacha: (count?: 1 | 8, bannerId?: GachaBannerId) => Promise<GachaRollResult[]>;
   initialRightTab?: ShopCategory | 'gacha';
   joinRole: 'competitor' | 'spectator';
   setJoinRole: (r: 'competitor' | 'spectator') => void;
@@ -215,7 +224,7 @@ function RpgWingedHeaderPlaque({ title, subtitle }: { title: string; subtitle?: 
         </div>
         {subtitle && (
           <div className="text-[10.5px] font-extrabold text-amber-300 leading-tight mt-0.5">
-            {subtitle}
+            <CoinText text={subtitle} size={12} />
           </div>
         )}
       </div>
@@ -1141,6 +1150,7 @@ export function WardrobeShopModal({
   const [shopMsg, setShopMsg] = useState<string>('');
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
   const [gachaSpinning, setGachaSpinning] = useState<boolean>(false);
+  const [selectedGachaBanner, setSelectedGachaBanner] = useState<GachaBannerId>(DEFAULT_GACHA_BANNER_ID);
   const [lastWonGachaItem, setLastWonGachaItem] = useState<ShopItem | null>(null);
   const [gachaStage, setGachaStage] = useState<null | 'charging' | 'fakeout' | 'reveal'>(null);
   const [gachaOverlayResults, setGachaOverlayResults] = useState<GachaRollResult[]>([]);
@@ -1186,6 +1196,9 @@ export function WardrobeShopModal({
   const propColorsJson = JSON.stringify(joinPropColors || {});
 
   const ownedSet = new Set([...Array.from(FREE_DEFAULT_ITEMS), ...unlockedItems]);
+  const activeGachaBanner = getGachaBannerConfig(selectedGachaBanner);
+  const activeGachaBannerItems = getGachaBannerItems(selectedGachaBanner);
+  const gachaOwnedInBannerCount = activeGachaBannerItems.filter((it) => ownedSet.has(it.id)).length;
   const gachaOwnedCount = GACHA_EXCLUSIVE_ITEMS.filter((it) => ownedSet.has(it.id)).length;
   const goalMeta = getGoalTypeMeta(joinGoalType);
   const parsedBodyWeight = parseFloat(joinBodyWeight || '0');
@@ -1194,6 +1207,15 @@ export function WardrobeShopModal({
   const effectiveBellyScale = bmiMeta.isValid ? bmiMeta.bellyScale : previewBelly;
   const liveBellyRef = useRef<number>(effectiveBellyScale);
   liveBellyRef.current = effectiveBellyScale;
+  const wardrobeStageRef = useRef<{
+    scene: THREE.Scene;
+    charParts: ReturnType<typeof buildCharacterMesh> | null;
+    petParts: ReturnType<typeof buildPetMesh> | null;
+    markerPreviewParts: ReturnType<typeof buildTrackMarkerMesh> | null;
+    hasMount: boolean;
+    isMuscle: boolean;
+    effectivePet: string;
+  } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -1228,6 +1250,9 @@ export function WardrobeShopModal({
     }
   }, [isOpen, initialRightTab]);
 
+  // Effect 1: Persistent single WebGLRenderer + floating sky-island stage for the modal session.
+  // Keeping 1 WebGL context (and freeing it with forceContextLoss on close) prevents Chrome from
+  // evicting the main 3D arena's WebGL context when users try on many outfits/gacha previews.
   useEffect(() => {
     if (!isOpen || !previewContainerRef.current) return;
     const container = previewContainerRef.current;
@@ -1241,34 +1266,55 @@ export function WardrobeShopModal({
     scene.background = new THREE.Color(0x7dd3fc);
     scene.fog = new THREE.FogExp2(0xbae6fd, 0.016);
 
-    const hasMount = effectiveMount && effectiveMount !== 'mount_none';
+    const initialHasMount = Boolean(effectiveMount && effectiveMount !== 'mount_none');
+    const stageState = {
+      scene,
+      charParts: null as ReturnType<typeof buildCharacterMesh> | null,
+      petParts: null as ReturnType<typeof buildPetMesh> | null,
+      markerPreviewParts: null as ReturnType<typeof buildTrackMarkerMesh> | null,
+      hasMount: initialHasMount,
+      isMuscle: joinGoalType === 'muscle_gain',
+      effectivePet,
+    };
+    wardrobeStageRef.current = stageState;
+
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 140);
 
-    const resolveCameraFraming = (w: number, h: number, collapsed: boolean) => {
+    const resolveCameraFraming = (
+      w: number,
+      h: number,
+      collapsed: boolean,
+      mounted: boolean
+    ) => {
       const singleSheet = w < 1024 || h > w;
       if (singleSheet && !collapsed) {
         // Mobile & iPad Portrait: shift camera lookAt lower so the 3D hero rises cleanly into the upper half above the 38dvh bottom sheet
         return {
-          lookAtY: hasMount ? -0.78 : -0.92,
-          posY: hasMount ? 2.15 : 1.85,
-          posZ: hasMount ? 11.8 : 10.8,
+          lookAtY: mounted ? -0.78 : -0.92,
+          posY: mounted ? 2.15 : 1.85,
+          posZ: mounted ? 11.8 : 10.8,
         };
       }
       if (singleSheet && collapsed) {
         return {
-          lookAtY: hasMount ? 0.35 : 0.2,
-          posY: hasMount ? 2.45 : 2.15,
-          posZ: hasMount ? 10.8 : 9.8,
+          lookAtY: mounted ? 0.35 : 0.2,
+          posY: mounted ? 2.45 : 2.15,
+          posZ: mounted ? 10.8 : 9.8,
         };
       }
       return {
-        lookAtY: hasMount ? 0.65 : 0.45,
-        posY: hasMount ? 2.65 : 2.35,
-        posZ: hasMount ? 10.4 : 9.6,
+        lookAtY: mounted ? 0.65 : 0.45,
+        posY: mounted ? 2.65 : 2.35,
+        posZ: mounted ? 10.4 : 9.6,
       };
     };
 
-    const initFrame = resolveCameraFraming(width, height, mobileSheetCollapsedRef.current);
+    const initFrame = resolveCameraFraming(
+      width,
+      height,
+      mobileSheetCollapsedRef.current,
+      stageState.hasMount
+    );
     let currentLookAtY = initFrame.lookAtY;
     let currentStageW = width;
     let currentStageH = height;
@@ -1283,6 +1329,17 @@ export function WardrobeShopModal({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     container.appendChild(renderer.domElement);
+
+    let isPreviewContextLost = false;
+    const onPreviewContextLost = (e: Event) => {
+      e.preventDefault();
+      isPreviewContextLost = true;
+    };
+    const onPreviewContextRestored = () => {
+      isPreviewContextLost = false;
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onPreviewContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onPreviewContextRestored, false);
 
     // EffectComposer with subtle UnrealBloomPass (full on Desktop, half-res on iPad, bypassed on Mobile Lite)
     let composer: EffectComposer | null = null;
@@ -1435,35 +1492,6 @@ export function WardrobeShopModal({
     );
     scene.add(sparkles);
 
-    // 5. Build Character 3D Mesh facing angled ~30 deg toward camera
-    const isMuscle = joinGoalType === 'muscle_gain';
-    const initBelly = liveBellyRef.current;
-    const charParts = buildCharacterMesh({
-      colorHex: joinColor,
-      accessory: 'none',
-      bandColor: joinBandColor,
-      bellyScale: isMuscle ? Math.max(0.95, initBelly * 0.92) : initBelly,
-      muscleScale: isMuscle ? Math.max(1.1, initBelly) : 1.0,
-      showDumbbells: isMuscle,
-      species: joinSpecies,
-      equipHat: effectiveHat,
-      equipFace: effectiveFace,
-      equipArmor: effectiveArmor,
-      equipWeapon: effectiveWeapon,
-      equipWings: effectiveWings,
-      equipAura: effectiveAura,
-      equipMount: effectiveMount,
-      propColors: joinPropColors,
-      animMode: 'idle',
-    });
-    charParts.rootGroup.rotation.y = rotYRef.current;
-    scene.add(charParts.rootGroup);
-
-    const petParts = buildPetMesh(effectivePet, joinPropColors?.pet);
-    if (petParts) {
-      charParts.rootGroup.add(petParts.petGroup);
-    }
-
     let isDragging = false;
     let prevX = 0;
     const onDown = (e: PointerEvent) => {
@@ -1493,7 +1521,12 @@ export function WardrobeShopModal({
       currentStageH = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      const nextFrame = resolveCameraFraming(w, h, mobileSheetCollapsedRef.current);
+      const nextFrame = resolveCameraFraming(
+        w,
+        h,
+        mobileSheetCollapsedRef.current,
+        stageState.hasMount
+      );
       currentLookAtY = nextFrame.lookAtY;
       camera.position.set(0, nextFrame.posY, nextFrame.posZ);
       camera.lookAt(0, currentLookAtY, 0);
@@ -1507,18 +1540,19 @@ export function WardrobeShopModal({
     const clock = new THREE.Clock();
     const animate = () => {
       frameId = requestAnimationFrame(animate);
-      if (typeof document !== 'undefined' && document.hidden) {
+      if (isPreviewContextLost || (typeof document !== 'undefined' && document.hidden)) {
         clock.getDelta();
         return;
       }
       const delta = Math.min(0.05, clock.getDelta());
       t += delta;
 
-      // Smoothly adjust camera lift when collapsing/expanding the single-tab sheet or rotating iPad
+      // Smoothly adjust camera lift when collapsing/expanding the single-tab sheet or equipping a mount
       const desiredFrame = resolveCameraFraming(
         currentStageW,
         currentStageH,
-        mobileSheetCollapsedRef.current
+        mobileSheetCollapsedRef.current,
+        stageState.hasMount
       );
       const camLerp = 1 - Math.exp(-8 * delta);
       camera.position.y += (desiredFrame.posY - camera.position.y) * camLerp;
@@ -1528,10 +1562,31 @@ export function WardrobeShopModal({
       if (autoSpinRef.current) {
         rotYRef.current += 0.0045;
       }
-      charParts.rootGroup.rotation.y = rotYRef.current;
-      charParts.mixer?.update(delta);
-      petParts?.mixer?.update(delta);
-      charParts.bounceGroup.position.y = charParts.mixer ? 0 : Math.abs(Math.sin(t * 3.2)) * 0.09;
+
+      const activeChar = stageState.charParts;
+      const activePet = stageState.petParts;
+      const activeMarker = stageState.markerPreviewParts;
+
+      if (activeChar) {
+        activeChar.rootGroup.rotation.y = rotYRef.current;
+        activeChar.mixer?.update(delta);
+        activeChar.bounceGroup.position.y = activeChar.mixer ? 0 : Math.abs(Math.sin(t * 3.2)) * 0.09;
+        const bVal = liveBellyRef.current;
+        const scaleTarget = stageState.isMuscle ? Math.max(0.95, bVal * 0.92) : bVal;
+        const muscleTarget = stageState.isMuscle ? Math.max(1.1, bVal) : 1.0;
+        applyCharacterBellyScale(activeChar, scaleTarget, muscleTarget);
+        syncCharacterMountPose(activeChar, t, 0, true, false);
+        if (activeChar.auraSpinGroup) {
+          activeChar.auraSpinGroup.rotation.y = t * 1.45;
+        }
+      }
+      if (activePet && activeChar) {
+        activePet.mixer?.update(delta);
+        animatePetMotion(activePet, activeChar, stageState.effectivePet, false, t, 0);
+      }
+      if (activeMarker) {
+        animateTrackMarkerMesh(activeMarker, t, 0);
+      }
 
       // Rising star motes
       const spAttr = sparkleGeo.getAttribute('position') as THREE.BufferAttribute;
@@ -1552,41 +1607,30 @@ export function WardrobeShopModal({
         isl.position.y += Math.sin(t * 0.8 + idx * 1.8) * 0.004;
       });
 
-      const bVal = liveBellyRef.current;
-      const scaleTarget = isMuscle ? Math.max(0.95, bVal * 0.92) : bVal;
-      const muscleTarget = isMuscle ? Math.max(1.1, bVal) : 1.0;
-      applyCharacterBellyScale(charParts, scaleTarget, muscleTarget);
-      syncCharacterMountPose(charParts, t, 0, true, false);
-      if (charParts.auraSpinGroup) {
-        charParts.auraSpinGroup.rotation.y = t * 1.45;
-      }
-      if (petParts) {
-        animatePetMotion(petParts, charParts, effectivePet, false, t, 0);
-      }
-      if (markerPreviewParts) {
-        animateTrackMarkerMesh(markerPreviewParts, t, 0);
-      }
       if (composer) {
         composer.render();
       } else {
         renderer.render(scene, camera);
       }
     };
-    const showMarkerOnStage = rightCategory === 'marker' || Boolean(previewOverrides.marker);
-    const markerPreviewParts = showMarkerOnStage
-      ? buildTrackMarkerMesh(effectiveMarker, joinBandColor || joinColor)
-      : null;
-    if (markerPreviewParts) {
-      markerPreviewParts.group.position.set(1.35, 0.02, 0.25);
-      markerPreviewParts.group.scale.setScalar(0.85);
-      scene.add(markerPreviewParts.group);
-    }
     animate();
 
     return () => {
       cancelAnimationFrame(frameId);
-      charParts.rootGroup.userData.disposed = true;
-      if (petParts) petParts.petGroup.userData.disposed = true;
+      if (stageState.charParts) {
+        stageState.charParts.rootGroup.userData.disposed = true;
+      }
+      if (stageState.petParts) {
+        stageState.petParts.petGroup.userData.disposed = true;
+      }
+      if (stageState.markerPreviewParts) {
+        stageState.markerPreviewParts.group.userData.disposed = true;
+      }
+      if (wardrobeStageRef.current === stageState) {
+        wardrobeStageRef.current = null;
+      }
+      renderer.domElement.removeEventListener('webglcontextlost', onPreviewContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onPreviewContextRestored);
       renderer.domElement.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -1594,6 +1638,83 @@ export function WardrobeShopModal({
       composer?.dispose();
       disposeObject3D(scene);
       renderer.dispose();
+      if (!isPreviewContextLost) {
+        try {
+          renderer.forceContextLoss();
+        } catch {
+          // ignore if browser already released the context
+        }
+      }
+      renderer.domElement.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, qualityMode]);
+
+  // Effect 2: Swap ONLY the character / pet / marker meshes inside the existing stage (0 WebGL context churn!)
+  useEffect(() => {
+    const stage = wardrobeStageRef.current;
+    if (!isOpen || !stage) return;
+
+    const isMuscle = joinGoalType === 'muscle_gain';
+    const hasMount = Boolean(effectiveMount && effectiveMount !== 'mount_none');
+    stage.hasMount = hasMount;
+    stage.isMuscle = isMuscle;
+    stage.effectivePet = effectivePet;
+
+    const initBelly = liveBellyRef.current;
+    const charParts = buildCharacterMesh({
+      colorHex: joinColor,
+      accessory: 'none',
+      bandColor: joinBandColor,
+      bellyScale: isMuscle ? Math.max(0.95, initBelly * 0.92) : initBelly,
+      muscleScale: isMuscle ? Math.max(1.1, initBelly) : 1.0,
+      showDumbbells: isMuscle,
+      species: joinSpecies,
+      equipHat: effectiveHat,
+      equipFace: effectiveFace,
+      equipArmor: effectiveArmor,
+      equipWeapon: effectiveWeapon,
+      equipWings: effectiveWings,
+      equipAura: effectiveAura,
+      equipMount: effectiveMount,
+      propColors: joinPropColors,
+      animMode: 'idle',
+    });
+    charParts.rootGroup.rotation.y = rotYRef.current;
+    stage.scene.add(charParts.rootGroup);
+
+    const petParts = buildPetMesh(effectivePet, joinPropColors?.pet);
+    if (petParts) {
+      charParts.rootGroup.add(petParts.petGroup);
+    }
+
+    const showMarkerOnStage = rightCategory === 'marker' || Boolean(previewOverrides.marker);
+    const markerPreviewParts = showMarkerOnStage
+      ? buildTrackMarkerMesh(effectiveMarker, joinBandColor || joinColor)
+      : null;
+    if (markerPreviewParts) {
+      markerPreviewParts.group.position.set(1.35, 0.02, 0.25);
+      markerPreviewParts.group.scale.setScalar(0.85);
+      stage.scene.add(markerPreviewParts.group);
+    }
+
+    stage.charParts = charParts;
+    stage.petParts = petParts;
+    stage.markerPreviewParts = markerPreviewParts;
+
+    return () => {
+      charParts.rootGroup.userData.disposed = true;
+      if (petParts) petParts.petGroup.userData.disposed = true;
+      stage.scene.remove(charParts.rootGroup);
+      disposeObject3D(charParts.rootGroup);
+      if (markerPreviewParts) {
+        markerPreviewParts.group.userData.disposed = true;
+        stage.scene.remove(markerPreviewParts.group);
+        disposeObject3D(markerPreviewParts.group);
+      }
+      if (stage.charParts === charParts) stage.charParts = null;
+      if (stage.petParts === petParts) stage.petParts = null;
+      if (stage.markerPreviewParts === markerPreviewParts) stage.markerPreviewParts = null;
     };
   }, [
     isOpen,
@@ -1611,6 +1732,7 @@ export function WardrobeShopModal({
     effectiveMount,
     effectiveMarker,
     rightCategory,
+    previewOverrides.marker,
     propColorsJson,
     joinGoalType,
   ]);
@@ -1708,8 +1830,10 @@ export function WardrobeShopModal({
     }
 
     if (item.isGachaOnly) {
+      const targetBanner = getGachaBannerForCategory(item.category);
+      setSelectedGachaBanner(targetBanner.id);
       setRightCategory('gacha');
-      setShopMsg('🎰 ไอเทมแรร์ชิ้นนี้หาซื้อไม่ได้! กดหมุนตู้Gachaเพื่อลุ้นรับได้เลย!');
+      setShopMsg(`🎰 ไอเทมแรร์ชิ้นนี้อยู่ใน "${targetBanner.icon} ${targetBanner.name}"! กดหมุนลุ้นรับได้เลย!`);
       return;
     }
 
@@ -1845,7 +1969,7 @@ export function WardrobeShopModal({
     playGachaSfx('charge');
     try {
       const [rollResults] = await Promise.all([
-        onSpinGacha(count),
+        onSpinGacha(count, selectedGachaBanner),
         waitSkippable(count === 8 ? 1450 : 1150),
       ]);
       if (!rollResults || rollResults.length === 0) {
@@ -1916,7 +2040,11 @@ export function WardrobeShopModal({
 
   const categoryItems =
     rightCategory === 'gacha'
-      ? GACHA_EXCLUSIVE_ITEMS
+      ? [...activeGachaBannerItems].sort(
+          (a, b) =>
+            (GACHA_RARITY_RANK[b.rarity || 'rare'] || 1) -
+            (GACHA_RARITY_RANK[a.rarity || 'rare'] || 1)
+        )
       : SHOP_ITEMS.filter((it) => {
         if (it.category !== rightCategory) return false;
         if (activeBreedMeta.isHero && (it.id === 'armor_bare' || it.id === 'armor_chibi_animal')) {
@@ -1995,7 +2123,7 @@ export function WardrobeShopModal({
 
           <div className="flex items-center gap-1.5 sm:gap-2 ml-auto shrink-0">
             <div className="rpg-ribbon-header px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl flex items-center gap-1 text-xs sm:text-sm font-extrabold">
-              <span>💰</span>
+              <GoldCoinIcon size={16} />
               <span>{userPoints.toLocaleString()}</span>
               <span className="hidden sm:inline">Gacha</span>
             </div>
@@ -3275,13 +3403,61 @@ export function WardrobeShopModal({
 
             {rightCategory === 'gacha' ? (
               <div className="space-y-2 overflow-y-auto pr-1 flex-1">
+                {/* แถบเลือกตู้Gacha 3 หมวดหลัก */}
+                <div className="grid grid-cols-3 gap-1">
+                  {GACHA_BANNERS.map((banner) => {
+                    const isActive = banner.id === selectedGachaBanner;
+                    const pool = getGachaBannerItems(banner.id);
+                    const ownedInPool = pool.filter((it) => ownedSet.has(it.id)).length;
+                    return (
+                      <button
+                        key={banner.id}
+                        type="button"
+                        disabled={gachaSpinning}
+                        onClick={() => setSelectedGachaBanner(banner.id)}
+                        className={`px-1.5 py-1.5 rounded-xl border-2 text-center transition cursor-pointer disabled:opacity-60 ${
+                          isActive
+                            ? 'bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 text-slate-950 border-white shadow-[0_2px_0_#000]'
+                            : 'bg-slate-950/85 text-amber-100/85 border-slate-700 hover:border-amber-400/70'
+                        }`}
+                      >
+                        <div className="text-sm leading-none">{banner.icon}</div>
+                        <div className="text-[10px] font-extrabold leading-tight mt-0.5 truncate">
+                          {banner.shortName}
+                        </div>
+                        <div
+                          className={`text-[9px] font-bold leading-none mt-0.5 ${
+                            isActive ? 'text-slate-900/80' : 'text-amber-300/80'
+                          }`}
+                        >
+                          {ownedInPool}/{pool.length}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
                 {/* ตู้หมุนGacha */}
-                <div className="rounded-2xl border-2 border-pink-400/80 bg-gradient-to-b from-indigo-950 via-purple-950 to-slate-950 p-3 text-center space-y-2 shadow-lg">
-                  <div className="flex items-center justify-between text-[11px] font-extrabold">
-                    <span className="text-pink-300">✨ ลิมิเต็ดเฉพาะตู้กาชา</span>
-                    <span className="px-2 py-0.5 rounded-full bg-black/50 border border-amber-400/60 text-amber-300">
-                      มีแล้ว {gachaOwnedCount} ชิ้น
-                    </span>
+                <div
+                  className={`rounded-2xl border-2 ${activeGachaBanner.borderClass} bg-gradient-to-b ${activeGachaBanner.accentGradient} p-3 text-center space-y-2 shadow-lg`}
+                >
+                  <div className="flex items-start justify-between gap-2 text-left">
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-amber-100 truncate">
+                        {activeGachaBanner.icon} {activeGachaBanner.name}
+                      </div>
+                      <div className="text-[10px] text-amber-200/80 font-bold truncate">
+                        {activeGachaBanner.subtitle}
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end gap-0.5 shrink-0 text-[10px] font-extrabold">
+                      <span className="px-2 py-0.5 rounded-full bg-black/55 border border-amber-400/60 text-amber-300">
+                        ตู้นี้ {gachaOwnedInBannerCount}/{activeGachaBannerItems.length}
+                      </span>
+                      <span className="text-[9px] text-slate-300/85">
+                        รวมทั้งหมด {gachaOwnedCount}/{GACHA_EXCLUSIVE_ITEMS.length}
+                      </span>
+                    </div>
                   </div>
 
                   {lastWonGachaItem && !gachaSpinning && (
@@ -3290,19 +3466,19 @@ export function WardrobeShopModal({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-center gap-2 text-[10px] font-bold">
+                  <div className="flex items-center justify-center gap-1.5 text-[10px] font-bold flex-wrap">
                     <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-yellow-300 border border-yellow-400/50">
-                      🌈 Legendary 12%
+                      🌈 Legendary {Math.round(GACHA_RATES.legendary * 100)}%
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-200 border border-purple-400/50">
-                      💜 Epic 33%
+                      💜 Epic {Math.round(GACHA_RATES.epic * 100)}%
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-sky-500/25 text-sky-200 border border-sky-400/50">
-                      🌟 Rare 55%
+                      🌟 Rare {Math.round(GACHA_RATES.rare * 100)}%
                     </span>
                   </div>
-                  <div className="text-[10px] text-emerald-300 font-bold">
-                    🔁 ออกซ้ำคืนแต้มทันที! (Rare +{GACHA_DUPLICATE_REFUND.rare} / Epic +{GACHA_DUPLICATE_REFUND.epic} / Legend +{GACHA_DUPLICATE_REFUND.legendary} 💰)
+                  <div className="text-[10px] text-emerald-300 font-bold leading-snug">
+                    ✨ ×{GACHA_MULTI_COUNT} การันตี Epic+ 1 ชิ้น • ซ้ำคืนแต้ม (+{GACHA_DUPLICATE_REFUND.rare}/+{GACHA_DUPLICATE_REFUND.epic}/+{GACHA_DUPLICATE_REFUND.legendary} <GoldCoinIcon size={12} />)
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5">
@@ -3313,7 +3489,10 @@ export function WardrobeShopModal({
                       className="py-2 px-2 rounded-xl font-[family-name:var(--font-kanit)] font-extrabold text-xs border-2 border-sky-200 bg-gradient-to-b from-sky-400 to-indigo-600 text-white shadow-[0_3px_0_#000] hover:brightness-110 cursor-pointer transition disabled:opacity-50"
                     >
                       <div>🎰 อัญเชิญ ×1</div>
-                      <div className="text-[10px] text-amber-200">{GACHA_SPIN_COST.toLocaleString()} 💰</div>
+                      <div className="inline-flex items-center justify-center gap-1 text-[10px] text-amber-200">
+                        <span>{GACHA_SPIN_COST.toLocaleString()}</span>
+                        <GoldCoinIcon size={12} />
+                      </div>
                     </button>
                     <button
                       type="button"
@@ -3325,33 +3504,26 @@ export function WardrobeShopModal({
                         ลด 160!
                       </span>
                       <div>🌟 อัญเชิญ ×{GACHA_MULTI_COUNT}</div>
-                      <div className="text-[10px] text-slate-900 font-black">
-                        {GACHA_MULTI_COST.toLocaleString()} 💰
+                      <div className="inline-flex items-center justify-center gap-1 text-[10px] text-slate-900 font-black">
+                        <span>{GACHA_MULTI_COST.toLocaleString()}</span>
+                        <GoldCoinIcon size={12} />
                       </div>
                     </button>
                   </div>
                 </div>
 
-                {/* รายการของรางวัลลิมิเต็ดในตู้Gachaทั้งหมด (กดลองใส่พรีวิวได้ทุกชิ้น!) */}
+                {/* รายการของรางวัลลิมิเต็ดในตู้ที่เลือก (กดลองใส่พรีวิวได้ทุกชิ้น!) */}
                 <div className="text-[11px] font-extrabold text-amber-200 px-1">
-                  🎁 รายการไอเทมในตู้ ({onlyOwnedFilter ? `มีแล้ว ${displayedCategoryItems.length} ชิ้น` : 'กด 👀 ลองใส่พรีวิวได้!'}):
+                  🎁 ของรางวัลใน{activeGachaBanner.name} ({onlyOwnedFilter ? `มีแล้ว ${displayedCategoryItems.length} ชิ้น` : `${displayedCategoryItems.length} ชิ้น • กด 👀 ลองใส่ได้!`}):
                 </div>
                 {displayedCategoryItems.length === 0 ? (
                   <div className="rounded-xl bg-slate-950/75 border border-amber-500/40 p-4 text-center text-xs font-bold text-amber-100/75">
-                    ยังไม่มีไอเทมจากตู้Gacha ลองหมุนด้านบนหรือเอาติ๊ก &quot;มีแล้ว&quot; ออกเพื่อดูของทั้งหมดครับ!
+                    ยังไม่มีไอเทมจาก{activeGachaBanner.name} ลองหมุนด้านบนหรือเอาติ๊ก &quot;มีแล้ว&quot; ออกเพื่อดูของทั้งหมดครับ!
                   </div>
                 ) : displayedCategoryItems.map((item) => {
                   const isOwned = ownedSet.has(item.id);
                   const isPreviewing = previewOverrides[item.category] === item.id;
-                  const isEquipped =
-                    !isPreviewing &&
-                    ((item.category === 'hat' && joinEquipHat === item.id) ||
-                      (item.category === 'face' && joinEquipFace === item.id) ||
-                      (item.category === 'armor' && joinEquipArmor === item.id) ||
-                      (item.category === 'weapon' && joinEquipWeapon === item.id) ||
-                      (item.category === 'wings' && joinEquipWings === item.id) ||
-                      (item.category === 'aura' && joinEquipAura === item.id) ||
-                      (item.category === 'mount' && joinEquipMount === item.id));
+                  const isEquipped = !isPreviewing && isItemCurrentlyEquipped(item);
                   const rarityBadge =
                     item.rarity === 'legendary'
                       ? 'bg-gradient-to-r from-amber-400 to-pink-500 text-black'
@@ -3493,11 +3665,16 @@ export function WardrobeShopModal({
                                 : 'rpg-btn-blue'
                               }`}
                           >
-                            {shopBusyId === item.id
-                              ? '...'
-                              : item.isGachaOnly
-                                ? '🎰 ตู้สุ่ม'
-                                : `🔓 ${item.cost}💰`}
+                            {shopBusyId === item.id ? (
+                              '...'
+                            ) : item.isGachaOnly ? (
+                              '🎰 ตู้สุ่ม'
+                            ) : (
+                              <span className="inline-flex items-center justify-center gap-0.5">
+                                <span>🔓 {item.cost}</span>
+                                <GoldCoinIcon size={11} />
+                              </span>
+                            )}
                           </button>
                         </div>
                       )}
@@ -3902,10 +4079,10 @@ export function WardrobeShopModal({
             {/* Top HUD: Points + Skip Button */}
             <div className="fixed top-4 inset-x-4 z-30 flex items-center justify-between max-w-5xl mx-auto pointer-events-none">
               <div className="pointer-events-auto px-3 py-1.5 rounded-full bg-slate-950/80 border border-amber-400/70 text-amber-200 text-xs sm:text-sm font-extrabold shadow-lg flex items-center gap-1.5">
-                <span>💰</span>
+                <GoldCoinIcon size={16} />
                 <span>แต้มคงเหลือ: {userPoints.toLocaleString()}</span>
                 <span className="text-amber-300/70 text-[11px]">
-                  (มีแล้ว {gachaOwnedCount} ชิ้น)
+                  (ตู้นี้ {gachaOwnedInBannerCount}/{activeGachaBannerItems.length})
                 </span>
               </div>
               {gachaStage !== 'reveal' && (
@@ -3998,8 +4175,8 @@ export function WardrobeShopModal({
                   <div className="font-[family-name:var(--font-kanit)] text-2xl sm:text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-sky-200 drop-shadow animate-pulse">
                     {orbCount === 8 ? 'กำลังร่ายวงเวทย์อัญเชิญ ×8...' : 'กำลังร่ายวงเวทย์อัญเชิญ...'}
                   </div>
-                  <div className="text-xs text-sky-200/80 font-bold">
-                    ✨ รวมพลังดวงดาวสู่ประตูมิติ ✨
+                  <div className="text-xs text-sky-200/85 font-bold">
+                    {activeGachaBanner.icon} {activeGachaBanner.name} • รวมพลังดวงดาวสู่ประตูมิติ ✨
                   </div>
                 </div>
               </div>
@@ -4036,6 +4213,9 @@ export function WardrobeShopModal({
               >
                 {/* Header Banner */}
                 <div className="text-center space-y-1.5">
+                  <div className="text-[11px] font-extrabold text-sky-200/90">
+                    {activeGachaBanner.icon} {activeGachaBanner.name}
+                  </div>
                   <div className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-slate-950/75 border border-amber-300/80 text-amber-200 text-xs sm:text-sm font-extrabold shadow-lg">
                     <span>{hasLeg ? '🌈' : hasEpic ? '💜' : '✨'}</span>
                     <span>
@@ -4051,7 +4231,8 @@ export function WardrobeShopModal({
                   {totalRefund > 0 && (
                     <div>
                       <span className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/80 text-amber-200 text-[11px] font-extrabold">
-                        🔁 คืนแต้มจากของซ้ำรวม +{totalRefund.toLocaleString()} 💰
+                        <span>🔁 คืนแต้มจากของซ้ำรวม +{totalRefund.toLocaleString()}</span>
+                        <GoldCoinIcon size={13} />
                       </span>
                     </div>
                   )}
@@ -4081,8 +4262,9 @@ export function WardrobeShopModal({
                       >
                         <div className="flex items-center justify-between">
                           {roll.isDuplicate ? (
-                            <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black shadow">
-                              🔁 ซ้ำ +{roll.refundPoints} 💰
+                            <span className="inline-flex items-center gap-0.5 px-2.5 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black shadow">
+                              <span>🔁 ซ้ำ +{roll.refundPoints}</span>
+                              <GoldCoinIcon size={12} />
                             </span>
                           ) : (
                             <span className="px-2.5 py-0.5 rounded-full bg-emerald-400 text-black text-[10px] font-black shadow">
@@ -4112,11 +4294,17 @@ export function WardrobeShopModal({
                           <p className="text-xs text-amber-100/85 font-medium mt-1">{item.desc}</p>
                         </div>
                         <div className="text-[11px] font-extrabold text-emerald-300">
-                          {roll.isDuplicate
-                            ? `🔁 มีชิ้นนี้อยู่แล้ว — คืนแต้มให้ +${roll.refundPoints} 💰 ทันที!`
-                            : equippedNow
-                              ? '✓ สวมใส่ให้ตัวละครแล้ว!'
-                              : 'เก็บเข้าตู้เสื้อผ้าแล้ว'}
+                          {roll.isDuplicate ? (
+                            <span className="inline-flex items-center justify-center gap-1">
+                              <span>🔁 มีชิ้นนี้อยู่แล้ว — คืนแต้มให้ +{roll.refundPoints}</span>
+                              <GoldCoinIcon size={13} />
+                              <span>ทันที!</span>
+                            </span>
+                          ) : equippedNow ? (
+                            '✓ สวมใส่ให้ตัวละครแล้ว!'
+                          ) : (
+                            'เก็บเข้าตู้เสื้อผ้าแล้ว'
+                          )}
                         </div>
                       </div>
                     );
@@ -4145,8 +4333,9 @@ export function WardrobeShopModal({
                           {/* Top Badges */}
                           <div className="w-full flex items-center justify-between gap-1">
                             {roll.isDuplicate ? (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[9px] font-black leading-none">
-                                ซ้ำ +{roll.refundPoints}💰
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[9px] font-black leading-none">
+                                <span>ซ้ำ +{roll.refundPoints}</span>
+                                <GoldCoinIcon size={10} />
                               </span>
                             ) : (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-400 text-black text-[9px] font-black leading-none">
@@ -4211,18 +4400,22 @@ export function WardrobeShopModal({
                     type="button"
                     disabled={gachaSpinning || userPoints < GACHA_SPIN_COST}
                     onClick={() => handleGachaSpinClick(1)}
-                    className="px-5 py-2.5 rounded-2xl bg-gradient-to-b from-sky-400 to-indigo-600 text-white border-2 border-sky-200 font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1 px-5 py-2.5 rounded-2xl bg-gradient-to-b from-sky-400 to-indigo-600 text-white border-2 border-sky-200 font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
                   >
-                    🎰 สุ่มต่อ ×1 ({GACHA_SPIN_COST.toLocaleString()} 💰)
+                    <span>🎰 สุ่มต่อ ×1 ({GACHA_SPIN_COST.toLocaleString()}</span>
+                    <GoldCoinIcon size={14} />
+                    <span>)</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={gachaSpinning || userPoints < GACHA_MULTI_COST}
                     onClick={() => handleGachaSpinClick(8)}
-                    className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
                   >
-                    🌟 สุ่มต่อ ×{GACHA_MULTI_COUNT} ({GACHA_MULTI_COST.toLocaleString()} 💰)
+                    <span>🌟 สุ่มต่อ ×{GACHA_MULTI_COUNT} ({GACHA_MULTI_COST.toLocaleString()}</span>
+                    <GoldCoinIcon size={14} />
+                    <span>)</span>
                   </button>
                 </div>
               </div>

@@ -6,6 +6,7 @@ import {
   buyHouse,
   buyOrApplyTheme,
   getOwnerHouseDetail,
+  getPublicHouseInterior,
   listPublicIslandHouses,
   saveHousePlacements,
   updateHouseStyle,
@@ -25,33 +26,44 @@ export async function GET(req: Request) {
     }
 
     const ownerId = Number(rawOwnerId);
-    const requesterId = Number(searchParams.get('requesterId') || rawOwnerId);
+    const rawRequesterId = searchParams.get('requesterId');
+    const requesterId =
+      rawRequesterId !== null && rawRequesterId.trim() !== '' ? Number(rawRequesterId) : 0;
+
     if (!Number.isInteger(ownerId) || ownerId <= 0) {
       return NextResponse.json({ error: 'รหัสเจ้าของบ้านไม่ถูกต้อง' }, { status: 400 });
     }
 
-    // Strict owner-only privacy check
-    if (requesterId !== ownerId) {
+    const isOwnerRequest =
+      Number.isInteger(requesterId) && requesterId > 0 && requesterId === ownerId;
+
+    if (isOwnerRequest) {
+      const kickResp = await assertActiveUserSession(req, ownerId);
+      if (kickResp) return kickResp;
+
+      const detail = await getOwnerHouseDetail(turso, ownerId);
+      if (!detail) {
+        const uRes = await turso.execute({
+          sql: `SELECT points FROM users WHERE id = ? LIMIT 1`,
+          args: [ownerId],
+        });
+        const points = uRes.rows.length > 0 ? Number(uRes.rows[0].points ?? 0) : 0;
+        return NextResponse.json({ house: null, points, isOwner: true });
+      }
+
+      return NextResponse.json({ ...detail, isOwner: true });
+    }
+
+    // Read-only visitor tour for any owned house (does not expose owner's private points or unplaced inventory)
+    const interior = await getPublicHouseInterior(turso, ownerId);
+    if (!interior) {
       return NextResponse.json(
-        { error: '🔒 บ้านหลังนี้เข้าได้เฉพาะเจ้าของบ้านเท่านั้นครับ' },
-        { status: 403 }
+        { error: 'ไม่พบบ้านหลังนี้ หรือยังไม่มีเจ้าของครับ' },
+        { status: 404 }
       );
     }
 
-    const kickResp = await assertActiveUserSession(req, ownerId);
-    if (kickResp) return kickResp;
-
-    const detail = await getOwnerHouseDetail(turso, ownerId);
-    if (!detail) {
-      const uRes = await turso.execute({
-        sql: `SELECT points FROM users WHERE id = ? LIMIT 1`,
-        args: [ownerId],
-      });
-      const points = uRes.rows.length > 0 ? Number(uRes.rows[0].points ?? 0) : 0;
-      return NextResponse.json({ house: null, points });
-    }
-
-    return NextResponse.json(detail);
+    return NextResponse.json({ ...interior, isOwner: false });
   } catch (error) {
     console.error('GET /api/housing error:', error);
     return NextResponse.json({ error: 'โหลดข้อมูลบ้านไม่สำเร็จ' }, { status: 500 });

@@ -9,6 +9,7 @@ import {
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   buildCharacterMesh,
   buildCustomGuardCharacter,
@@ -2031,7 +2032,11 @@ export function CasinoCardModal({
                 <div className="mt-1 inline-flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1.5 bg-emerald-950/90 border border-amber-400/70 rounded-xl px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200">
                     <span>🏦 คลังพี่ยาม:</span>
-                    <span className="text-yellow-300">{guardBank.guardBalance.toLocaleString()} 💰 GP</span>
+                    <span className="inline-flex items-center gap-1 text-yellow-300">
+                      <span>{guardBank.guardBalance.toLocaleString()}</span>
+                      <GoldCoinIcon size={13} />
+                      <span>GP</span>
+                    </span>
                   </span>
                   <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
                 </div>
@@ -2076,7 +2081,10 @@ export function CasinoCardModal({
             <div className="bg-slate-900/85 border border-amber-500/40 rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between text-xs font-extrabold text-amber-200">
                 <span>👥 สมาชิกในวง ({joinedCount}/5 คน)</span>
-                <span className="text-emerald-300">💰 ของคุณ: {currentUserPoints.toLocaleString()} GP</span>
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <GoldCoinIcon size={13} />
+                  <span>ของคุณ: {currentUserPoints.toLocaleString()} GP</span>
+                </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {SEAT_ORDER.map((sid, idx) => {
@@ -2173,7 +2181,10 @@ export function CasinoCardModal({
             <div className="rpg-banner rounded-full px-3 sm:px-4 py-1 text-xs font-extrabold flex items-center gap-2 shadow-xl">
               <span>{activeGameMeta.icon} {activeGameMeta.title}</span>
               <span className="text-amber-300">|</span>
-              <span className="text-yellow-300">🏦 คลังพี่ยาม: {guardBank.guardBalance.toLocaleString()} 💰</span>
+              <span className="inline-flex items-center gap-1 text-yellow-300">
+                <span>🏦 คลังพี่ยาม: {guardBank.guardBalance.toLocaleString()}</span>
+                <GoldCoinIcon size={13} />
+              </span>
               <span className="hidden md:inline text-emerald-300 text-[10.5px]">
                 (กินรวม {guardBank.guardTotalWon.toLocaleString()} • {guardBank.guardRoundsPlayed} รอบ)
               </span>
@@ -2181,8 +2192,9 @@ export function CasinoCardModal({
 
             <div className="flex items-center gap-1.5">
               <RoomPingBadge rttMs={livePing.rttMs} jitterMs={livePing.jitterMs} />
-              <span className="rpg-panel px-2.5 py-1.5 rounded-xl text-xs font-extrabold text-amber-300">
-                💰 {currentUserPoints.toLocaleString()} GP
+              <span className="rpg-panel px-2.5 py-1.5 rounded-xl text-xs font-extrabold text-amber-300 inline-flex items-center gap-1">
+                <GoldCoinIcon size={14} />
+                <span>{currentUserPoints.toLocaleString()} GP</span>
               </span>
               <button
                 type="button"
@@ -2235,8 +2247,9 @@ export function CasinoCardModal({
 
             {round && round.gameType === 'holdem' && round.phase !== 'betting' && (
               <div className="mt-2 bg-black/50 backdrop-blur-xs border border-amber-400/60 rounded-2xl px-3 py-1.5 text-center space-y-1 shadow-xl pointer-events-auto">
-                <div className="text-xs font-extrabold text-amber-300">
-                  💰 กองกลาง (Pot): {round.pot || 0} GP • {(round.street || 'preflop').toUpperCase()}
+                <div className="inline-flex items-center justify-center gap-1 text-xs font-extrabold text-amber-300">
+                  <GoldCoinIcon size={14} />
+                  <span>กองกลาง (Pot): {round.pot || 0} GP • {(round.street || 'preflop').toUpperCase()}</span>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   {[0, 1, 2, 3, 4].map((ci) => (
@@ -2268,7 +2281,7 @@ export function CasinoCardModal({
 
             {round && round.phase === 'settled' && round.summaryText && (
               <div className="mt-2 rpg-btn-gold px-4 py-1.5 rounded-2xl text-xs sm:text-sm font-extrabold text-center shadow-xl max-w-xl">
-                {round.summaryText}
+                <CoinText text={round.summaryText} size={14} />
               </div>
             )}
 
@@ -2324,11 +2337,18 @@ export function CasinoCardModal({
                           {seat.emoji} {seat.name} {isMe ? '⭐' : ''}
                         </div>
                         <div className="text-[10px] font-extrabold text-amber-300 shrink-0">
-                          {round.gameType === 'oldmaid'
-                            ? seat.safe
-                              ? '✅ รอด!'
-                              : `${seat.cards.length} ใบ`
-                            : `${seat.bet}💰`}
+                          {round.gameType === 'oldmaid' ? (
+                            seat.safe ? (
+                              '✅ รอด!'
+                            ) : (
+                              `${seat.cards.length} ใบ`
+                            )
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5">
+                              <span>{seat.bet}</span>
+                              <GoldCoinIcon size={11} />
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -2370,7 +2390,7 @@ export function CasinoCardModal({
                                 : 'bg-slate-700 text-amber-100'
                               }`}
                           >
-                            {seat.resultLabel}
+                            <CoinText text={seat.resultLabel} size={12} />
                           </span>
                         ) : isMe && seat.cards.length > 0 && round.gameType === 'pokdeng' ? (
                           <span className="text-[10.5px] font-extrabold text-yellow-300">
@@ -2406,8 +2426,10 @@ export function CasinoCardModal({
                 {round.phase === 'betting' && mySeatState && (
                   <>
                     {round.gameType === 'holdem' ? (
-                      <span className="text-xs font-extrabold text-amber-200">
-                        🤠 ค่าต๋งเริ่มต้น (Ante): 5 💰 GP
+                      <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-200">
+                        <span>🤠 ค่าต๋งเริ่มต้น (Ante): 5</span>
+                        <GoldCoinIcon size={13} />
+                        <span>GP</span>
                       </span>
                     ) : (
                       <div className="flex items-center gap-1.5 flex-wrap justify-center">
@@ -2426,12 +2448,13 @@ export function CasinoCardModal({
                               type="button"
                               disabled={!canPick}
                               onClick={() => dispatchAction('set_bet', chip)}
-                              className={`px-3 py-1.5 rounded-full text-xs font-black border-2 cursor-pointer transition disabled:opacity-35 disabled:cursor-not-allowed ${activeVal === chip
+                              className={`inline-flex items-center gap-0.5 px-3 py-1.5 rounded-full text-xs font-black border-2 cursor-pointer transition disabled:opacity-35 disabled:cursor-not-allowed ${activeVal === chip
                                 ? 'bg-amber-400 text-black border-white scale-105'
                                 : 'bg-slate-900 text-amber-200 border-amber-600/70'
                                 }`}
                             >
-                              {chip}💰
+                              <span>{chip}</span>
+                              <GoldCoinIcon size={13} />
                             </button>
                           );
                         })}
@@ -2515,27 +2538,35 @@ export function CasinoCardModal({
                           <button
                             type="button"
                             onClick={() => dispatchAction('call')}
-                            className="rpg-btn-green px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer"
+                            className="rpg-btn-green px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer inline-flex items-center gap-1"
                           >
-                            {(round.currentBet || 0) > (mySeatState.roundBet || 0)
-                              ? `✅ ตาม (+${(round.currentBet || 0) - (mySeatState.roundBet || 0)}💰)`
-                              : '✅ เช็ค (Check)'}
+                            {(round.currentBet || 0) > (mySeatState.roundBet || 0) ? (
+                              <>
+                                <span>✅ ตาม (+{(round.currentBet || 0) - (mySeatState.roundBet || 0)}</span>
+                                <GoldCoinIcon size={13} />
+                                <span>)</span>
+                              </>
+                            ) : (
+                              '✅ เช็ค (Check)'
+                            )}
                           </button>
                           <button
                             type="button"
                             disabled={mySeatState.bet + 10 > currentUserPoints}
                             onClick={() => dispatchAction('raise', 10)}
-                            className="rpg-btn-gold px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-40"
+                            className="rpg-btn-gold px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-40 inline-flex items-center gap-1"
                           >
-                            ⬆️ เกทับ +10💰
+                            <span>⬆️ เกทับ +10</span>
+                            <GoldCoinIcon size={13} />
                           </button>
                           <button
                             type="button"
                             disabled={mySeatState.bet + 20 > currentUserPoints}
                             onClick={() => dispatchAction('raise', 20)}
-                            className="rpg-btn-blue px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-40"
+                            className="rpg-btn-blue px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-40 inline-flex items-center gap-1"
                           >
-                            🔥 เกทับ +20💰
+                            <span>🔥 เกทับ +20</span>
+                            <GoldCoinIcon size={13} />
                           </button>
                           <button
                             type="button"

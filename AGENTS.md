@@ -23,7 +23,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - `src/components/` — **React UI & HUD (`snake_case`)** (`canvas/game_canvas.tsx`, `hud/virtual_gamepad.tsx`, `hud/camera_toggle_hud.tsx`, `hud/scoreboard_hud.tsx`, `hud/island_proximity_hud.tsx`, `hud/tycoon_overlay_hud.tsx`, `hud/festival_hud.tsx`, and `lobby/*`).
 - `src/types/` — Shared TypeScript interfaces (`game_types.ts`, `network_types.ts`).
 - `app/` — Next.js App Router pages (`app/page.tsx`, `/steps`, `/tycoon`, `/volleyball`, `/penalty`) and REST Route Handlers (`app/api/*`).
-- `components/` — Non-competitive island feature modals (`PetCafeModal.tsx`, `QuestBoardModal.tsx`, `FortuneTellerModal.tsx`, `GuardDanceLoader.tsx`).
+- `components/` — Non-competitive island feature modals (`PetCafeModal.tsx`, `FortuneTellerModal.tsx`, `GuardDanceLoader.tsx`).
 - `lib/` — Server DB modules (`lib/turso_client.ts`, `lib/health_sync.ts`, `lib/tycoon_db.ts`) and static RPG/fishing/prank/weather catalogs.
 - `games/` — **Pluggable Competitive & Party Mini-Game Registry & Modals** (`volleyball`, `soccer`, `sumo`, `taekwondo`, `casino`, and `shabu` delegating physics/rules to `src/engine/physics/*` and networking to `src/network/*`).
 - `festivals/` — **Pluggable Seasonal Festival System** (Loy Krathong and future seasonal events).

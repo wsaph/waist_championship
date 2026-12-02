@@ -387,7 +387,7 @@ test('Static Audit: All Supabase Realtime callers use Singleton client, call rem
     'app/page.tsx must maintain meshMap = new Map<number, any>() for O(1) lookups'
   );
   assert.ok(
-    /\},\s*\[playersLoadedOnce,\s*qualityMode,\s*festival\.definition\?\.id,\s*villageRowCount\]\);/.test(pageCode),
+    /\},\s*\[playersLoadedOnce,\s*qualityMode,\s*festival\.definition\?\.id,\s*villageRowCount(?:,\s*arenaWebglRecoveryKey)?\]\);/.test(pageCode),
     'THREE.Scene useEffect must exclude high-frequency player/activity/currentUserId/house-color dependencies'
   );
 });

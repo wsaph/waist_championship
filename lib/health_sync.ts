@@ -12,16 +12,6 @@ export type StepSyncSource =
   | 'manual_add'
   | 'manual_set';
 
-export interface DividendPayout {
-  userId: number;
-  name: string;
-  emoji: string;
-  kind: 'cheer' | 'tempt';
-  stacks: number;
-  payout: number;
-  jackpot?: boolean;
-}
-
 export interface RecordStepsResult {
   success: true;
   logType: 'steps';
@@ -39,10 +29,8 @@ export interface RecordStepsResult {
   stepTarget: number;
   seasonId: number;
   isInFoodStall: false;
-  progressBonus: number;
   dailyLogBonus: number;
   earnedPoints: number;
-  dividends: DividendPayout[];
   points: number;
   currentVal: number;
   user: {
@@ -286,7 +274,6 @@ export async function broadcastServerArenaSync(payload: {
   actorId: number;
   actorName: string;
   actorEmoji: string;
-  dividends?: DividendPayout[];
   detail?: string;
 }) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -315,7 +302,6 @@ export async function broadcastServerArenaSync(payload: {
               actorName: payload.actorName,
               actorEmoji: payload.actorEmoji,
               detail: payload.detail || '',
-              dividends: payload.dividends || [],
               ts: Date.now(),
             },
           },
@@ -393,9 +379,8 @@ export async function recordStepsWithRewards(
   const defaultTargetVal = Number(user.goal_weight || 55);
   await db.execute({
     sql: `INSERT OR IGNORE INTO season_entries (
-      season_id, user_id, goal_type, start_val, current_val, target_val,
-      max_progress_awarded, side_coins_awarded, step_count, max_steps_pct_awarded
-    ) VALUES (?, ?, 'weight_loss', ?, ?, ?, 0, 0, 0, 0)`,
+      season_id, user_id, goal_type, start_val, current_val, target_val, step_count
+    ) VALUES (?, ?, 'weight_loss', ?, ?, ?, 0)`,
     args: [targetSeasonId, userId, defaultStartVal, defaultStartVal, defaultTargetVal],
   });
 
@@ -471,10 +456,8 @@ export async function recordStepsWithRewards(
           stepTarget: seasonStepTarget,
           seasonId: targetSeasonId,
           isInFoodStall: false,
-          progressBonus: 0,
           dailyLogBonus: 0,
           earnedPoints: 0,
-          dividends: [],
           points: curPoints,
           currentVal: prevVal,
           user: { id: userId, name: userName, emoji: userEmoji },
@@ -539,14 +522,13 @@ export async function recordStepsWithRewards(
     }
   }
 
-  // Re-read authoritative step_count & max_steps_pct_awarded
+  // Re-read authoritative step_count
   const updatedEntryRes = await db.execute({
-    sql: `SELECT step_count, max_steps_pct_awarded FROM season_entries WHERE season_id = ? AND user_id = ? LIMIT 1`,
+    sql: `SELECT step_count FROM season_entries WHERE season_id = ? AND user_id = ? LIMIT 1`,
     args: [targetSeasonId, userId],
   });
   nextStepCount = Math.max(0, Number(updatedEntryRes.rows[0]?.step_count ?? prevStepCount + diff));
   const nextPct = Math.round((nextStepCount / Math.max(1, seasonStepTarget)) * 1000) / 10;
-  const nextIntStepPct = Math.min(100, Math.floor(nextPct));
 
   const defaultNote =
     mode === 'daily_sync'
@@ -590,26 +572,7 @@ export async function recordStepsWithRewards(
     dailyLogBonus = priorLogsToday > 0 ? 0 : 10;
   }
 
-  // Award step progress milestone coins (+10 coins per +1% up to 100% = 1,000 coins/season) with CAS
-  let progressBonus = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const pctRes = await db.execute({
-      sql: `SELECT max_steps_pct_awarded FROM season_entries WHERE season_id = ? AND user_id = ? LIMIT 1`,
-      args: [targetSeasonId, userId],
-    });
-    const curMaxPct = Number(pctRes.rows[0]?.max_steps_pct_awarded ?? 0);
-    if (nextIntStepPct <= curMaxPct) break;
-    const pctUpd = await db.execute({
-      sql: `UPDATE season_entries SET max_steps_pct_awarded = ? WHERE season_id = ? AND user_id = ? AND max_steps_pct_awarded = ?`,
-      args: [nextIntStepPct, targetSeasonId, userId, curMaxPct],
-    });
-    if (Number(pctUpd.rowsAffected ?? 0) === 1) {
-      progressBonus = (nextIntStepPct - curMaxPct) * 10;
-      break;
-    }
-  }
-
-  const earnedPoints = progressBonus + dailyLogBonus;
+  const earnedPoints = dailyLogBonus;
   if (earnedPoints > 0) {
     await db.execute({
       sql: `UPDATE users SET points = points + ? WHERE id = ?`,
@@ -622,74 +585,6 @@ export async function recordStepsWithRewards(
     args: [userId],
   });
   const nextPoints = Number(finalUserRes.rows[0]?.points ?? Number(user.points ?? 100) + earnedPoints);
-
-  // Cheer Dividend system (cap 40 coins/person/day) with atomic claim token
-  const isGoodProgress = diff > 0;
-  const DAILY_DIVIDEND_CAP = 40;
-  const dividends: DividendPayout[] = [];
-
-  if (isGoodProgress || progressBonus > 0) {
-    const claimToken = crypto.randomInt(2, 2_000_000_000);
-    const claimRes = await db.execute({
-      sql: `UPDATE interactions SET dividend_claimed = ? WHERE target_user_id = ? AND dividend_claimed = 0`,
-      args: [claimToken, userId],
-    });
-
-    if (Number(claimRes.rowsAffected ?? 0) > 0) {
-      const backersRes = await db.execute({
-        sql: `
-          SELECT i.sender_id, i.kind, COUNT(*) AS cnt, u.name, u.avatar_emoji,
-                 u.dividend_earned_date, u.dividend_earned_today
-          FROM interactions i
-          JOIN users u ON u.id = i.sender_id
-          WHERE i.target_user_id = ?
-            AND i.dividend_claimed = ?
-            AND i.sender_id IS NOT NULL
-            AND i.sender_id != ?
-          GROUP BY i.sender_id, i.kind
-        `,
-        args: [userId, claimToken, userId],
-      });
-
-      const shareBonusFromProgress = Math.round(progressBonus * 0.25);
-      const earnedTodayMap = new Map<number, number>();
-
-      for (const bRow of backersRes.rows) {
-        const sid = Number(bRow.sender_id);
-        const bKind = String(bRow.kind) === 'tempt' ? 'tempt' : 'cheer';
-        if (bKind !== 'cheer') continue;
-        const stacks = Math.min(3, Math.max(1, Number(bRow.cnt)));
-
-        if (!earnedTodayMap.has(sid)) {
-          const prevDate = String(bRow.dividend_earned_date || '');
-          const prevAmt = prevDate === utcDateKey ? Number(bRow.dividend_earned_today ?? 0) : 0;
-          earnedTodayMap.set(sid, prevAmt);
-        }
-        const alreadyToday = earnedTodayMap.get(sid) ?? 0;
-        const remainingCap = Math.max(0, DAILY_DIVIDEND_CAP - alreadyToday);
-        if (remainingCap <= 0) continue;
-
-        const rawPayout = Math.min(DAILY_DIVIDEND_CAP, stacks * 8 + shareBonusFromProgress);
-        const payout = Math.min(rawPayout, remainingCap);
-        if (payout > 0) {
-          const nextToday = alreadyToday + payout;
-          earnedTodayMap.set(sid, nextToday);
-          await db.execute({
-            sql: `UPDATE users SET points = points + ?, dividend_earned_date = ?, dividend_earned_today = ? WHERE id = ?`,
-            args: [payout, utcDateKey, nextToday, sid],
-          });
-          dividends.push({
-            userId: sid,
-            name: String(bRow.name),
-            emoji: String(bRow.avatar_emoji),
-            kind: 'cheer',
-            stacks,
-            payout,
-          });
-        }
-      }
-    }
-  }
 
   const roastText =
     mode === 'daily_sync'
@@ -710,7 +605,6 @@ export async function recordStepsWithRewards(
       actorId: userId,
       actorName: userName,
       actorEmoji: userEmoji,
-      dividends,
       detail: `ซิงก์ก้าวเดิน +${diff.toLocaleString()} ก้าว!`,
     });
   }
@@ -732,10 +626,8 @@ export async function recordStepsWithRewards(
     stepTarget: seasonStepTarget,
     seasonId: targetSeasonId,
     isInFoodStall: false,
-    progressBonus,
     dailyLogBonus,
     earnedPoints,
-    dividends,
     points: nextPoints,
     currentVal: prevVal,
     user: { id: userId, name: userName, emoji: userEmoji },

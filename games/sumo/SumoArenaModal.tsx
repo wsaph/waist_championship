@@ -22,6 +22,7 @@ import {
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   DOHYO_RING_RADIUS,
   resolveSumoRank,
@@ -482,14 +483,14 @@ export function SumoArenaModal({
       const iv = setInterval(emitWait, 5000);
       return () => clearInterval(iv);
     }
-    if (modeState === 'fighting' && (isBotMatch || mySide === 'p1')) {
+    if (modeState === 'fighting' && !isBotMatch && mySide === 'p1') {
       const emitFight = () => {
         onLobbyBroadcastRef.current?.({
           roomCode: roomCode || 'SUMO',
           hostUserId: currentUserId || 0,
           hostName: p1Profile?.name || playerName,
           hostEmoji: p1Profile?.emoji || playerEmoji,
-          count: isBotMatch ? 1 : 2,
+          count: 2,
           max: 2,
           status: 'started',
           scoreLeft: roundScore.p1,
@@ -511,7 +512,7 @@ export function SumoArenaModal({
               name: p2Profile?.name || 'ริกิชิบอท',
               emoji: p2Profile?.emoji || '🤖',
               team: 'right',
-              isBot: Boolean(isBotMatch || p2Profile?.isBot),
+              isBot: Boolean(p2Profile?.isBot),
             },
           ],
         });
@@ -520,7 +521,7 @@ export function SumoArenaModal({
       const iv = setInterval(emitFight, 4500);
       return () => clearInterval(iv);
     }
-    if (modeState === 'match_end' && (isBotMatch || mySide === 'p1')) {
+    if (modeState === 'match_end' && !isBotMatch && mySide === 'p1') {
       onLobbyBroadcastRef.current?.({
         roomCode: roomCode || 'SUMO',
         hostUserId: currentUserId || 0,
@@ -1883,7 +1884,7 @@ export function SumoArenaModal({
                 <span className="text-amber-300 font-black">XP: {totalXp.toLocaleString()}</span>
                 <span className="text-emerald-300">• ชนะ {wins} แมตช์</span>
                 <span className="text-sky-300 hidden sm:inline">
-                  • โบนัสชนะวันนี้ {dailyWinCoins}/{dailyWinCoinCap} 💰
+                  • โบนัสชนะวันนี้ {dailyWinCoins}/{dailyWinCoinCap} <GoldCoinIcon size={12} />
                 </span>
               </div>
             </div>
@@ -1906,9 +1907,13 @@ export function SumoArenaModal({
         <div className="px-4 py-1.5 bg-slate-950/90 border-b border-purple-900/60">
           <div className="flex items-center justify-between text-[10.5px] font-extrabold text-amber-200 mb-1">
             <span>
-              {resolvedRank.nextRank
-                ? `ยศถัดไป: ${resolvedRank.nextRank.name} (${resolvedRank.nextRank.minXp.toLocaleString()} XP • รับโบนัส +${resolvedRank.nextRank.promotionCoins} 💰)`
-                : '👑 คุณบรรลุจุดสูงสุดแห่งซูโม่: จักรพรรดิโยโกซึนะ (Grand Yokozuna)!'}
+              {resolvedRank.nextRank ? (
+                <>
+                  ยศถัดไป: {resolvedRank.nextRank.name} ({resolvedRank.nextRank.minXp.toLocaleString()} XP • รับโบนัส +{resolvedRank.nextRank.promotionCoins} <GoldCoinIcon size={12} />)
+                </>
+              ) : (
+                '👑 คุณบรรลุจุดสูงสุดแห่งซูโม่: จักรพรรดิโยโกซึนะ (Grand Yokozuna)!'
+              )}
             </span>
             <span>{resolvedRank.progressPct}%</span>
           </div>
@@ -1964,7 +1969,7 @@ export function SumoArenaModal({
                 <div className="space-y-2.5">
                   <div className="bg-purple-950/50 border border-amber-400/40 rounded-xl p-2.5 text-xs text-amber-100/90 flex items-center justify-between gap-2">
                     <span>
-                      💡 <b>กติกาซูโม่แท้ (ชนะ 2 ใน 3 ยก):</b> ดันคู่ต่อสู้ให้หลุดออกนอกวงเชือกฟางสีทอง (Ring Out!) ชนะรับทันที <b>+5 💰</b> และสะสม XP เลื่อนยศถึง <b>โยโกซึนะ</b>!
+                      💡 <b>กติกาซูโม่แท้ (ชนะ 2 ใน 3 ยก):</b> ดันคู่ต่อสู้ให้หลุดออกนอกวงเชือกฟางสีทอง (Ring Out!) ชนะรับทันที <b>+5 <GoldCoinIcon size={13} /></b> และสะสม XP เลื่อนยศถึง <b>โยโกซึนะ</b>!
                     </span>
                   </div>
 
@@ -1994,8 +1999,9 @@ export function SumoArenaModal({
                           </div>
 
                           <div className="flex items-center justify-between pt-1 border-t border-slate-800">
-                            <span className="text-[11px] font-extrabold text-emerald-300">
-                              ชนะรับ +{bot.winXp} XP • +5 💰
+                            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-300">
+                              <span>ชนะรับ +{bot.winXp} XP • +5</span>
+                              <GoldCoinIcon size={12} />
                             </span>
                             <button
                               type="button"
@@ -2108,7 +2114,13 @@ export function SumoArenaModal({
                               />
                             </div>
                             <div className="text-[9.5px] text-slate-400 mt-0.5">
-                              {rk.minXp.toLocaleString()} XP {rk.promotionCoins > 0 ? `• +${rk.promotionCoins} 💰` : ''}
+                              {rk.minXp.toLocaleString()} XP
+                              {rk.promotionCoins > 0 ? (
+                                <>
+                                  {' • '}
+                                  +{rk.promotionCoins} <GoldCoinIcon size={11} />
+                                </>
+                              ) : null}
                             </div>
                           </button>
                         );
@@ -2252,7 +2264,12 @@ export function SumoArenaModal({
                       <div className="px-3.5 py-1.5 rounded-xl bg-slate-900/90 border border-amber-400/60 text-xs font-extrabold text-emerald-300 space-y-0.5">
                         <div>
                           ได้รับ +{matchRewardSummary.xpGained} Sumo XP
-                          {matchRewardSummary.coinsEarned > 0 ? ` • +${matchRewardSummary.coinsEarned} 💰 GP!` : ''}
+                          {matchRewardSummary.coinsEarned > 0 ? (
+                            <>
+                              {' • '}
+                              +{matchRewardSummary.coinsEarned} <GoldCoinIcon size={13} /> GP!
+                            </>
+                          ) : null}
                         </div>
                         {matchRewardSummary.promotedName && (
                           <div className="text-amber-300">

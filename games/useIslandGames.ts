@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isViewerLockedOutOfActiveMatch } from '@/engine/entities/sports_zones_entity';
 import { GAME_MODULES, getGameModuleById } from './registry';
 import type {
   GameActiveSession,
@@ -157,6 +158,18 @@ export function useIslandGames({
     }) => {
       const mod = getGameModuleById(opts.gameId);
       const existingLobby = liveLobbiesRef.current[opts.gameId];
+      if (
+        opts.gameId !== 'taekwondo' &&
+        mod?.definition.singleSessionLock &&
+        existingLobby &&
+        isViewerLockedOutOfActiveMatch({
+          lobby: existingLobby,
+          viewerUserId: currentUserIdRef.current,
+          isCurrentlyPlayingLocally: false,
+        })
+      ) {
+        return;
+      }
       setActiveSession({
         gameId: opts.gameId,
         roomCode:

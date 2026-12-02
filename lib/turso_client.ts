@@ -75,8 +75,6 @@ const CORE_TABLE_DDL: readonly string[] = [
       last_checkin_date TEXT DEFAULT '',
       coin_pickups_date TEXT DEFAULT '',
       coin_pickups_count INTEGER NOT NULL DEFAULT 0,
-      dividend_earned_date TEXT DEFAULT '',
-      dividend_earned_today INTEGER NOT NULL DEFAULT 0,
       sync_key TEXT DEFAULT '',
       active_session_token TEXT DEFAULT '',
       last_feedback_bonus_date TEXT DEFAULT '',
@@ -102,10 +100,7 @@ const CORE_TABLE_DDL: readonly string[] = [
       start_val REAL NOT NULL DEFAULT 0,
       current_val REAL NOT NULL DEFAULT 0,
       target_val REAL NOT NULL DEFAULT 0,
-      max_progress_awarded INTEGER NOT NULL DEFAULT 0,
-      side_coins_awarded INTEGER NOT NULL DEFAULT 0,
       step_count INTEGER NOT NULL DEFAULT 0,
-      max_steps_pct_awarded INTEGER NOT NULL DEFAULT 0,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(season_id, user_id),
       FOREIGN KEY (season_id) REFERENCES seasons(id) ON DELETE CASCADE,
@@ -171,7 +166,6 @@ const CORE_TABLE_DDL: readonly string[] = [
       kind TEXT NOT NULL DEFAULT 'cheer',
       gift_item TEXT NOT NULL,
       message TEXT DEFAULT '',
-      dividend_claimed INTEGER NOT NULL DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE
     )
@@ -197,90 +191,6 @@ const CORE_TABLE_DDL: readonly string[] = [
       pos_z REAL NOT NULL,
       spawn_at INTEGER NOT NULL DEFAULT 0,
       claimed_by INTEGER DEFAULT NULL
-    )
-  `,
-  `
-    CREATE TABLE IF NOT EXISTS quests (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      creator_id INTEGER NOT NULL,
-      title TEXT NOT NULL,
-      description TEXT NOT NULL,
-      quest_type TEXT NOT NULL DEFAULT 'custom',
-      template_key TEXT DEFAULT '',
-      target_value REAL DEFAULT 0,
-      target_unit TEXT DEFAULT '',
-      ai_summary TEXT DEFAULT '',
-      duration_days INTEGER NOT NULL DEFAULT 30,
-      status TEXT NOT NULL DEFAULT 'open',
-      acceptor_id INTEGER DEFAULT NULL,
-      start_date TEXT DEFAULT '',
-      end_date TEXT DEFAULT '',
-      accepted_at TEXT DEFAULT NULL,
-      betting_ends_at TEXT DEFAULT NULL,
-      submitted_at TEXT DEFAULT NULL,
-      resolved_at TEXT DEFAULT NULL,
-      resolved_by INTEGER DEFAULT NULL,
-      resolution_note TEXT DEFAULT '',
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-  `,
-  `
-    CREATE TABLE IF NOT EXISTS quest_sponsors (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      quest_id INTEGER NOT NULL,
-      user_id INTEGER NOT NULL,
-      amount INTEGER NOT NULL,
-      payout_amount INTEGER DEFAULT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(quest_id, user_id),
-      FOREIGN KEY (quest_id) REFERENCES quests(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-  `,
-  `
-    CREATE TABLE IF NOT EXISTS quest_party (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      quest_id INTEGER NOT NULL,
-      user_id INTEGER NOT NULL,
-      role TEXT NOT NULL DEFAULT 'member',
-      invite_status TEXT NOT NULL DEFAULT 'accepted',
-      proof_text TEXT DEFAULT '',
-      member_completed INTEGER NOT NULL DEFAULT 0,
-      payout_amount INTEGER DEFAULT NULL,
-      joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(quest_id, user_id),
-      FOREIGN KEY (quest_id) REFERENCES quests(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-  `,
-  `
-    CREATE TABLE IF NOT EXISTS quest_bets (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      quest_id INTEGER NOT NULL,
-      user_id INTEGER NOT NULL,
-      side TEXT NOT NULL,
-      amount INTEGER NOT NULL,
-      payout_amount INTEGER DEFAULT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(quest_id, user_id),
-      FOREIGN KEY (quest_id) REFERENCES quests(id) ON DELETE CASCADE,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-  `,
-  `
-    CREATE TABLE IF NOT EXISTS quest_votes (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      quest_id INTEGER NOT NULL,
-      voter_id INTEGER NOT NULL,
-      vote TEXT NOT NULL,
-      comment TEXT DEFAULT '',
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(quest_id, voter_id),
-      FOREIGN KEY (quest_id) REFERENCES quests(id) ON DELETE CASCADE,
-      FOREIGN KEY (voter_id) REFERENCES users(id) ON DELETE CASCADE
     )
   `,
 ];
@@ -311,17 +221,12 @@ const LEGACY_COLUMN_ALTERS: ReadonlyArray<{
   { table: 'users', column: 'last_checkin_date', sql: `ALTER TABLE users ADD COLUMN last_checkin_date TEXT DEFAULT ''` },
   { table: 'users', column: 'coin_pickups_date', sql: `ALTER TABLE users ADD COLUMN coin_pickups_date TEXT DEFAULT ''` },
   { table: 'users', column: 'coin_pickups_count', sql: `ALTER TABLE users ADD COLUMN coin_pickups_count INTEGER NOT NULL DEFAULT 0` },
-  { table: 'users', column: 'dividend_earned_date', sql: `ALTER TABLE users ADD COLUMN dividend_earned_date TEXT DEFAULT ''` },
-  { table: 'users', column: 'dividend_earned_today', sql: `ALTER TABLE users ADD COLUMN dividend_earned_today INTEGER NOT NULL DEFAULT 0` },
   { table: 'users', column: 'sync_key', sql: `ALTER TABLE users ADD COLUMN sync_key TEXT DEFAULT ''` },
   { table: 'users', column: 'active_session_token', sql: `ALTER TABLE users ADD COLUMN active_session_token TEXT DEFAULT ''` },
   { table: 'users', column: 'last_feedback_bonus_date', sql: `ALTER TABLE users ADD COLUMN last_feedback_bonus_date TEXT DEFAULT ''` },
   { table: 'seasons', column: 'step_target', sql: `ALTER TABLE seasons ADD COLUMN step_target INTEGER NOT NULL DEFAULT 300000` },
-  { table: 'season_entries', column: 'side_coins_awarded', sql: `ALTER TABLE season_entries ADD COLUMN side_coins_awarded INTEGER NOT NULL DEFAULT 0` },
   { table: 'season_entries', column: 'step_count', sql: `ALTER TABLE season_entries ADD COLUMN step_count INTEGER NOT NULL DEFAULT 0` },
-  { table: 'season_entries', column: 'max_steps_pct_awarded', sql: `ALTER TABLE season_entries ADD COLUMN max_steps_pct_awarded INTEGER NOT NULL DEFAULT 0` },
   { table: 'interactions', column: 'sender_id', sql: `ALTER TABLE interactions ADD COLUMN sender_id INTEGER DEFAULT NULL` },
-  { table: 'interactions', column: 'dividend_claimed', sql: `ALTER TABLE interactions ADD COLUMN dividend_claimed INTEGER NOT NULL DEFAULT 0` },
 ];
 
 export const CORE_INDEX_DDL: readonly string[] = [

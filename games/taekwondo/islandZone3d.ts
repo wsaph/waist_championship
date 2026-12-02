@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
 import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
 import { convertGroupToStylizedToon } from '@/engine/scene/toon_art_system';
-import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createTaekwondoIslandZone(
@@ -18,7 +17,7 @@ export function createTaekwondoIslandZone(
   );
   const dojangGroup = new THREE.Group();
   dojangGroup.position.copy(dojangPos);
-  dojangGroup.rotation.y = ov ? (ov.rotY ?? -1.92) : -Math.PI * 0.42;
+  dojangGroup.rotation.y = ov ? (ov.rotY ?? -0.35) : -Math.PI * 0.42;
   if (ov && (ov.scaleX || ov.scaleY || ov.scaleZ)) {
     dojangGroup.scale.set(ov.scaleX ?? 1, ov.scaleY ?? 1, ov.scaleZ ?? 1);
   }
@@ -140,8 +139,6 @@ export function createTaekwondoIslandZone(
   padStripe.position.set(1.35, 1.38, 0.95);
   dojangGroup.add(padStand, padBody, padStripe);
   convertGroupToStylizedToon(dojangGroup, { outline: true });
-
-  const actorShowcase = createIslandActorShowcaseController(dojangGroup, ctx.labelsContainer);
   ctx.scene.add(dojangGroup);
 
   const dojangTagEl = document.createElement('div');
@@ -151,11 +148,10 @@ export function createTaekwondoIslandZone(
       new THREE.Vector3(dojangPos.x, 1.9, dojangPos.z),
       new THREE.Vector3(dojangPos.x - 6.8, 5.4, dojangPos.z + 6.8)
     );
-    const liveTkd = ctx.getLiveLobby('taekwondo');
-    if (ctx.isNearZone('taekwondo') || liveTkd?.status === 'started') {
+    if (ctx.isNearZone('taekwondo')) {
       ctx.openGame({ gameId: 'taekwondo', isHost: false });
     } else if (ctx.getWalkingSpectatorId() !== null) {
-      ctx.walkSpectatorTo(new THREE.Vector3(dojangPos.x - 3.4, 0.2, dojangPos.z + 0.9));
+      ctx.walkSpectatorTo(new THREE.Vector3(dojangPos.x - 1.5, 0.2, dojangPos.z + 4.4));
     }
   };
   ctx.labelsContainer.appendChild(dojangTagEl);
@@ -168,24 +164,8 @@ export function createTaekwondoIslandZone(
     group: dojangGroup,
     position: dojangPos,
     proximityRadius: ov?.proximityRadius ?? 5.5,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
+    update: ({ camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveTkd = ctx.getLiveLobby('taekwondo');
-
-      actorShowcase.syncRoster(
-        liveTkd?.roster,
-        liveTkd ? `${liveTkd.status}` : '',
-        ctx.getPlayers(),
-        (slotEntry, idx) => {
-          const isLeft = idx === 0 || slotEntry.team === 'left';
-          return {
-            x: isLeft ? -0.95 : 0.95,
-            y: 0.34,
-            z: 0,
-            rotY: isLeft ? 0 : Math.PI,
-            scale: 0.8,
-          };
-        }
-      );
 
       const nextTagSig = liveTkd
         ? `${liveTkd.status}|${liveTkd.count}|${liveTkd.max}`
@@ -195,7 +175,7 @@ export function createTaekwondoIslandZone(
         if (liveTkd?.status === 'started') {
           dojangTagEl.innerHTML = `
             <div class="player-tag-pill player-tag-pill--live">
-              🔒 🥋 เทควันโด PvP<span class="tag-detail"> • ซ้อมเตะ / ดูคู่ดวล</span>
+              🔒 🥋 เทควันโด PvP<span class="tag-detail"> • กำลังดวล (ซ้อมเตะได้)</span>
             </div>
           `;
         } else if (liveTkd?.status === 'waiting') {
@@ -212,13 +192,6 @@ export function createTaekwondoIslandZone(
           `;
         }
       }
-
-      const actors = actorShowcase.getActors();
-      actors.forEach((act, ai) => {
-        const jump = Math.abs(Math.sin(elapsed * 6.2 + ai * 1.6)) * 0.45;
-        act.root.position.set(act.baseX, act.baseY + jump, act.baseZ);
-        act.charParts.mixer?.update(delta);
-      });
 
       if (tagLayout) {
         const isLive = Boolean(liveTkd && (liveTkd.status === 'started' || liveTkd.status === 'waiting'));
@@ -246,18 +219,8 @@ export function createTaekwondoIslandZone(
           tempVec: tempProj,
         });
       }
-
-      actorShowcase.projectLabels(
-        dojangPos,
-        camera,
-        viewportWidth,
-        viewportHeight,
-        2.15,
-        minVisibleY
-      );
     },
     dispose: () => {
-      actorShowcase.dispose();
       dojangTagEl.remove();
       ctx.scene.remove(dojangGroup);
       disposeObject3D(dojangGroup);

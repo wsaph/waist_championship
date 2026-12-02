@@ -31,11 +31,8 @@ export function SumoModalHost({
   if (isLocked && externalLobbyInfo) {
     return (
       <LockedArenaShowcaseModal
-        gameId="sumo"
         gameTitleTh="สังเวียนซูโม่ฮอกไกโด"
         lobby={externalLobbyInfo}
-        players={players}
-        qualityMode={qualityMode}
         onClose={onClose}
       />
     );

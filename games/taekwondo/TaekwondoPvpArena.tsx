@@ -549,14 +549,14 @@ export function TaekwondoPvpArena({
       const iv = setInterval(emitWait, 5000);
       return () => clearInterval(iv);
     }
-    if (connStatus === 'fighting' && (isBotMatch || mySide === 'p1')) {
+    if (connStatus === 'fighting' && !isBotMatch && mySide === 'p1') {
       const emitFight = () => {
         onLobbyBroadcastRef.current?.({
           roomCode: roomCode || 'DOJO',
           hostUserId: currentUserId || 0,
           hostName: p1Profile?.name || playerName,
           hostEmoji: p1Profile?.emoji || playerEmoji,
-          count: isBotMatch ? 1 : 2,
+          count: 2,
           max: 2,
           status: 'started',
           scoreLeft: Math.round(hpHud.p1),
@@ -578,7 +578,7 @@ export function TaekwondoPvpArena({
               name: p2Profile?.name || 'คู่ซ้อม AI',
               emoji: p2Profile?.emoji || '🤖',
               team: 'right',
-              isBot: isBotMatch,
+              isBot: false,
             },
           ],
         });
@@ -587,7 +587,7 @@ export function TaekwondoPvpArena({
       const iv = setInterval(emitFight, 4500);
       return () => clearInterval(iv);
     }
-    if (connStatus === 'finished' && (isBotMatch || mySide === 'p1')) {
+    if (connStatus === 'finished' && !isBotMatch && mySide === 'p1') {
       onLobbyBroadcastRef.current?.({
         roomCode: roomCode || 'DOJO',
         hostUserId: currentUserId || 0,

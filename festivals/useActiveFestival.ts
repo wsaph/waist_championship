@@ -1,7 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { preloadBgm, startBgm, stopBgm } from '@/engine/core/audio_manager';
+import {
+  DEFAULT_ISLAND_BGM_TRACK,
+  preloadBgm,
+  startBgm,
+  stopBgm,
+} from '@/engine/core/audio_manager';
 import { ensureFestivalBgmsRegistered, resolveActiveFestival } from './registry';
 import type {
   FestivalCameraFocusTarget,
@@ -318,7 +323,7 @@ export function useActiveFestival(
 
   useEffect(() => {
     if (!isMusicOn) return;
-    startBgm(activeBgmTrackId ?? 'arena');
+    startBgm(activeBgmTrackId ?? DEFAULT_ISLAND_BGM_TRACK);
   }, [activeBgmTrackId, isMusicOn]);
 
   const toggleFestivalMode = useCallback(() => {

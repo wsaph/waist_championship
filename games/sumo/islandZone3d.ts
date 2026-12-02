@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
 import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
 import { convertGroupToStylizedToon } from '@/engine/scene/toon_art_system';
-import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createSumoIslandZone(
@@ -18,7 +17,7 @@ export function createSumoIslandZone(
   );
   const sumoGroup = new THREE.Group();
   sumoGroup.position.copy(sumoPos);
-  sumoGroup.rotation.y = ov ? (ov.rotY ?? -1.78) : -Math.PI * 0.28;
+  sumoGroup.rotation.y = ov ? (ov.rotY ?? -0.52) : -Math.PI * 0.28;
   if (ov && (ov.scaleX || ov.scaleY || ov.scaleZ)) {
     sumoGroup.scale.set(ov.scaleX ?? 1, ov.scaleY ?? 1, ov.scaleZ ?? 1);
   }
@@ -187,8 +186,6 @@ export function createSumoIslandZone(
   teppoBand.position.set(1.95, 1.55, 1.85);
   sumoGroup.add(teppoPost, teppoBand);
   convertGroupToStylizedToon(sumoGroup, { outline: true });
-
-  const actorShowcase = createIslandActorShowcaseController(sumoGroup, ctx.labelsContainer);
   ctx.scene.add(sumoGroup);
 
   const sumoTagEl = document.createElement('div');
@@ -199,7 +196,10 @@ export function createSumoIslandZone(
       new THREE.Vector3(sumoPos.x - 5.2, 5.8, sumoPos.z + 8.6)
     );
     const liveSumo = ctx.getLiveLobby('sumo');
-    if (ctx.isNearZone('sumo') || liveSumo?.status === 'started') {
+    if (liveSumo?.status === 'started') {
+      return;
+    }
+    if (ctx.isNearZone('sumo')) {
       ctx.openGame({ gameId: 'sumo', isHost: false });
     } else if (ctx.getWalkingSpectatorId() !== null) {
       ctx.walkSpectatorTo(new THREE.Vector3(sumoPos.x - 2.6, 0.2, sumoPos.z + 2.4));
@@ -215,24 +215,8 @@ export function createSumoIslandZone(
     group: sumoGroup,
     position: sumoPos,
     proximityRadius: ov?.proximityRadius ?? 5.8,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
+    update: ({ camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveSumo = ctx.getLiveLobby('sumo');
-
-      actorShowcase.syncRoster(
-        liveSumo?.roster,
-        liveSumo ? `${liveSumo.status}` : '',
-        ctx.getPlayers(),
-        (slotEntry, idx) => {
-          const isLeft = idx === 0 || slotEntry.team === 'left';
-          return {
-            x: isLeft ? -0.95 : 0.95,
-            y: 0.5,
-            z: 0,
-            rotY: isLeft ? 0 : Math.PI,
-            scale: 0.85,
-          };
-        }
-      );
 
       const nextTagSig = liveSumo
         ? `${liveSumo.status}|${liveSumo.count}|${liveSumo.max}|${liveSumo.scoreLeft ?? 0}|${liveSumo.scoreRight ?? 0}`
@@ -242,7 +226,7 @@ export function createSumoIslandZone(
         if (liveSumo?.status === 'started') {
           sumoTagEl.innerHTML = `
             <div class="player-tag-pill player-tag-pill--live">
-              🔒 🏯 ซูโม่ ${liveSumo.scoreLeft ?? 0}:${liveSumo.scoreRight ?? 0}<span class="tag-detail"> • คลิกดูประลอง!</span>
+              🔒 🏯 ซูโม่ ${liveSumo.scoreLeft ?? 0}:${liveSumo.scoreRight ?? 0}<span class="tag-detail"> • กำลังประลอง</span>
             </div>
           `;
         } else if (liveSumo?.status === 'waiting') {
@@ -259,17 +243,6 @@ export function createSumoIslandZone(
           `;
         }
       }
-
-      const actors = actorShowcase.getActors();
-      actors.forEach((act, ai) => {
-        const clash =
-          liveSumo?.status === 'started'
-            ? Math.sin(elapsed * 6.5) * (act.team === 'left' ? 0.25 : -0.25)
-            : 0;
-        const stomp = Math.abs(Math.sin(elapsed * 4.5 + ai)) * 0.14;
-        act.root.position.set(act.baseX + clash, act.baseY + stomp, act.baseZ);
-        act.charParts.mixer?.update(delta);
-      });
 
       if (tagLayout) {
         const isLive = Boolean(liveSumo && (liveSumo.status === 'started' || liveSumo.status === 'waiting'));
@@ -297,18 +270,8 @@ export function createSumoIslandZone(
           tempVec: tempProj,
         });
       }
-
-      actorShowcase.projectLabels(
-        sumoPos,
-        camera,
-        viewportWidth,
-        viewportHeight,
-        2.2,
-        minVisibleY
-      );
     },
     dispose: () => {
-      actorShowcase.dispose();
       sumoTagEl.remove();
       ctx.scene.remove(sumoGroup);
       disposeObject3D(sumoGroup);

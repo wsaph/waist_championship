@@ -22,6 +22,8 @@ import {
   buildGhibliForSaleSignMesh,
   buildGhibliHouseExteriorMesh,
   buildPorchLanternMesh,
+  buildScenicLuxuryHouseMesh,
+  SCENIC_TOWN_HOUSES,
 } from '@/engine/entities/village_house_mesh';
 import {
   computeVillageTotalPlotCount,
@@ -29,7 +31,10 @@ import {
   getHouseThemeDef,
   getHouseTierDef,
   getRotatedFootprint,
+  getSouthLuxuryHouseByPlot,
   getVacantPlotMeta,
+  isSouthLuxuryPlotIndex,
+  SOUTH_LUXURY_HOUSES,
   type HousePlacementRecord,
   type HouseTierLevel,
   type PublicIslandHouse,
@@ -85,6 +90,8 @@ export interface IslandVillageContext {
   onsenCenter: { x: number; z: number };
   sportsPlazaX: number;
   trackStartX: number;
+  /** When true (Hokkaido Ring-Road island), mounts the 4 Scenic Luxury Villas (plotIndex 100..103) into the buyable/ownable village system */
+  includeSouthLuxury?: boolean;
   onSelectHouse: (house: PublicIslandHouse, doorPos: THREE.Vector3) => void;
   onSelectVacantPlot?: (
     plotIndex: number,
@@ -119,15 +126,17 @@ function getTierHalfExtents(tier: HouseTierLevel): { halfW: number; halfD: numbe
   return { halfW: 4.75, halfD: 4.0 };
 }
 
-export const VILLAGE_ROW_START_X = -2.0;
-export const VILLAGE_ROW_BASE_Z = -36.0;
-export const VILLAGE_COL_SPACING_X = 14.2;
-export const VILLAGE_ROW_SPACING_Z = 15.5;
+export const VILLAGE_ROW_START_X = -2.2;
+export const VILLAGE_ROW_BASE_Z = -36.5;
+export const VILLAGE_COL_SPACING_X = 13.4;
+export const VILLAGE_ROW_SPACING_Z = 16.0;
 export const VILLAGE_SLOTS_PER_ROW = 5;
+/** Organic alternating front/back depth offsets so the North Village reads like a living street instead of a rigid row. */
+export const VILLAGE_COL_Z_STAGGER: readonly number[] = [1.8, -2.2, 1.6, -2.2, 1.0];
 
 /**
- * Deterministically arranges purchased player houses along the North Village Row
- * starting at X = +3.0 (+3, +14, +25, +36, +47) at Z = -35.0 (row 2+ steps north by -12.0).
+ * Deterministically arranges purchased player houses along the staggered North Village Row
+ * (5 columns from X = -2.2 to +51.4, leaving room for the NE Cliff Villa Quarter, row 2+ steps north by -16.0).
  */
 export function computeNorthVillagePlotPositions(params: {
   houses: readonly PublicIslandHouse[];
@@ -148,7 +157,8 @@ export function computeNorthVillagePlotPositions(params: {
     const rowIdx = Math.floor(idx / perRow);
     const colIdx = idx % perRow;
     const x = rowStartX + colIdx * spacingX;
-    const z = baseRowZ - rowIdx * rowSpacingZ;
+    const zStagger = VILLAGE_COL_Z_STAGGER[colIdx] ?? 0;
+    const z = baseRowZ - rowIdx * rowSpacingZ + zStagger;
 
     const { halfW, halfD } = getTierHalfExtents(house.tier);
     const doorPos = { x, z: z + halfD + 2.2 };
@@ -176,7 +186,7 @@ export function computeNorthVillagePlotPositions(params: {
  * Computes the full Sims-style North Village neighborhood grid containing both
  * purchased player houses (at their chosen plotIndex) and pre-placed FOR SALE
  * ready-built cabins (#1–#2) + fenced empty land lots (#3+) that auto-expand.
- * 5 houses per row: X = +3, +14, +25, +36, +47 at Z = -35.0 (row 2+ at -47.0, -59.0...).
+ * 5 organically staggered houses per row from X = -2.2 to +51.4 (row 2+ steps north by -16.0).
  */
 export function computeNorthVillageSlotLayouts(params: {
   houses: readonly PublicIslandHouse[];
@@ -192,11 +202,12 @@ export function computeNorthVillageSlotLayouts(params: {
   const baseRowZ = VILLAGE_ROW_BASE_Z;
   const rowSpacingZ = VILLAGE_ROW_SPACING_Z;
 
-  // Map owned houses deterministically by plotIndex (deduplicating any legacy collisions)
+  // Map owned standard North Village houses by plotIndex (strictly ignoring luxury villa plotIndex 100..103)
   const houseByPlot = new Map<number, PublicIslandHouse>();
   const overflowHouses: PublicIslandHouse[] = [];
   for (const h of houses) {
     const idx = Number(h.plotIndex);
+    if (isSouthLuxuryPlotIndex(idx)) continue;
     if (Number.isInteger(idx) && idx >= 0 && !houseByPlot.has(idx)) {
       houseByPlot.set(idx, h);
     } else {
@@ -216,7 +227,8 @@ export function computeNorthVillageSlotLayouts(params: {
     const rowIdx = Math.floor(plotIdx / perRow);
     const colIdx = plotIdx % perRow;
     const x = rowStartX + colIdx * spacingX;
-    const z = baseRowZ - rowIdx * rowSpacingZ;
+    const zStagger = VILLAGE_COL_Z_STAGGER[colIdx] ?? 0;
+    const z = baseRowZ - rowIdx * rowSpacingZ + zStagger;
     const owned = houseByPlot.get(plotIdx) ?? null;
 
     if (owned) {
@@ -272,7 +284,71 @@ export function computeNorthVillageSlotLayouts(params: {
 }
 
 /**
- * Computes the required north island half-depth (default 56, expanding +16 per extra village row > 1)
+ * Computes the 4 Hero-Scale Scenic Luxury Villa slots (plotIndex 100..103:
+ * Windmill Bakery, Japanese Ryokan, Nordic Stargazer Tower & Alpine Conservatory)
+ * so players can walk right up to buy, enter, decorate, or visit each luxury villa directly.
+ */
+export function computeSouthLuxurySlotLayouts(
+  houses: readonly PublicIslandHouse[]
+): VillageSlotLayout[] {
+  const houseByPlot = new Map<number, PublicIslandHouse>();
+  for (const h of houses) {
+    const idx = Number(h.plotIndex);
+    if (isSouthLuxuryPlotIndex(idx) && !houseByPlot.has(idx)) {
+      houseByPlot.set(idx, h);
+    }
+  }
+
+  return SOUTH_LUXURY_HOUSES.map((def) => {
+    const owned = houseByPlot.get(def.plotIndex) ?? null;
+    if (owned) {
+      return {
+        plotIndex: def.plotIndex,
+        status: 'owned',
+        house: owned,
+        position: { x: def.x, y: 0, z: def.z },
+        doorPos: { x: def.doorPos.x, z: def.doorPos.z },
+        halfW: def.halfW,
+        halfD: def.halfD,
+        obstacle: {
+          id: def.id,
+          kind: 'box',
+          cx: def.x,
+          cz: def.z,
+          halfW: def.halfW,
+          halfD: def.halfD,
+          rotY: def.rotY,
+          label: owned.houseName || def.label,
+        },
+      };
+    }
+    return {
+      plotIndex: def.plotIndex,
+      status: 'vacant',
+      house: null,
+      vacantKind: 'south_luxury',
+      vacantRoofColor: def.defaultRoofColor,
+      vacantWallColor: def.defaultWallColor,
+      position: { x: def.x, y: 0, z: def.z },
+      doorPos: { x: def.doorPos.x, z: def.doorPos.z },
+      halfW: def.halfW,
+      halfD: def.halfD,
+      obstacle: {
+        id: def.id,
+        kind: 'box',
+        cx: def.x,
+        cz: def.z,
+        halfW: def.halfW,
+        halfD: def.halfD,
+        rotY: def.rotY,
+        label: def.label,
+      },
+    };
+  });
+}
+
+/**
+ * Computes the required north island half-depth (default 56, expanding +18 per extra village row > 1)
  * and keeps north pine/gazebo buffer cleanly behind the northernmost house row.
  */
 export function computeDynamicNorthEdgeMetrics(
@@ -286,16 +362,15 @@ export function computeDynamicNorthEdgeMetrics(
   northHalfD: number;
 } {
   let minBackZ = VILLAGE_ROW_BASE_Z - 5.25;
-  let minCenterZ = VILLAGE_ROW_BASE_Z;
+  let maxRowIdx = 0;
   for (const s of slots) {
+    if (isSouthLuxuryPlotIndex(s.plotIndex)) continue;
     const backZ = s.position.z - s.halfD;
     if (backZ < minBackZ) minBackZ = backZ;
-    if (s.position.z < minCenterZ) minCenterZ = s.position.z;
+    const rIdx = Math.floor(Math.max(0, s.plotIndex) / VILLAGE_SLOTS_PER_ROW);
+    if (rIdx > maxRowIdx) maxRowIdx = rIdx;
   }
-  const rowCount = Math.max(
-    1,
-    Math.round((VILLAGE_ROW_BASE_Z - minCenterZ) / VILLAGE_ROW_SPACING_Z) + 1
-  );
+  const rowCount = Math.max(1, maxRowIdx + 1);
   // Base island north half-depth = 56; each extra village row (> 1) expands north edge -Z by 18 units
   const northHalfD = baseHalfD + Math.max(0, rowCount - 1) * 18;
   const northPineZ = -(northHalfD - 6.0);
@@ -834,12 +909,17 @@ export function createIslandVillageController(
   ctx: IslandVillageContext
 ): IslandVillageController {
   const group = new THREE.Group();
-  const slots = computeNorthVillageSlotLayouts({
+  const northSlots = computeNorthVillageSlotLayouts({
     houses: ctx.houses,
     onsenCenter: ctx.onsenCenter,
     sportsPlazaX: ctx.sportsPlazaX,
     trackStartX: ctx.trackStartX,
   });
+  const luxurySlots = ctx.includeSouthLuxury
+    ? computeSouthLuxurySlotLayouts(ctx.houses)
+    : [];
+  const slots: VillageSlotLayout[] = [...northSlots, ...luxurySlots];
+
   const ownedPlots: VillagePlotLayout[] = slots
     .filter((s): s is VillageSlotLayout & { house: PublicIslandHouse } => s.status === 'owned' && s.house !== null)
     .map((s) => ({
@@ -855,21 +935,84 @@ export function createIslandVillageController(
     slot: VillageSlotLayout;
     slotGroup: THREE.Group;
     smokePuffs: THREE.Mesh[];
+    scenicSmokePuffs: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }>;
+    windmillSails: THREE.Object3D[];
+    swayingLanterns: THREE.Object3D[];
     glowAccent: THREE.Mesh | null;
     tagEl: HTMLElement;
     tagHeight: number;
   }> = [];
 
+  const coinSvg = `<svg viewBox="0 0 32 32" width="12" height="12" fill="none" style="display:inline-block;vertical-align:-0.16em;margin-left:2px" aria-hidden="true"><circle cx="16" cy="16" r="14.2" fill="#facc15" stroke="#78350f" stroke-width="2.4"/><circle cx="16" cy="16" r="10.2" fill="#f59e0b" stroke="#b45309" stroke-width="1.4"/><path d="M16 9.3L17.9 14.1L22.7 16L17.9 17.9L16 22.7L14.1 17.9L9.3 16L14.1 14.1Z" fill="#fffbeb" stroke="#92400e" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
+
   for (const slot of slots) {
     let slotGroup: THREE.Group;
     let smokePuffs: THREE.Mesh[] = [];
+    let scenicSmokePuffs: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }> = [];
+    let windmillSails: THREE.Object3D[] = [];
+    let swayingLanterns: THREE.Object3D[] = [];
     let glowAccent: THREE.Mesh | null = null;
     let tagHeight = 4.55;
 
     const tagEl = document.createElement('div');
     tagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
 
-    if (slot.status === 'owned' && slot.house) {
+    const luxuryDef = isSouthLuxuryPlotIndex(slot.plotIndex)
+      ? getSouthLuxuryHouseByPlot(slot.plotIndex)
+      : null;
+
+    if (luxuryDef) {
+      const meshSpec =
+        SCENIC_TOWN_HOUSES.find((s) => s.plotIndex === luxuryDef.plotIndex) ?? {
+          plotIndex: luxuryDef.plotIndex,
+          id: luxuryDef.id,
+          style: luxuryDef.style,
+          label: luxuryDef.label,
+          price: luxuryDef.price,
+          x: luxuryDef.x,
+          z: luxuryDef.z,
+          rotY: luxuryDef.rotY,
+          halfW: luxuryDef.halfW,
+          halfD: luxuryDef.halfD,
+          doorPos: luxuryDef.doorPos,
+        };
+      const isVacant = slot.status !== 'owned' || !slot.house;
+      const builtLuxury = buildScenicLuxuryHouseMesh(meshSpec, { forSale: isVacant });
+      slotGroup = builtLuxury.group;
+      scenicSmokePuffs = builtLuxury.smokePuffs;
+      windmillSails = builtLuxury.windmillSails;
+      swayingLanterns = builtLuxury.swayingLanterns;
+      tagHeight = luxuryDef.style === 'nordic_tower' ? 15.6 : 12.4;
+
+      if (!isVacant && slot.house) {
+        const ownedHouse = slot.house;
+        tagEl.onclick = () => {
+          ctx.onSelectHouse(
+            ownedHouse,
+            new THREE.Vector3(slot.doorPos.x, 0.2, slot.doorPos.z)
+          );
+        };
+        const displayName = ownedHouse.houseName || ownedHouse.ownerName;
+        tagEl.innerHTML = `
+          <div class="player-tag-pill">
+            ${luxuryDef.icon} <span class="max-w-[104px] truncate">${escapeHtmlSafe(displayName)}</span><span class="tag-detail text-[#9a5b13]">• Lv.3 ${ownedHouse.ownerEmoji}</span>
+          </div>
+        `;
+      } else {
+        tagEl.onclick = () => {
+          ctx.onSelectVacantPlot?.(
+            slot.plotIndex,
+            'south_luxury',
+            new THREE.Vector3(slot.doorPos.x, 0.2, slot.doorPos.z)
+          );
+        };
+        tagEl.innerHTML = `
+          <div class="player-tag-pill player-tag-pill--mini">
+            ${luxuryDef.icon} ${escapeHtmlSafe(luxuryDef.shortLabel)}<span class="tag-detail text-[#9a5b13]"> • ${luxuryDef.price.toLocaleString()}${coinSvg}</span>
+          </div>
+        `;
+      }
+    } else if (slot.status === 'owned' && slot.house) {
       const ownedHouse = slot.house;
       const built = buildGhibliHouseExteriorMesh(
         ownedHouse.tier,
@@ -927,7 +1070,7 @@ export function createIslandVillageController(
       const starterPrice = getHouseTierDef(1).cost.toLocaleString();
       tagEl.innerHTML = `
         <div class="player-tag-pill player-tag-pill--mini">
-          🏡 แปลง #${plotNo}<span class="tag-detail text-[#9a5b13]"> • ${starterPrice} 🪙</span>
+          🏡 แปลง #${plotNo}<span class="tag-detail text-[#9a5b13]"> • ${starterPrice}${coinSvg}</span>
         </div>
       `;
     }
@@ -950,6 +1093,9 @@ export function createIslandVillageController(
       slot,
       slotGroup,
       smokePuffs,
+      scenicSmokePuffs,
+      windmillSails,
+      swayingLanterns,
       glowAccent,
       tagEl,
       tagHeight,
@@ -979,7 +1125,7 @@ export function createIslandVillageController(
 
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
-        // Animate chimney smoke puffs
+        // Animate standard house chimney smoke puffs
         for (const puff of entry.smokePuffs) {
           const cycle = (elapsed * 0.45 + Number(puff.userData.phase || 0)) % 1;
           puff.position.set(
@@ -990,6 +1136,23 @@ export function createIslandVillageController(
           const s = 0.65 + cycle * 0.9;
           puff.scale.setScalar(s);
           (puff.material as THREE.MeshBasicMaterial).opacity = (1 - cycle) * 0.55;
+        }
+        // Animate luxury villa windmill sails, swaying red lanterns & curling chimney smoke
+        for (let wi = 0; wi < entry.windmillSails.length; wi++) {
+          entry.windmillSails[wi].rotation.z = -elapsed * 0.72 + wi;
+        }
+        for (let li = 0; li < entry.swayingLanterns.length; li++) {
+          entry.swayingLanterns[li].rotation.z = Math.sin(elapsed * 2.1 + li * 1.4) * 0.09;
+        }
+        for (let si = 0; si < entry.scenicSmokePuffs.length; si++) {
+          const sp = entry.scenicSmokePuffs[si];
+          const cyc = (elapsed * 0.34 + sp.phase) % 1;
+          sp.mesh.position.set(
+            sp.baseX + Math.sin(elapsed * 1.1 + sp.phase * 5) * 0.14 * cyc,
+            sp.baseY + cyc * 1.35,
+            sp.baseZ + Math.cos(elapsed * 0.9 + sp.phase * 4) * 0.1 * cyc
+          );
+          sp.mesh.scale.setScalar(0.14 + cyc * 0.24);
         }
         if (entry.glowAccent) {
           entry.glowAccent.rotation.y = elapsed * 1.6 + i;

@@ -27,6 +27,14 @@ export interface ObstacleCircle {
 
 export type IslandObstacle = ObstacleBox | ObstacleCircle;
 
+export interface WalkRect {
+  id?: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface WalkBounds {
   minX: number;
   maxX: number;
@@ -34,6 +42,8 @@ export interface WalkBounds {
   maxZ: number;
   /** Optional rounded corner radius for organic rounded-rectangle islands. */
   cornerRadius?: number;
+  /** Optional walkable rectangular extensions protruding outside the main shore (e.g. wooden piers & south terrace). */
+  extensions?: readonly WalkRect[];
 }
 
 export interface WalkStepInput {
@@ -92,10 +102,7 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-/**
- * Clamps a 2D point (x, z) smoothly inside a rectangular or rounded-rectangle WalkBounds.
- */
-export function clampPointToRoundedBounds(
+function clampPointToRoundedCore(
   x: number,
   z: number,
   bounds: WalkBounds
@@ -136,6 +143,161 @@ export function clampPointToRoundedBounds(
   }
 
   return { x: cx + lx, z: cz + lz, clamped };
+}
+
+/**
+ * Clamps a 2D point (x, z) smoothly inside a rectangular or rounded-rectangle WalkBounds
+ * unioned with any optional walkable pier/terrace extensions.
+ */
+export function clampPointToRoundedBounds(
+  x: number,
+  z: number,
+  bounds: WalkBounds
+): { x: number; z: number; clamped: boolean } {
+  const core = clampPointToRoundedCore(x, z, bounds);
+  if (!core.clamped) return core;
+
+  const exts = bounds.extensions;
+  if (!exts || exts.length === 0) return core;
+
+  let bestX = core.x;
+  let bestZ = core.z;
+  let bestDistSq = (core.x - x) * (core.x - x) + (core.z - z) * (core.z - z);
+
+  for (let i = 0; i < exts.length; i++) {
+    const ext = exts[i];
+    const ex = clamp(x, ext.minX, ext.maxX);
+    const ez = clamp(z, ext.minZ, ext.maxZ);
+    if (ex === x && ez === z) {
+      return { x, z, clamped: false };
+    }
+    const dSq = (ex - x) * (ex - x) + (ez - z) * (ez - z);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestX = ex;
+      bestZ = ez;
+    }
+  }
+
+  return { x: bestX, z: bestZ, clamped: true };
+}
+
+export interface FishingPierZone {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  castDirX: number;
+  castDirZ: number;
+}
+
+/**
+ * Evaluates whether a player at (x, z) can fish — supporting BOTH wooden fishing piers /
+ * south ocean overlook terrace AND the entire rounded island coastline.
+ */
+export function evaluateIslandShoreAndPierFishing(
+  x: number,
+  z: number,
+  outerIslandBounds: WalkBounds,
+  piers: readonly FishingPierZone[] = [],
+  shoreThreshold = 3.8
+): { nearOcean: boolean; normalX: number; normalZ: number; pierId: string | null } {
+  for (let i = 0; i < piers.length; i++) {
+    const p = piers[i];
+    if (x >= p.minX - 0.4 && x <= p.maxX + 0.4 && z >= p.minZ - 0.4 && z <= p.maxZ + 0.4) {
+      // Trigger fishing as soon as the player steps onto the ocean-facing outer half of the pier/terrace
+      const onWestOuter = p.castDirX < 0 && x <= p.maxX - 2.0;
+      const onEastOuter = p.castDirX > 0 && x >= p.minX + 2.0;
+      const onSouthOuter = p.castDirZ > 0 && z >= p.maxZ - 4.8;
+      if (onWestOuter || onEastOuter || onSouthOuter) {
+        return {
+          nearOcean: true,
+          normalX: p.castDirX,
+          normalZ: p.castDirZ,
+          pierId: p.id,
+        };
+      }
+    }
+  }
+  const shore = computeDistanceToRoundedShore(x, z, outerIslandBounds);
+  return {
+    nearOcean: shore.dist <= shoreThreshold,
+    normalX: shore.normalX,
+    normalZ: shore.normalZ,
+    pierId: null,
+  };
+}
+
+/**
+ * Builds selective solid 2D colliders for the Sumo Dohyo's 4 roof pillars and the Taekwondo
+ * Dojang's back wall & front pillars while leaving both court floors completely open/walkable
+ * so proximity game triggers work cleanly without walking through walls at street level.
+ */
+export function buildSportsZoneStructureObstacles(spec: {
+  sumo?: { x: number; z: number; rotY: number; scaleX: number; scaleZ: number };
+  taekwondo?: { x: number; z: number; rotY: number; scaleX: number; scaleZ: number };
+}): IslandObstacle[] {
+  const out: IslandObstacle[] = [];
+
+  if (spec.sumo) {
+    const { x, z, rotY, scaleX, scaleZ } = spec.sumo;
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    const localPillars: ReadonlyArray<[number, number]> = [
+      [-2.35, -2.25],
+      [2.35, -2.25],
+      [-2.35, 2.25],
+      [2.35, 2.25],
+    ];
+    localPillars.forEach(([lx, lz], idx) => {
+      const sx = lx * scaleX;
+      const sz = lz * scaleZ;
+      const wx = x + sx * cosR + sz * sinR;
+      const wz = z - sx * sinR + sz * cosR;
+      out.push({
+        id: `sports_sumo_pillar_${idx}`,
+        kind: 'circle',
+        cx: wx,
+        cz: wz,
+        radius: 0.45,
+        label: 'เสาสนามซูโม่',
+      });
+    });
+  }
+
+  if (spec.taekwondo) {
+    const { x, z, rotY, scaleX, scaleZ } = spec.taekwondo;
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    // Back solid wall at local (0, -1.9), width 4.6 * scaleX, depth 0.35 * scaleZ
+    const backLz = -1.9 * scaleZ;
+    out.push({
+      id: 'sports_tkd_back_wall',
+      kind: 'box',
+      cx: x + backLz * sinR,
+      cz: z + backLz * cosR,
+      halfW: 2.35 * scaleX,
+      halfD: 0.32 * scaleZ,
+      rotY,
+      label: 'ผนังโดจังเทควันโด',
+    });
+    // 2 front corner pillars at local (±2.25, +1.85)
+    ([-2.25, 2.25] as const).forEach((lx, idx) => {
+      const sx = lx * scaleX;
+      const sz = 1.85 * scaleZ;
+      out.push({
+        id: `sports_tkd_pillar_${idx}`,
+        kind: 'circle',
+        cx: x + sx * cosR + sz * sinR,
+        cz: z - sx * sinR + sz * cosR,
+        radius: 0.42,
+        label: 'เสาโดจังเทควันโด',
+      });
+    });
+  }
+
+  return out;
 }
 
 /**
@@ -498,8 +660,9 @@ export interface TownHangoutSpot {
 
 /**
  * 36 curated, obstacle-free scenic hangout spots strictly interleaved across ALL 7 districts
- * & ALL 4 quadrants of the 164 × 112 Hokkaido Hero-Scale Living Town (North Village, 2-Tier Onsen,
- * Sapporo Food Market, South Lifestyle Square, South Luxury House Boulevard, East Grand Sports Park,
+ * & ALL 4 quadrants of the 164 × 112 Hokkaido Hero-Scale Living Town (Staggered North Village,
+ * 2-Tier Onsen, NE Cliff Villa Quarter + NE Pier, Sapporo Food Market + West Pier,
+ * South Semi-Circular Fountain Plaza on X=0 with SW/SE wings, East Grand Sports Park,
  * NW Lighthouse Summit, Track Promenades & Coastal Walks) so characters NEVER clump together.
  */
 export const HOKKAIDO_TOWN_HANGOUT_SPOTS: readonly TownHangoutSpot[] = [
@@ -507,47 +670,47 @@ export const HOKKAIDO_TOWN_HANGOUT_SPOTS: readonly TownHangoutSpot[] = [
   { x: -46.0, z: -3.5, facingY: 2.95, zone: 'food_market' },     // West: Sapporo Food Market apron
   { x: 58.5, z: -7.8, facingY: -1.57, zone: 'sports_park' },     // East: Ice Monument north terrace
   { x: -14.5, z: -26.5, facingY: -1.57, zone: 'north_village' }, // North: Real Estate & Village plaza
-  { x: 20.0, z: 26.8, facingY: -1.57, zone: 'south_plaza' },     // South-East: In front of Ryokan Luxury House
+  { x: 17.5, z: 36.8, facingY: -0.9, zone: 'south_plaza' },      // South-East: In front of 3/4 Windmill Bakery
   { x: -33.0, z: -25.2, facingY: 1.57, zone: 'onsen' },          // North-West: 2-Tier Onsen terrace
-  { x: -46.5, z: 22.8, facingY: -1.35, zone: 'south_plaza' },    // South-West: Pet Café front promenade
-  { x: 44.5, z: -26.2, facingY: -1.57, zone: 'north_village' },  // North-East: North Village Street east
+  { x: -42.5, z: 23.2, facingY: -1.35, zone: 'south_plaza' },    // South-West: Pet Café front promenade
+  { x: 61.0, z: -33.0, facingY: -0.62, zone: 'north_village' },  // NE Cliff Villa: In front of Nordic Tower
   { x: 58.5, z: 14.5, facingY: 1.57, zone: 'sports_park' },      // East-South: Between Sumo & Taekwondo
   { x: -60.2, z: -35.8, facingY: -0.72, zone: 'coastal' },       // Far NW: Lighthouse Cape summit lookout
-  { x: -8.0, z: 24.5, facingY: -1.57, zone: 'south_plaza' },     // South-Center: Grand Winter Fountain plaza
-  { x: 47.0, z: 26.8, facingY: -1.57, zone: 'south_plaza' },     // Far SE: In front of Alpine Conservatory House
-  { x: 16.5, z: -26.2, facingY: -1.57, zone: 'north_village' },  // North-Mid: North Village Street center
+  { x: 0.0, z: 28.0, facingY: -1.57, zone: 'south_plaza' },      // South-Center: Centered Grand Winter Fountain plaza (X=0)
+  { x: 35.0, z: 38.8, facingY: -0.85, zone: 'south_plaza' },     // Far SE: In front of 3/4 Japanese Ryokan
+  { x: 16.5, z: -26.2, facingY: -1.57, zone: 'north_village' },  // North-Mid: Winding North Village Street
 
   // Wave 2 (Spots 12–23): fills second scenic layer across every district
-  { x: -35.0, z: 25.0, facingY: -1.57, zone: 'south_plaza' },    // SW: Fortune Pavilion forecourt
+  { x: -31.5, z: 25.0, facingY: -1.57, zone: 'south_plaza' },    // SW: Fortune Pavilion forecourt
   { x: 66.8, z: 1.5, facingY: 3.05, zone: 'sports_park' },       // Far East: Ice Monument east side
   { x: -47.0, z: 4.5, facingY: 2.65, zone: 'food_market' },      // West: Food Market dining deck south
-  { x: 6.5, z: 26.8, facingY: -1.57, zone: 'south_plaza' },      // South: In front of Windmill Bakery House
+  { x: 64.0, z: -22.8, facingY: -0.82, zone: 'north_village' },  // NE Cliff Villa: Alpine Conservatory forecourt
   { x: -13.5, z: -11.8, facingY: -1.57, zone: 'track_side' },    // Track North-West cheering promenade
-  { x: 33.5, z: 26.8, facingY: -1.57, zone: 'south_plaza' },     // SE: In front of Nordic Tower House
-  { x: -22.0, z: 25.2, facingY: -1.57, zone: 'south_plaza' },    // SW-Center: Quest Board plaza
+  { x: 84.5, z: -24.0, facingY: 0, zone: 'coastal' },            // NE Fishing Pier ocean deck!
+  { x: -19.0, z: 24.5, facingY: -1.57, zone: 'south_plaza' },    // SW-Center: Quest Board plaza
   { x: 47.5, z: -6.5, facingY: -0.52, zone: 'sports_park' },     // East: Sports Courtyard west
   { x: 2.5, z: -26.0, facingY: -1.57, zone: 'north_village' },   // North: Village Plot #0 lane
   { x: 14.5, z: 11.8, facingY: 1.57, zone: 'track_side' },       // Track South-East cheering promenade
-  { x: -35.5, z: -15.5, facingY: 0.25, zone: 'coastal' },        // West Ring Road scenic curve north
+  { x: -84.5, z: 5.5, facingY: Math.PI, zone: 'coastal' },       // West Fishing Pier ocean deck!
   { x: 34.5, z: -5.8, facingY: -2.4, zone: 'sports_park' },      // Finishers Podium north cheer spot
 
   // Wave 3 (Spots 24–35): outer coastal promenades, deep market & inner ring
   { x: -52.0, z: -5.5, facingY: 3.14, zone: 'food_market' },     // Far West: Ramen Hall wooden deck
   { x: 30.5, z: -25.8, facingY: -1.57, zone: 'north_village' },  // North: Village Plot #2-#3 lane
-  { x: -24.0, z: 41.0, facingY: 1.57, zone: 'coastal' },         // South coastal walk behind Quest
+  { x: -14.5, z: 40.5, facingY: 1.57, zone: 'coastal' },         // South Semi-Circular Plaza SW rim
   { x: 43.5, z: 7.2, facingY: -0.35, zone: 'sports_park' },      // East Sports Courtyard SW entry
-  { x: 1.5, z: 43.0, facingY: 1.57, zone: 'coastal' },           // South coastal walk near Fountain
+  { x: 0.0, z: 51.5, facingY: -1.57, zone: 'coastal' },          // South Fountain Ocean Overlook Terrace!
   { x: -38.5, z: 14.5, facingY: -0.35, zone: 'coastal' },        // West Ring Road south curve
   { x: -25.5, z: -18.5, facingY: -1.2, zone: 'onsen' },          // North-West Ring Road near Onsen
   { x: 15.5, z: -11.8, facingY: -1.57, zone: 'track_side' },     // Track North-East cheering promenade
   { x: 34.5, z: 5.8, facingY: 2.4, zone: 'sports_park' },        // Finishers Podium south cheer spot
-  { x: 56.5, z: -25.8, facingY: -2.2, zone: 'north_village' },   // Far NE: North Village Street end
+  { x: 51.0, z: -26.2, facingY: -2.0, zone: 'north_village' },   // Far NE: Winding Village Street east
   { x: -16.0, z: 11.8, facingY: 1.57, zone: 'track_side' },      // Track South-West cheering promenade
-  { x: 26.8, z: 42.5, facingY: 1.57, zone: 'coastal' },          // South coastal walk behind Luxury Houses
+  { x: 14.5, z: 40.5, facingY: 1.57, zone: 'coastal' },          // South Semi-Circular Plaza SE rim
 ];
 
 export const ACTIVE_WALKER_DEFAULT_SPAWN = {
-  x: -2.0,
+  x: 0.0,
   z: 19.5,
   facingY: 1.57,
 } as const;

@@ -36,11 +36,8 @@ export function ShabuModalHost({
   if (isLocked && externalLobbyInfo) {
     return (
       <LockedArenaShowcaseModal
-        gameId="shabu"
         gameTitleTh="ปาร์ตี้ชาบู Co-op เสิร์ฟพี่ยาม"
         lobby={externalLobbyInfo}
-        players={players}
-        qualityMode={qualityMode}
         onClose={onClose}
       />
     );

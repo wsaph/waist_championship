@@ -43,6 +43,8 @@ export interface StylizedLightingPreset {
   oceanColor: string;
   oceanEmissive: string;
   cloudColor: string;
+  mountainColor: string;
+  mountainEmissive: string;
   showNightSky: boolean;
 }
 
@@ -58,12 +60,12 @@ export interface IslandShadowRigConfig {
 }
 
 export const ISLAND_SHADOW_RIG_DEFAULTS: Readonly<IslandShadowRigConfig> = {
-  left: -98,
-  right: 98,
-  top: 78,
-  bottom: -78,
+  left: -108,
+  right: 108,
+  top: 96,
+  bottom: -84,
   near: 10,
-  far: 260,
+  far: 270,
   bias: -0.0004,
   normalBias: 0.05,
 };
@@ -98,6 +100,8 @@ export const STYLIZED_LIGHTING_PRESETS: Readonly<Record<LightingPresetId, Styliz
     oceanColor: '#ffffff',
     oceanEmissive: '#359fd6',
     cloudColor: '#ffffff',
+    mountainColor: '#f5fbff',
+    mountainEmissive: '#2c547d',
     showNightSky: false,
   },
   golden: {
@@ -121,6 +125,8 @@ export const STYLIZED_LIGHTING_PRESETS: Readonly<Record<LightingPresetId, Styliz
     oceanColor: '#ffe8d1',
     oceanEmissive: '#4a7ea8',
     cloudColor: '#ffe4c4',
+    mountainColor: '#ffe0cc',
+    mountainEmissive: '#6a4457',
     showNightSky: false,
   },
   cozy_night: {
@@ -144,6 +150,8 @@ export const STYLIZED_LIGHTING_PRESETS: Readonly<Record<LightingPresetId, Styliz
     oceanColor: '#8cb4e6',
     oceanEmissive: '#1c3a6e',
     cloudColor: '#6482b8',
+    mountainColor: '#7693c4',
+    mountainEmissive: '#182b52',
     showNightSky: true,
   },
 };
@@ -291,6 +299,8 @@ export function resolveIslandLightingTarget(params: {
       oceanColor: oceanHexStr,
       oceanEmissive: oceanEmissiveStr,
       cloudColor: cloudHexStr,
+      mountainColor: festivalOverride.showNightSky ? '#647aa8' : '#e8f4ff',
+      mountainEmissive: festivalOverride.showNightSky ? '#122244' : '#2c547d',
       showNightSky: festivalOverride.showNightSky,
       weatherModifierApplied: false,
       isFestivalOverride: true,
@@ -350,6 +360,12 @@ export interface IslandLampHandle {
 export interface IslandLightingUpdateExtras {
   oceanMesh?: THREE.Mesh | null;
   cloudMat?: THREE.Material | null;
+  mountainMaterials?: {
+    inner: THREE.MeshLambertMaterial;
+    outer: THREE.MeshLambertMaterial;
+  } | null;
+  /** Smoothly multiplies FogExp2 density (e.g. 1.22 in street-level walk vs 1.0 in overview). */
+  fogDensityMultiplier?: number;
   otaruLamps?: readonly IslandLampHandle[];
   extraWarmMaterials?: ReadonlyArray<{
     material: THREE.MeshToonMaterial | THREE.MeshStandardMaterial;
@@ -376,6 +392,8 @@ interface LightingSnapshot {
   oceanColor: THREE.Color;
   oceanEmissive: THREE.Color;
   cloudColor: THREE.Color;
+  mountainColor: THREE.Color;
+  mountainEmissive: THREE.Color;
 }
 
 function snapshotFromTarget(t: ResolvedIslandLightingTarget): LightingSnapshot {
@@ -398,6 +416,8 @@ function snapshotFromTarget(t: ResolvedIslandLightingTarget): LightingSnapshot {
     oceanColor: new THREE.Color(t.oceanColor),
     oceanEmissive: new THREE.Color(t.oceanEmissive),
     cloudColor: new THREE.Color(t.cloudColor),
+    mountainColor: new THREE.Color(t.mountainColor),
+    mountainEmissive: new THREE.Color(t.mountainEmissive),
   };
 }
 
@@ -420,6 +440,8 @@ function copySnapshot(dst: LightingSnapshot, src: LightingSnapshot): void {
   dst.oceanColor.copy(src.oceanColor);
   dst.oceanEmissive.copy(src.oceanEmissive);
   dst.cloudColor.copy(src.cloudColor);
+  dst.mountainColor.copy(src.mountainColor);
+  dst.mountainEmissive.copy(src.mountainEmissive);
 }
 
 /**
@@ -445,6 +467,7 @@ export class IslandLightingController {
   private toSnap: LightingSnapshot;
   private curSnap: LightingSnapshot;
   private transitionElapsed = 0;
+  private currentFogMult = 1;
 
   constructor(opts: {
     scene: THREE.Scene;
@@ -584,6 +607,23 @@ export class IslandLightingController {
         .copy(this.fromSnap.oceanEmissive)
         .lerp(this.toSnap.oceanEmissive, t);
       this.curSnap.cloudColor.copy(this.fromSnap.cloudColor).lerp(this.toSnap.cloudColor, t);
+      this.curSnap.mountainColor
+        .copy(this.fromSnap.mountainColor)
+        .lerp(this.toSnap.mountainColor, t);
+      this.curSnap.mountainEmissive
+        .copy(this.fromSnap.mountainEmissive)
+        .lerp(this.toSnap.mountainEmissive, t);
+    }
+
+    const desiredFogMult =
+      typeof extras?.fogDensityMultiplier === 'number' && Number.isFinite(extras.fogDensityMultiplier)
+        ? Math.max(0.5, Math.min(2.5, extras.fogDensityMultiplier))
+        : 1;
+    if (safeDt > 0) {
+      const fogAlpha = 1 - Math.exp(-5.0 * safeDt);
+      this.currentFogMult = THREE.MathUtils.lerp(this.currentFogMult, desiredFogMult, fogAlpha);
+    } else {
+      this.currentFogMult = desiredFogMult;
     }
 
     this.applyCurrentSnapshot(animElapsedSec, extras);
@@ -615,7 +655,7 @@ export class IslandLightingController {
 
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(s.fogColor);
-      this.scene.fog.density = s.fogDensity;
+      this.scene.fog.density = s.fogDensity * this.currentFogMult;
     }
 
     if (this.skyDome) {
@@ -637,6 +677,13 @@ export class IslandLightingController {
     if (extras?.cloudMat) {
       const cMat = extras.cloudMat as THREE.MeshToonMaterial | THREE.MeshStandardMaterial;
       if (cMat?.color) cMat.color.copy(s.cloudColor);
+    }
+
+    if (extras?.mountainMaterials) {
+      extras.mountainMaterials.inner.color.copy(s.mountainColor);
+      extras.mountainMaterials.inner.emissive.copy(s.mountainEmissive);
+      extras.mountainMaterials.outer.color.copy(s.mountainColor).lerp(s.fogColor, 0.35);
+      extras.mountainMaterials.outer.emissive.copy(s.mountainEmissive);
     }
 
     // Sync all globally cached warm window/lantern materials + scene-local warm materials (0 PointLights)

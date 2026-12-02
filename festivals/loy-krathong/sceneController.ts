@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
+import { ISLAND_SEA_LEVEL_Y } from '@/engine/scene/toon_art_system';
+import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
 import {
   hideFloatingTag,
   projectAndPositionFloatingTag,
@@ -201,7 +203,8 @@ export function createLoyKrathongSceneController(
           (Math.sin(kx * 0.18 + elapsed * 1.9) + Math.cos(-kz * 0.21 + elapsed * 1.5)) *
           0.5 *
           0.16;
-        const ky = -0.39 + waveH;
+        const baseSeaY = TYCOON_FEATURE_ENABLED ? -0.39 : ISLAND_SEA_LEVEL_Y + 0.03;
+        const ky = baseSeaY + waveH;
         parts.group.position.set(kx, ky, kz);
         parts.group.rotation.y = pos.rotY + Math.sin(elapsed * 0.45 + item.orbitSeed * 25) * 0.28;
 

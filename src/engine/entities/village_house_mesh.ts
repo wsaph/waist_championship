@@ -22,6 +22,7 @@ import {
   createGlowingWindowTexture,
   createHandPaintedCobblestoneTexture,
   createHandPaintedPlazaTileTexture,
+  createHandPaintedRadialPlazaTexture,
   createIslandMapCanvasTexture,
   createOrganicRock,
   createPaintedWoodTexture,
@@ -31,11 +32,13 @@ import {
   createStylizedToonMaterial,
   getCachedSharedGeometry,
   getCachedToonMaterial,
+  ISLAND_CLIFF_ROCK_HEX,
+  ISLAND_SEA_LEVEL_Y,
   ROOF_SNOW_WHITE_HEX,
   setMaterialOutline,
 } from '@/engine/scene/toon_art_system';
 import type { IslandObstacle } from '@/engine/physics/island_collision';
-import type { HouseTierLevel } from '@/lib/housing_catalog';
+import { SOUTH_LUXURY_HOUSES, type HouseTierLevel } from '@/lib/housing_catalog';
 
 function parseHexSafe(hex: string, fallback: string): string {
   return /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex : fallback;
@@ -1385,13 +1388,251 @@ export function buildWinterFountainPlazaMesh(): WinterFountainPlazaRig {
   };
 }
 
+export interface IslandPierWalkSpec {
+  id: 'west_pier' | 'ne_pier' | 'south_fountain_terrace';
+  label: string;
+  /** Walkable bounds rect extending out over the ocean/bay */
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  /** Outward ocean fishing cast unit vector when standing near the pier end */
+  castDirX: number;
+  castDirZ: number;
+  /** Visual structure span */
+  visualMinX: number;
+  visualMaxX: number;
+  visualMinZ: number;
+  visualMaxZ: number;
+}
+
+/**
+ * Shared walkable extensions for the 2 Wooden Fishing Piers (West & NE) and the
+ * protruding South Fountain Ocean Overlook Terrace so visual meshes, walk physics,
+ * fishing triggers, and automated spatial tests share one single source of truth.
+ */
+export const ISLAND_PIER_WALK_SPECS: readonly IslandPierWalkSpec[] = [
+  {
+    id: 'west_pier',
+    label: 'ท่าเรือตกปลาตะวันตก',
+    minX: -91.2,
+    maxX: -77.6,
+    minZ: 4.1,
+    maxZ: 6.9,
+    castDirX: -1,
+    castDirZ: 0,
+    visualMinX: -92.0,
+    visualMaxX: -77.0,
+    visualMinZ: 3.3,
+    visualMaxZ: 7.7,
+  },
+  {
+    id: 'ne_pier',
+    label: 'ท่าเรือตกปลาตะวันออกเฉียงเหนือ',
+    minX: 77.6,
+    maxX: 91.2,
+    minZ: -25.4,
+    maxZ: -22.6,
+    castDirX: 1,
+    castDirZ: 0,
+    visualMinX: 77.0,
+    visualMaxX: 92.0,
+    visualMinZ: -26.2,
+    visualMaxZ: -21.8,
+  },
+  {
+    id: 'south_fountain_terrace',
+    label: 'ระเบียงชมทะเลลานน้ำพุ',
+    minX: -4.4,
+    maxX: 4.4,
+    minZ: 44.5,
+    maxZ: 56.0,
+    castDirX: 0,
+    castDirZ: 1,
+    visualMinX: -5.4,
+    visualMaxX: 5.4,
+    visualMinZ: 44.5,
+    visualMaxZ: 56.8,
+  },
+];
+
+/**
+ * Builds the 2 walkable wooden coastal fishing piers (West Pier near Sapporo Food Market &
+ * NE Pier pointing toward the NE Snow Pine Islet) anchored on timber pilings down into
+ * `ISLAND_SEA_LEVEL_Y`, with low snow-capped railings (`ignoreCameraCollision = true`),
+ * mooring bollards, and warm glowing harbor lanterns.
+ */
+export function buildIslandFishingPiersMesh(
+  seaLevelY = ISLAND_SEA_LEVEL_Y
+): { group: THREE.Group; lamps: TownStreetLampRig[] } {
+  const group = new THREE.Group();
+  group.name = 'island_fishing_piers';
+  const lamps: TownStreetLampRig[] = [];
+
+  const woodTex = createPaintedWoodTexture();
+  const deckMat = getCachedToonMaterial('pier_wood_deck', {
+    color: woodTex ? '#e5bc8f' : '#c68b59',
+    map: woodTex,
+    outline: false,
+  });
+  const darkWoodMat = getCachedToonMaterial('pier_wood_piling', {
+    color: '#5c3820',
+    outline: false,
+  });
+  const railWoodMat = getCachedToonMaterial('pier_wood_rail', {
+    color: '#8f5932',
+    outline: false,
+  });
+  const snowMat = getCachedToonMaterial('pier_snow_cap', {
+    color: ROOF_SNOW_WHITE_HEX,
+    emissive: '#f4faff',
+    emissiveIntensity: 0.1,
+    outline: false,
+  });
+  const lampGlassMat = getCachedToonMaterial('street_dress_lamp_glass', {
+    color: '#ffe8a3',
+    emissive: '#ffbe55',
+    emissiveIntensity: 0.92,
+    outline: false,
+    warmEmissiveRole: 'lantern',
+  });
+  const haloTex = getStreetLampHaloTexture();
+
+  const woodenPiers = ISLAND_PIER_WALK_SPECS.filter(
+    (p) => p.id === 'west_pier' || p.id === 'ne_pier'
+  );
+  const pilingHeight = Math.abs(seaLevelY) + 1.4;
+  const pilingCenterY = -pilingHeight * 0.5 + 0.08;
+
+  for (const spec of woodenPiers) {
+    const pierGroup = new THREE.Group();
+    pierGroup.name = spec.id;
+    const len = spec.visualMaxX - spec.visualMinX;
+    const wid = spec.visualMaxZ - spec.visualMinZ;
+    const cx = (spec.visualMinX + spec.visualMaxX) * 0.5;
+    const cz = (spec.visualMinZ + spec.visualMaxZ) * 0.5;
+    const isWest = spec.castDirX < 0;
+
+    // Main wooden plank deck flush at Y = 0.06
+    const deck = new THREE.Mesh(
+      createRoundedBoxGeometry(len, 0.24, wid, 2, 0.05),
+      deckMat
+    );
+    deck.position.set(cx, -0.04, cz);
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    pierGroup.add(deck);
+
+    // Individual raised cross-plank strips for handcrafted Hokkaido pier look
+    const plankCount = Math.floor(len / 0.85);
+    const plankGeo = getCachedSharedGeometry('pier_plank_strip', () =>
+      createRoundedBoxGeometry(0.68, 0.05, 4.18, 1, 0.015)
+    );
+    for (let i = 0; i < plankCount; i++) {
+      const px = spec.visualMinX + 0.5 + i * (len / plankCount);
+      const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? deckMat : railWoodMat);
+      plank.position.set(px, 0.085, cz);
+      plank.receiveShadow = true;
+      pierGroup.add(plank);
+    }
+
+    // Timber pilings descending deep below seaLevelY + low rustic side railings (ignoreCameraCollision!)
+    const railGroup = new THREE.Group();
+    railGroup.userData.ignoreCameraCollision = true;
+    const pilingCols = 5;
+    const pilingGeo = getCachedSharedGeometry('pier_piling_cyl', () =>
+      new THREE.CylinderGeometry(0.22, 0.26, 1, 8)
+    );
+    const postGeo = getCachedSharedGeometry('pier_rail_post', () =>
+      createRoundedBoxGeometry(0.2, 0.96, 0.2, 2, 0.04)
+    );
+    const postSnowGeo = getCachedSharedGeometry('pier_rail_snow', () => {
+      const g = new THREE.SphereGeometry(0.14, 7, 6);
+      g.scale(1.05, 0.55, 1.05);
+      return g;
+    });
+
+    for (let ci = 0; ci < pilingCols; ci++) {
+      const t = ci / (pilingCols - 1);
+      const px = spec.visualMinX + 0.65 + t * (len - 1.3);
+      for (const side of [-1, 1]) {
+        const pz = cz + side * (wid * 0.5 - 0.22);
+        const piling = new THREE.Mesh(pilingGeo, darkWoodMat);
+        piling.scale.set(1, pilingHeight, 1);
+        piling.position.set(px, pilingCenterY, pz);
+        piling.castShadow = true;
+        railGroup.add(piling);
+
+        const post = new THREE.Mesh(postGeo, darkWoodMat);
+        post.position.set(px, 0.52, pz);
+        post.castShadow = true;
+        const snow = new THREE.Mesh(postSnowGeo, snowMat);
+        snow.position.set(px, 1.02, pz);
+        railGroup.add(post, snow);
+      }
+    }
+
+    // Horizontal top & mid guard rails along North/South pier sides (ocean end left open for fishing!)
+    const sideRailGeo = getCachedSharedGeometry('pier_side_rail_unit', () =>
+      createRoundedBoxGeometry(1, 0.12, 0.12, 2, 0.03)
+    );
+    for (const side of [-1, 1]) {
+      const pz = cz + side * (wid * 0.5 - 0.22);
+      for (const ry of [0.46, 0.84]) {
+        const rail = new THREE.Mesh(sideRailGeo, railWoodMat);
+        rail.scale.set(len - 1.2, 1, 1);
+        rail.position.set(cx, ry, pz);
+        railGroup.add(rail);
+      }
+    }
+
+    // Glowing Harbor Lantern Post at the outer ocean tip!
+    const tipX = isWest ? spec.visualMinX + 0.75 : spec.visualMaxX - 0.75;
+    const tipZ = cz + (isWest ? -1 : 1) * (wid * 0.5 - 0.25);
+    const lanternPole = new THREE.Mesh(
+      createRoundedBoxGeometry(0.18, 3.2, 0.18, 2, 0.04),
+      darkWoodMat
+    );
+    lanternPole.position.set(tipX, 1.64, tipZ);
+    lanternPole.castShadow = true;
+    const lanternHead = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.18, 0.44, 6), lampGlassMat);
+    lanternHead.position.set(tipX, 3.32, tipZ);
+    const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.24, 6), darkWoodMat);
+    lanternCap.position.set(tipX, 3.62, tipZ);
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: haloTex,
+        color: 0xffd580,
+        transparent: true,
+        opacity: 0.52,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    sprite.position.set(tipX, 3.32, tipZ);
+    sprite.scale.set(3.8, 3.8, 1);
+    railGroup.add(lanternPole, lanternHead, lanternCap, sprite);
+    lamps.push({ glowSprite: sprite, bulbMat: lampGlassMat });
+
+    // Rope mooring bollard on opposite outer corner
+    const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.25, 0.62, 10), darkWoodMat);
+    bollard.position.set(tipX, 0.36, cz - (isWest ? -1 : 1) * (wid * 0.5 - 0.35));
+    railGroup.add(bollard);
+
+    pierGroup.add(railGroup);
+    group.add(pierGroup);
+  }
+
+  return { group, lamps };
+}
+
 export interface IslandPathwaysSpec {
   trackStartX: number;
   trackEndX: number;
   trackWidth: number;
   foodZoneCenter: { x: number; z: number };
   onsenCenter: { x: number; z: number };
-  realEstatePos: { x: number; z: number };
+  realEstatePos?: { x: number; z: number };
   villageStartX: number;
   villageEndX: number;
   villageRowZ: number;
@@ -1419,13 +1660,14 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
   const cobbleTex = createHandPaintedCobblestoneTexture();
   const woodTex = createPaintedWoodTexture();
 
+  // Opaque alpha-cutout warm limestone boulevard material (depthWrite: true eliminates translucent overlap ghosting!)
   const ribbonMat = getCachedToonMaterial('ring_road_cobble_ribbon', {
-    color: cobbleTex ? 0xffffff : 0x9ea6b8,
+    color: cobbleTex ? 0xffffff : 0xcfc6b8,
     map: cobbleTex,
     outline: false,
-    transparent: true,
+    transparent: false,
     alphaTest: 0.1,
-    depthWrite: false,
+    depthWrite: true,
     side: THREE.FrontSide,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -1448,12 +1690,13 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
     sampledPts: THREE.Vector3[],
     ribbonWidth: number,
     tileLength: number,
-    closed: boolean
+    closed: boolean,
+    yOverride?: number
   ) => {
     const count = sampledPts.length;
     if (count < 2) return;
     const halfW = ribbonWidth * 0.5;
-    const yHeight = 0.025 + ribbonIdx * 0.0003;
+    const yHeight = yOverride ?? 0.025 + ribbonIdx * 0.00025;
     ribbonIdx += 1;
 
     const positions: number[] = [];
@@ -1521,7 +1764,8 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
   const addCobblestoneRibbon = (
     controlPoints: ReadonlyArray<[number, number]>,
     ribbonWidth = 3.4,
-    tileLength = 3.2
+    tileLength = 3.2,
+    yOverride?: number
   ) => {
     if (controlPoints.length < 2) return;
     const pts = controlPoints.map(([x, z]) => new THREE.Vector3(x, 0, z));
@@ -1533,14 +1777,24 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
     for (let i = 0; i <= segments; i++) {
       sampled.push(curve.getPointAt(i / segments));
     }
-    buildRibbonFromSampledPoints(sampled, ribbonWidth, tileLength, false);
+    buildRibbonFromSampledPoints(sampled, ribbonWidth, tileLength, false, yOverride);
   };
 
-  // Helper: Rounded Paved Town Square Plaza (seamless 2D flagstone tiling at Y = 0.022, outline: false)
+  // Helper: Rounded Paved Town Square Plaza (matching warm limestone flagstones at Y = 0.022, outline: false)
   const plazaTileTex = createHandPaintedPlazaTileTexture();
+  const radialPlazaTex = createHandPaintedRadialPlazaTexture();
   const plazaMat = getCachedToonMaterial('town_paved_plaza_stone', {
-    color: plazaTileTex ? 0xffffff : 0x848ea2,
+    color: plazaTileTex ? 0xffffff : 0xcfc6b8,
     map: plazaTileTex,
+    outline: false,
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const radialPlazaMat = getCachedToonMaterial('town_radial_fountain_plaza', {
+    color: radialPlazaTex ? 0xffffff : 0xd5cdbf,
+    map: radialPlazaTex,
     outline: false,
     side: THREE.FrontSide,
     polygonOffset: true,
@@ -1575,7 +1829,7 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
     const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
     if (pos && uv) {
-      const uvScale = 1 / 4.6;
+      const uvScale = 1 / 4.8;
       for (let i = 0; i < pos.count; i++) {
         uv.setXY(i, (pos.getX(i) + cx) * uvScale, (pos.getZ(i) + cz) * uvScale);
       }
@@ -1589,30 +1843,139 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
     group.add(mesh);
   };
 
-  // ── 4 UNIFIED PAVED TOWN PLAZAS (ลบพื้นที่หิมะว่างกลางเมืองให้ชนชิดหน้าอาคารทุกโซน!) ──
-  // Plaza 1: North Village Street & Real Estate / Onsen Apron (width 6.5 running at Z = -26.5 flush to house wooden steps!)
+  // ── 5 DISTINCT NON-OVERLAPPING PAVED TOWN PLAZAS (ZERO stacked rectangles!) ──
   const villageAvenueZ = -26.5;
-  addRoundedPavedPlaza(12.5, villageAvenueZ, 94.0, 6.5, 2.8, 0.022);
-  addRoundedPavedPlaza(spec.realEstatePos.x, -26.0, 14.0, 11.5, 3.2, 0.0225);
-  addRoundedPavedPlaza(spec.onsenCenter.x + 2.0, -25.8, 17.0, 10.5, 4.2, 0.0226);
+  const northWestHubX =
+    spec.realEstatePos?.x ?? Math.max(spec.onsenCenter.x + 14.0, spec.villageStartX - 12.5);
 
-  // Plaza 2: Unified South Boulevard fusing Lifestyle Plaza (Pet Café -> Fortune -> Quest -> Fountain) & 4 Luxury Houses (+6.5..+47.0)
-  addRoundedPavedPlaza(-2.0, 29.5, 112.0, 16.5, 7.2, 0.0222);
+  // Plaza 1: Onsen Welcome Courtyard (clean rounded stone court in front of 2-Tier Onsen)
+  addRoundedPavedPlaza(spec.onsenCenter.x + 2.0, -25.8, 15.5, 9.5, 4.2, 0.0222);
 
-  // Plaza 3: West Sapporo Food Market Apron fusing West Ring Road directly into the 24x19 Market Deck
-  addRoundedPavedPlaza(-43.2, -1.0, 14.5, 16.5, 3.8, 0.0224);
+  // Plaza 2: NE Cliff Villa Forecourt (clean stone terrace linking Nordic Tower, Alpine Conservatory & NE Pier)
+  addRoundedPavedPlaza(62.5, -27.5, 13.5, 12.0, 4.6, 0.0222);
 
-  // Plaza 4: East Grand Sports Park Courtyard framing the Ice Monument & connecting all 4 enlarged sports courts
+  // Plaza 3: South Semi-Circular Stepped Radial Fountain Plaza on X = 0 + Protruding Stone Ocean Overlook Terrace!
+  const fountainCx = spec.fountainPos.x;
+  const fountainCz = spec.fountainPos.z;
+  const semiPlazaShape = new THREE.Shape();
+  // Semi-circle curving South (in ShapeGeometry rotated -PI/2, shape -Y maps to world +Z South!)
+  const semiRadius = 16.0;
+  semiPlazaShape.moveTo(-semiRadius, 0);
+  semiPlazaShape.absarc(0, 0, semiRadius, Math.PI, Math.PI * 2, false);
+  semiPlazaShape.lineTo(-semiRadius, 0);
+  semiPlazaShape.closePath();
+  const semiGeo = new THREE.ShapeGeometry(semiPlazaShape, 36);
+  semiGeo.rotateX(-Math.PI / 2);
+  const sPos = semiGeo.getAttribute('position') as THREE.BufferAttribute;
+  const sUv = semiGeo.getAttribute('uv') as THREE.BufferAttribute;
+  if (sPos && sUv) {
+    for (let i = 0; i < sPos.count; i++) {
+      sUv.setXY(
+        i,
+        0.5 + sPos.getX(i) / (semiRadius * 2),
+        0.5 + sPos.getZ(i) / (semiRadius * 2)
+      );
+    }
+    sUv.needsUpdate = true;
+  }
+  const semiPlazaMesh = new THREE.Mesh(semiGeo, radialPlazaMat);
+  semiPlazaMesh.position.set(fountainCx, 0.0226, fountainCz - 7.5);
+  semiPlazaMesh.receiveShadow = true;
+  semiPlazaMesh.renderOrder = 1;
+  semiPlazaMesh.userData.isPavedPlaza = true;
+  group.add(semiPlazaMesh);
+
+  // Protruding Stone Ocean Overlook Terrace jutting cleanly over the curved South Bay cliff (X: -5.4..+5.4, Z: +45..+56.8)
+  const stoneParapetMat = getCachedToonMaterial('south_terrace_stone_wall', {
+    color: '#c4bbb0',
+    outline: false,
+  });
+  const stoneCliffFoundationMat = getCachedToonMaterial('island_coastal_cliff_rock', {
+    color: ISLAND_CLIFF_ROCK_HEX,
+    emissive: '#223149',
+    emissiveIntensity: 0.14,
+    outline: false,
+  });
+  const snowTrimMat = getCachedToonMaterial('street_dress_snow', {
+    color: ROOF_SNOW_WHITE_HEX,
+    emissive: '#f4faff',
+    emissiveIntensity: 0.1,
+    outline: false,
+  });
+  const terraceGroup = new THREE.Group();
+  terraceGroup.name = 'south_fountain_ocean_terrace';
+  const terraceDeck = new THREE.Mesh(
+    createRoundedBoxGeometry(10.8, 0.24, 12.2, 2, 0.06),
+    plazaMat
+  );
+  terraceDeck.position.set(fountainCx, -0.05, 50.8);
+  terraceDeck.receiveShadow = true;
+  const terraceFoundationH = Math.abs(ISLAND_SEA_LEVEL_Y) + 1.0;
+  const terraceFoundation = new THREE.Mesh(
+    createRoundedBoxGeometry(11.4, terraceFoundationH, 12.6, 2, 0.12),
+    stoneCliffFoundationMat
+  );
+  terraceFoundation.position.set(fountainCx, -terraceFoundationH * 0.5 - 0.12, 50.9);
+  terraceFoundation.receiveShadow = true;
+  terraceGroup.add(terraceDeck, terraceFoundation);
+
+  // Sculpted warm-limestone parapet railings along East & West flanks of terrace (front Z=+56.8 open for ocean fishing!)
+  const terraceRailGroup = new THREE.Group();
+  terraceRailGroup.userData.ignoreCameraCollision = true;
+  [-5.1, 5.1].forEach((rx) => {
+    const wall = new THREE.Mesh(
+      createRoundedBoxGeometry(0.55, 0.72, 11.4, 2, 0.08),
+      stoneParapetMat
+    );
+    wall.position.set(fountainCx + rx, 0.42, 50.8);
+    wall.castShadow = true;
+    const capSnow = new THREE.Mesh(
+      createRoundedBoxGeometry(0.62, 0.14, 11.5, 2, 0.05),
+      snowTrimMat
+    );
+    capSnow.position.set(fountainCx + rx, 0.82, 50.8);
+    const pillar = new THREE.Mesh(
+      createRoundedBoxGeometry(0.82, 1.15, 0.82, 2, 0.08),
+      stoneParapetMat
+    );
+    pillar.position.set(fountainCx + rx, 0.62, 56.3);
+    pillar.castShadow = true;
+    const tipLamp = buildPorchLanternMesh(0.95);
+    tipLamp.position.set(fountainCx + rx, 1.48, 56.3);
+    terraceRailGroup.add(wall, capSnow, pillar, tipLamp);
+  });
+  // Curved warm-limestone terrace rim curb framing the semi-circular Fountain Plaza edge
+  for (let ai = 0; ai < 12; ai++) {
+    const a = 0.16 + (ai / 11) * (Math.PI - 0.32);
+    const sx = fountainCx + Math.cos(a) * (semiRadius - 0.35);
+    const sz = fountainCz - 7.5 + Math.sin(a) * (semiRadius - 0.35);
+    if (Math.abs(sx - fountainCx) < 5.3 && sz > 43.0) continue;
+    const curbBlock = new THREE.Mesh(
+      createRoundedBoxGeometry(2.3, 0.55, 0.52, 2, 0.08),
+      stoneParapetMat
+    );
+    curbBlock.position.set(sx, 0.3, sz);
+    curbBlock.rotation.y = Math.PI / 2 - a;
+    curbBlock.castShadow = true;
+    terraceRailGroup.add(curbBlock);
+  }
+  terraceGroup.add(terraceRailGroup);
+  group.add(terraceGroup);
+
+  // Plaza 4: West Sapporo Food Market Forecourt neatly bridging West Ring Road into the 24x19 Market Deck
+  addRoundedPavedPlaza(-43.8, -1.0, 11.0, 14.5, 3.8, 0.0222);
+
+  // Plaza 5: East Grand Sports Park Courtyard framing the Ice Monument & all 4 sports courts (zero redundant overlay ribbons!)
   const courtyardX = spec.sportsCourtyardX ?? 58.5;
-  addRoundedPavedPlaza(courtyardX - 1.2, 0, 38.5, 42.5, 8.5, 0.0223);
+  addRoundedPavedPlaza(courtyardX - 0.8, 0, 34.5, 36.5, 10.5, 0.0222);
 
-  // 1. Closed Rounded-Rectangle Scenic Ring Road around Central Track:
-  //    X: -36.5..+36.5, Z: -19.5..+19.5, cornerRadius = 12.0, width = 5.8, Y = 0.025
+  // ── CLEAN ROAD HIERARCHY (Main Boulevards at Y = 0.030–0.032 cleanly occlude branch junctions at Y = 0.025–0.028!) ──
+  // 1. Primary Capsule Scenic Ring Road around the Rounded 7-Lane Track (top priority Y = 0.032)
   const ringHalfX = 36.5;
   const ringHalfZ = 19.5;
-  const ringR = 12.0;
-  const innerX = ringHalfX - ringR; // 24.5
-  const innerZ = ringHalfZ - ringR; // 7.5
+  const ringR = 16.5;
+  const innerX = ringHalfX - ringR; // 20.0
+  const innerZ = ringHalfZ - ringR; // 3.0
   const ringPts: THREE.Vector3[] = [];
   const pushEdge = (x0: number, z0: number, x1: number, z1: number, steps: number) => {
     for (let i = 0; i < steps; i++) {
@@ -1626,196 +1989,212 @@ export function buildIslandPathwaysMesh(spec: IslandPathwaysSpec): THREE.Group {
       ringPts.push(new THREE.Vector3(cx + Math.cos(a) * ringR, 0, cz + Math.sin(a) * ringR));
     }
   };
-  // Clockwise loop in XZ plane (North -> NE arc -> East -> SE arc -> South -> SW arc -> West -> NW arc)
   pushEdge(-innerX, -ringHalfZ, innerX, -ringHalfZ, 16);
-  pushArc(innerX, -innerZ, -Math.PI / 2, 0, 10);
-  pushEdge(ringHalfX, -innerZ, ringHalfX, innerZ, 8);
-  pushArc(innerX, innerZ, 0, Math.PI / 2, 10);
+  pushArc(innerX, -innerZ, -Math.PI / 2, 0, 12);
+  pushEdge(ringHalfX, -innerZ, ringHalfX, innerZ, 6);
+  pushArc(innerX, innerZ, 0, Math.PI / 2, 12);
   pushEdge(innerX, ringHalfZ, -innerX, ringHalfZ, 16);
-  pushArc(-innerX, innerZ, Math.PI / 2, Math.PI, 10);
-  pushEdge(-ringHalfX, innerZ, -ringHalfX, -innerZ, 8);
-  pushArc(-innerX, -innerZ, Math.PI, Math.PI * 1.5, 10);
-  buildRibbonFromSampledPoints(ringPts, 5.8, 3.8, true);
+  pushArc(-innerX, innerZ, Math.PI / 2, Math.PI, 12);
+  pushEdge(-ringHalfX, innerZ, -ringHalfX, -innerZ, 6);
+  pushArc(-innerX, -innerZ, Math.PI, Math.PI * 1.5, 12);
+  buildRibbonFromSampledPoints(ringPts, 5.8, 3.8, true, 0.032);
 
-  // 2. West Boulevard (width 4.6) -> Sapporo Food Market (-58.5, -1.0)
+  // 2. West Boulevard (Ring Road -> Food Market Forecourt edge) & West Fishing Pier Connector
   addCobblestoneRibbon(
     [
-      [-ringHalfX, -0.5],
-      [(-ringHalfX + spec.foodZoneCenter.x + 11.0) * 0.5, -0.75],
-      [spec.foodZoneCenter.x + 11.4, spec.foodZoneCenter.z],
+      [-ringHalfX + 0.4, -0.8],
+      [-38.2, -0.9],
+      [-39.8, -1.0],
     ],
-    4.6
+    4.6,
+    3.2,
+    0.028
+  );
+  addCobblestoneRibbon(
+    [
+      [-69.0, 5.0],
+      [-73.5, 5.4],
+      [-78.0, 5.5],
+    ],
+    3.4,
+    2.8,
+    0.028
   );
 
-  // 3. NW Boulevard (width 4.0) -> Lighthouse Cape Hill wooden stairs (-65.5, -39.5)
+  // 3. NW Lighthouse Boulevard -> Wooden stair landing (-65.5, -39.5)
   const lhPos = spec.lighthousePos ?? { x: -65.5, z: -39.5 };
   const stairFootX = lhPos.x + 12.6;
   const stairFootZ = lhPos.z + 10.4;
   addCobblestoneRibbon(
     [
-      [-32.5, -16.0],
-      [-43.0, -23.5],
+      [-31.5, -16.8],
+      [-43.2, -23.4],
       [stairFootX, stairFootZ],
     ],
-    4.0
+    3.8,
+    3.2,
+    0.028
   );
-  // Smooth timber stair landing apron transitioning from cobblestone into lighthouse wooden stairs
   const stairLanding = new THREE.Mesh(createRoundedBoxGeometry(4.4, 0.06, 2.5, 2, 0.025), woodBridgeMat);
   stairLanding.position.set(stairFootX - 0.5, 0.032, stairFootZ - 0.4);
   stairLanding.rotation.y = Math.atan2(lhPos.x - stairFootX, lhPos.z - stairFootZ);
   stairLanding.receiveShadow = true;
   group.add(stairLanding);
 
-  // 4. North Village Street (width 6.5) & Direct North Feeders into Ring Road
+  // 4. Winding North Village Street (secondary boulevard Y = 0.030, NO underlying grey rectangle!)
   addCobblestoneRibbon(
     [
-      [spec.onsenCenter.x + 1.5, villageAvenueZ + 0.4],
-      [spec.realEstatePos.x, villageAvenueZ],
-      [spec.villageStartX + 10.0, villageAvenueZ],
-      [Math.max(spec.villageEndX + 2.0, spec.villageStartX + 54.0), villageAvenueZ],
+      [spec.onsenCenter.x + 8.5, villageAvenueZ + 0.2],
+      [northWestHubX, villageAvenueZ - 0.4],
+      [spec.villageStartX + 10.0, villageAvenueZ + 0.3],
+      [spec.villageStartX + 34.0, villageAvenueZ - 0.4],
+      [Math.max(spec.villageEndX + 2.0, 53.5), villageAvenueZ + 0.1],
+      [57.5, -27.0],
     ],
-    6.5
+    5.2,
+    3.4,
+    0.030
+  );
+  // NE Pier Connector (NE Villa Forecourt East edge -> NE Fishing Pier)
+  addCobblestoneRibbon(
+    [
+      [68.2, -24.4],
+      [73.2, -24.1],
+      [78.0, -24.0],
+    ],
+    3.4,
+    2.8,
+    0.028
+  );
+  // 3 Clean North Ring-Road Connector Spokes (trimmed cleanly between Ring Road & North Street/Onsen)
+  addCobblestoneRibbon(
+    [
+      [spec.onsenCenter.x + 4.0, -ringHalfZ + 0.4],
+      [spec.onsenCenter.x + 3.0, -20.8],
+      [spec.onsenCenter.x + 2.2, -22.2],
+    ],
+    3.8,
+    3.0,
+    0.027
   );
   addCobblestoneRibbon(
     [
-      [spec.onsenCenter.x + 4.5, -ringHalfZ],
-      [spec.onsenCenter.x + 2.5, (-ringHalfZ + villageAvenueZ) * 0.5],
-      [spec.onsenCenter.x + 1.5, villageAvenueZ - 2.0],
+      [northWestHubX, -ringHalfZ + 0.4],
+      [northWestHubX, (-ringHalfZ + villageAvenueZ) * 0.5],
+      [northWestHubX, villageAvenueZ + 0.5],
     ],
-    4.2
+    3.8,
+    3.0,
+    0.027
   );
   addCobblestoneRibbon(
     [
-      [spec.realEstatePos.x, -ringHalfZ],
-      [spec.realEstatePos.x, (-ringHalfZ + villageAvenueZ) * 0.5],
-      [spec.realEstatePos.x, villageAvenueZ - 1.5],
+      [spec.villageStartX + 24.5, -ringHalfZ + 0.4],
+      [spec.villageStartX + 25.0, (-ringHalfZ + villageAvenueZ) * 0.5],
+      [spec.villageStartX + 25.5, villageAvenueZ + 0.5],
     ],
-    4.4
+    3.8,
+    3.0,
+    0.027
   );
+  // NE Village Street link curving down into East Sports Park Courtyard North edge
   addCobblestoneRibbon(
     [
-      [spec.villageStartX + 8.0, -ringHalfZ],
-      [spec.villageStartX + 8.0, (-ringHalfZ + villageAvenueZ) * 0.5],
-      [spec.villageStartX + 8.0, villageAvenueZ],
+      [54.5, villageAvenueZ + 0.5],
+      [55.8, -22.2],
+      [56.0, -17.5],
     ],
-    4.4
+    3.8,
+    3.0,
+    0.027
   );
+  // 5 Crisp Stone Entry Walkways starting at North Village Street edge (-28.4) into each staggered house doorway
+  const northVillageStagger = [1.8, -2.2, 1.6, -2.2, 1.0];
+  const northColSpan = Math.max(8, (spec.villageEndX - spec.villageStartX) / 4);
+  for (let ci = 0; ci < northVillageStagger.length; ci++) {
+    const plotX = spec.villageStartX + ci * northColSpan;
+    const doorEntryZ = spec.villageRowZ + northVillageStagger[ci] + 4.4;
+    if (doorEntryZ < villageAvenueZ - 1.4) {
+      addCobblestoneRibbon(
+        [
+          [plotX, villageAvenueZ - 1.8],
+          [plotX, (villageAvenueZ - 1.8 + doorEntryZ) * 0.5],
+          [plotX, doorEntryZ],
+        ],
+        2.6,
+        2.4,
+        0.026
+      );
+    }
+  }
+
+  // 5. South Semi-Circular Fountain Grand Entry Avenue (X = 0) + Clean Sweeping SW & SE Wing Promenades
   addCobblestoneRibbon(
     [
-      [spec.villageStartX + 28.0, -ringHalfZ + 0.2],
-      [spec.villageStartX + 29.0, (-ringHalfZ + villageAvenueZ) * 0.5],
-      [spec.villageStartX + 30.0, villageAvenueZ],
+      [fountainCx, ringHalfZ - 0.5],
+      [fountainCx, 25.0],
+      [fountainCx, fountainCz - 6.8],
     ],
-    4.4
+    6.2,
+    3.4,
+    0.030
   );
-  // NE Village Street link curving down into East Grand Sports Park
+  // Sweeping SW Wing Promenade (Ring Road SW -> Pet Café -> Fortune Booth -> Quest Board -> Fountain Plaza West edge)
   addCobblestoneRibbon(
     [
-      [Math.max(spec.villageEndX - 2.0, 50.0), villageAvenueZ],
-      [54.0, -23.5],
-      [52.0, -19.5],
+      [-30.0, ringHalfZ - 0.8],
+      [-39.5, 24.4],
+      [spec.fortunePos.x + 1.5, spec.fortunePos.z - 5.2],
+      [spec.questBoardPos.x, spec.questBoardPos.z - 2.6],
+      [-14.5, 31.2],
     ],
-    4.2
+    4.2,
+    3.2,
+    0.028
+  );
+  // Sweeping SE Wing Promenade (Fountain Plaza East edge -> Windmill Bakery -> Japanese Ryokan -> Sports Park South edge)
+  addCobblestoneRibbon(
+    [
+      [14.5, 31.2],
+      [19.0, 38.2],
+      [35.2, 40.0],
+      [46.8, 33.8],
+      [49.5, 17.6],
+    ],
+    4.2,
+    3.2,
+    0.028
+  );
+  // Direct SE Ring Road -> Fountain Plaza East-North Link (cleanly clearing Windmill Bakery!)
+  addCobblestoneRibbon(
+    [
+      [27.5, ringHalfZ - 0.8],
+      [20.5, 24.8],
+      [13.8, 30.6],
+    ],
+    3.8,
+    3.0,
+    0.027
   );
 
-  // 5. South Lifestyle Plaza Spokes & SE Promenade linking Fountain -> East Sports Park
+  // 6. East Grand Boulevard -> Sports Park Courtyard West edge (+42.0, 0) & smooth wooden bridge deck
   addCobblestoneRibbon(
     [
-      [spec.cafePos.x + 3.5, ringHalfZ],
-      [spec.cafePos.x + 2.2, (ringHalfZ + spec.cafePos.z - 4.0) * 0.5],
-      [spec.cafePos.x + 1.2, spec.cafePos.z - 4.0],
+      [ringHalfX - 0.4, 0],
+      [39.5, 0],
+      [courtyardX - 16.0, 0],
     ],
-    4.4
-  );
-  addCobblestoneRibbon(
-    [
-      [spec.fortunePos.x, ringHalfZ],
-      [spec.fortunePos.x, (ringHalfZ + spec.fortunePos.z - 4.8) * 0.5],
-      [spec.fortunePos.x, spec.fortunePos.z - 4.8],
-    ],
-    4.4
-  );
-  addCobblestoneRibbon(
-    [
-      [spec.questBoardPos.x, ringHalfZ],
-      [spec.questBoardPos.x, (ringHalfZ + spec.questBoardPos.z - 2.4) * 0.5],
-      [spec.questBoardPos.x, spec.questBoardPos.z - 2.4],
-    ],
-    4.6
-  );
-  addCobblestoneRibbon(
-    [
-      [spec.fountainPos.x - 1.5, ringHalfZ],
-      [spec.fountainPos.x - 0.5, (ringHalfZ + spec.fountainPos.z - 5.8) * 0.5],
-      [spec.fountainPos.x, spec.fountainPos.z - 5.8],
-    ],
-    4.6
-  );
-  // Sweeping South Promenade connecting Café -> Fortune -> Quest -> Fountain -> 4 Luxury Houses (+6.5..+47.0) -> East Sports Park
-  addCobblestoneRibbon(
-    [
-      [spec.cafePos.x + 2.5, spec.cafePos.z - 4.2],
-      [spec.fortunePos.x, spec.fortunePos.z - 5.2],
-      [spec.questBoardPos.x, spec.questBoardPos.z - 3.0],
-      [spec.fountainPos.x, spec.fountainPos.z - 6.6],
-      [6.5, 26.5],
-      [26.5, 26.5],
-      [47.0, 26.5],
-      [50.5, 21.5],
-    ],
-    5.2
-  );
-
-  // 6. East Grand Boulevard -> Sports Park Courtyard (+58.5, 0) & smooth wooden bridge deck
-  addCobblestoneRibbon(
-    [
-      [ringHalfX, 0],
-      [(ringHalfX + courtyardX - 5.2) * 0.5, 0],
-      [courtyardX - 5.2, 0],
-    ],
-    5.2
+    5.0,
+    3.2,
+    0.029
   );
   const sportsBridgeDeck = new THREE.Mesh(
     createRoundedBoxGeometry(3.8, 0.055, 5.2, 2, 0.02),
     woodBridgeMat
   );
-  sportsBridgeDeck.position.set((ringHalfX + courtyardX - 5.2) * 0.5, 0.032, 0);
+  sportsBridgeDeck.position.set(39.4, 0.033, 0);
   sportsBridgeDeck.receiveShadow = true;
   group.add(sportsBridgeDeck);
-
-  // Courtyard spokes radiating cleanly from Ice Monument (+58.5, 0) into all 4 enlarged sports courts
-  addCobblestoneRibbon(
-    [
-      [courtyardX - 3.6, -3.6],
-      [courtyardX - 6.2, -7.2],
-      [50.0, -10.5],
-    ],
-    3.8
-  );
-  addCobblestoneRibbon(
-    [
-      [courtyardX + 3.6, -3.6],
-      [courtyardX + 6.4, -7.2],
-      [67.5, -10.3],
-    ],
-    3.8
-  );
-  addCobblestoneRibbon(
-    [
-      [courtyardX - 3.6, 3.6],
-      [courtyardX - 6.2, 7.2],
-      [50.0, 10.2],
-    ],
-    3.8
-  );
-  addCobblestoneRibbon(
-    [
-      [courtyardX + 3.6, 3.6],
-      [courtyardX + 6.4, 7.2],
-      [67.5, 10.2],
-    ],
-    3.8
-  );
 
   return group;
 }
@@ -1950,34 +2329,36 @@ export function buildTownStreetDressingMesh(): TownStreetDressingResult {
   );
   const haloTex = getStreetLampHaloTexture();
 
-  // 1. Warm Glowing Timber Streetlamps spaced ~14 units along Ring Road, Village Street & South Plaza
+  // 1. Warm Glowing Timber Streetlamps spaced cleanly along Ring Road, Village Street, NE Villas & South Fountain Plaza
   const lampSpecs: ReadonlyArray<[number, number, number]> = [
-    // North Ring Road & Village Street (~14u spacing)
-    [-26.0, -22.6, Math.PI],
-    [-12.0, -22.6, Math.PI],
-    [2.0, -22.6, Math.PI],
-    [16.0, -22.6, Math.PI],
-    [30.0, -22.6, Math.PI],
-    [45.0, -23.0, Math.PI],
-    // South Ring Road & Luxury Boulevard
+    // North Ring Road & Winding Village Street
+    [-26.0, -22.8, Math.PI],
+    [-12.0, -22.8, Math.PI],
+    [2.0, -22.8, Math.PI],
+    [16.0, -22.8, Math.PI],
+    [30.0, -22.8, Math.PI],
+    [44.0, -22.8, Math.PI],
+    // South Ring Road & Fountain Plaza Entrance Gateways (X = ±5.8)
     [-28.0, 22.8, 0],
     [-14.0, 22.8, 0],
-    [2.0, 22.8, 0],
+    [-5.8, 22.8, 0],
+    [5.8, 22.8, 0],
     [16.0, 22.8, 0],
     [30.0, 22.8, 0],
-    [43.5, 22.8, 0],
     // West & East Ring Road approaches
     [-39.8, -8.0, Math.PI / 2],
     [-39.8, 7.5, Math.PI / 2],
     [39.8, -8.5, -Math.PI / 2],
     [39.8, 8.5, -Math.PI / 2],
-    // South Lifestyle Plaza outer accents (clear of Pet Café, Fortune, Quest, Fountain & 4 Luxury Houses)
-    [-42.5, 36.2, Math.PI],
-    [-28.5, 36.8, Math.PI],
+    // South Semi-Circular Fountain Rim & NE Cliff Villa Forecourt accents
+    [-14.5, 42.5, Math.PI],
+    [14.5, 42.5, Math.PI],
+    [58.5, -24.5, -Math.PI / 2],
   ];
 
   lampSpecs.forEach(([lx, lz, rotY], li) => {
     const lamp = new THREE.Group();
+    lamp.userData.ignoreCameraCollision = true;
     const base = new THREE.Mesh(lampBaseGeo, darkWoodMat);
     base.position.y = 0.17;
     const post = new THREE.Mesh(lampPostGeo, darkWoodMat);
@@ -2030,11 +2411,11 @@ export function buildTownStreetDressingMesh(): TownStreetDressingResult {
     [7.5, -16.2, 22.0, -16.2],
     [-22.0, 16.2, -7.5, 16.2],
     [7.5, 16.2, 22.0, 16.2],
-    // Village Street north scenic dividers between Onsen & Booth
+    // Village Street north scenic divider between Onsen & Booth
     [-22.8, -29.8, -19.2, -29.8],
-    // South Lifestyle Plaza southern edge railing behind Quest & behind Luxury Houses
-    [-25.0, 38.6, -19.0, 38.6],
-    [11.0, 42.2, 16.5, 42.2],
+    // SW & SE rear scenic garden railings (clear of curved wings & coastal gazebos)
+    [-40.5, 40.5, -35.5, 40.5],
+    [31.5, 43.2, 36.5, 43.2],
   ];
 
   fenceRuns.forEach(([x0, z0, x1, z1], fi) => {
@@ -2044,6 +2425,7 @@ export function buildTownStreetDressingMesh(): TownStreetDressingResult {
     if (len < 1.2) return;
     const angle = Math.atan2(-dz, dx);
     const runGroup = new THREE.Group();
+    runGroup.userData.ignoreCameraCollision = true;
     runGroup.position.set((x0 + x1) * 0.5, 0, (z0 + z1) * 0.5);
     runGroup.rotation.y = angle;
 
@@ -2077,19 +2459,20 @@ export function buildTownStreetDressingMesh(): TownStreetDressingResult {
     });
   });
 
-  // 3. Wooden Town Benches facing the Track, Grand Winter Fountain (-8, +33.5) & East Ice Monument
+  // 3. Wooden Town Benches facing the Track, Centered Grand Winter Fountain (0, +37.5) & East Ice Monument
   const benchSpecs: ReadonlyArray<[number, number, number]> = [
     [-14.5, -15.0, 0],
     [14.5, -15.0, 0],
     [-14.5, 15.0, Math.PI],
     [14.5, 15.0, Math.PI],
-    [-15.2, 26.2, 0.55],
-    [-0.8, 26.2, -0.55],
+    [-9.2, 31.8, 0.62],
+    [9.2, 31.8, -0.62],
     [51.5, -3.5, 0.72],
     [51.5, 3.5, 2.42],
   ];
   benchSpecs.forEach(([bx, bz, rotY], bi) => {
     const bench = new THREE.Group();
+    bench.userData.ignoreCameraCollision = true;
     const seat = new THREE.Mesh(benchSeatGeo, warmWoodMat);
     seat.position.y = 0.6;
     seat.castShadow = true;
@@ -2128,6 +2511,7 @@ export function buildTownStreetDressingMesh(): TownStreetDressingResult {
   ];
   signpostSpecs.forEach(([sx, sz, rotY], si) => {
     const sign = new THREE.Group();
+    sign.userData.ignoreCameraCollision = true;
     const post = new THREE.Mesh(signPostGeo, darkWoodMat);
     post.position.y = 1.55;
     post.castShadow = true;
@@ -2154,13 +2538,13 @@ export function buildTownStreetDressingMesh(): TownStreetDressingResult {
     });
   });
 
-  // 5. Playful Town Snowmen tucked beside village corners, Quest Board, Luxury Row garden & Market Plaza
+  // 5. Playful Town Snowmen tucked beside village lawns, South Semi-Circular Plaza & Food Market
   const snowmanSpecs: ReadonlyArray<[number, number, number, number]> = [
     [-10.2, -31.0, 0.25, 1.05],
-    [5.2, -30.5, -0.2, 0.95],
-    [33.5, -30.5, 0.18, 1.0],
-    [-27.2, 28.4, 0.45, 1.05],
-    [13.2, 30.2, -0.3, 1.0],
+    [4.5, -28.0, -0.2, 0.95],
+    [31.2, -28.2, 0.18, 1.0],
+    [-25.2, 27.5, 0.45, 1.05],
+    [13.2, 28.5, -0.3, 1.0],
     [-45.2, 6.2, 0.6, 1.1],
   ];
   snowmanSpecs.forEach(([mx, mz, rotY, sc], mi) => {
@@ -2210,6 +2594,7 @@ export type ScenicTownHouseStyle =
   | 'alpine_conservatory';
 
 export interface ScenicTownHouseSpec {
+  plotIndex: number;
   id: string;
   style: ScenicTownHouseStyle;
   label: string;
@@ -2223,60 +2608,24 @@ export interface ScenicTownHouseSpec {
 }
 
 /**
- * 4 Premium Luxury Buyable Village Houses lined up neatly on the South side of the Running Track
- * (Z = +35.5, facing North toward the Track & South Boulevard), mirroring the North Standard Village Row.
- * Distinct silhouettes, colors & architectural styles with 3.0–3.3u garden spacing between neighbors.
+ * 4 Premium Luxury Buyable Village Houses balanced across the island skyline
+ * (sourced directly from `SOUTH_LUXURY_HOUSES` in `lib/housing_catalog.ts`):
+ *  - SE Curved Fountain Wing: Windmill Bakery & Japanese Ryokan angled 3/4 SW toward the X=0 Fountain Plaza & South Overview Camera
+ *  - NE Cliff Villa Quarter: Nordic Stargazer Tower (cobalt spire) & Alpine Conservatory Glass Chalet balancing the NW Lighthouse!
  */
-export const SCENIC_TOWN_HOUSES: readonly ScenicTownHouseSpec[] = [
-  {
-    id: 'scenic_house_windmill_bakery',
-    style: 'windmill_bakery',
-    label: 'บ้านเบเกอรี่กังหันหิมะ',
-    price: 12000,
-    x: 6.5,
-    z: 35.5,
-    rotY: Math.PI,
-    halfW: 5.2,
-    halfD: 4.4,
-    doorPos: { x: 6.5, z: 28.8 },
-  },
-  {
-    id: 'scenic_house_japanese_ryokan',
-    style: 'japanese_ryokan',
-    label: 'เรียวกังออนเซ็นญี่ปุ่น',
-    price: 15000,
-    x: 20.0,
-    z: 35.5,
-    rotY: Math.PI,
-    halfW: 5.3,
-    halfD: 4.4,
-    doorPos: { x: 20.0, z: 28.8 },
-  },
-  {
-    id: 'scenic_house_nordic_tower',
-    style: 'nordic_tower',
-    label: 'บ้านหอคอยนักดูดาวนอร์ดิก',
-    price: 18000,
-    x: 33.5,
-    z: 35.5,
-    rotY: Math.PI,
-    halfW: 5.0,
-    halfD: 4.4,
-    doorPos: { x: 33.5, z: 28.8 },
-  },
-  {
-    id: 'scenic_house_alpine_conservatory',
-    style: 'alpine_conservatory',
-    label: 'ชาเลต์เรือนกระจกฮอกไกโด',
-    price: 22000,
-    x: 47.0,
-    z: 35.5,
-    rotY: Math.PI,
-    halfW: 5.2,
-    halfD: 4.4,
-    doorPos: { x: 47.0, z: 28.8 },
-  },
-];
+export const SCENIC_TOWN_HOUSES: readonly ScenicTownHouseSpec[] = SOUTH_LUXURY_HOUSES.map((h) => ({
+  plotIndex: h.plotIndex,
+  id: h.id,
+  style: h.style,
+  label: h.label,
+  price: h.price,
+  x: h.x,
+  z: h.z,
+  rotY: h.rotY,
+  halfW: h.halfW,
+  halfD: h.halfD,
+  doorPos: { x: h.doorPos.x, z: h.doorPos.z },
+}));
 
 export interface ScenicTownHousesRig {
   group: THREE.Group;
@@ -2286,16 +2635,24 @@ export interface ScenicTownHousesRig {
   swayingLanterns: THREE.Object3D[];
 }
 
+export interface ScenicLuxuryHouseRig {
+  group: THREE.Group;
+  obstacle: IslandObstacle;
+  smokePuffs: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }>;
+  windmillSails: THREE.Object3D[];
+  swayingLanterns: THREE.Object3D[];
+}
+
 /**
- * Builds the 4 unique Hero-Scale Scenic Town Houses (Windmill Bakery, Japanese Ryokan,
- * Nordic Stargazer Tower & Honey-Mustard Alpine Conservatory) using shared/cached Toon
- * materials, warm preset-synced windows/lanterns (0 PointLights), grounded contact shadows,
- * organic corner boulders, curling chimney smoke, and solid 2D rotated obstacles.
+ * Builds a single Hero-Scale Scenic Luxury Villa at local origin (rotated by `spec.rotY`)
+ * with an optional Sims-style FOR SALE sign out front when vacant.
  */
-export function buildScenicTownHousesMesh(): ScenicTownHousesRig {
-  const root = new THREE.Group();
-  root.name = 'scenic_town_houses';
-  const obstacles: IslandObstacle[] = [];
+export function buildScenicLuxuryHouseMesh(
+  spec: ScenicTownHouseSpec,
+  opts?: { forSale?: boolean }
+): ScenicLuxuryHouseRig {
+  const wrapper = new THREE.Group();
+  wrapper.name = spec.id;
   const smokePuffs: ScenicTownHousesRig['smokePuffs'] = [];
   const windmillSails: THREE.Object3D[] = [];
   const swayingLanterns: THREE.Object3D[] = [];
@@ -2393,10 +2750,9 @@ export function buildScenicTownHousesMesh(): ScenicTownHousesRig {
     }
   };
 
-  for (let i = 0; i < SCENIC_TOWN_HOUSES.length; i++) {
-    const spec = SCENIC_TOWN_HOUSES[i];
+  {
     const houseGroup = new THREE.Group();
-    houseGroup.name = spec.id;
+    houseGroup.name = `${spec.id}_body`;
 
     if (spec.style === 'windmill_bakery') {
       // ── 1. SW: Dutch-Alpine Windmill Bakery Cottage (Rose-Burgundy #c04868 + Vanilla Cream #fff5ea) ──
@@ -2927,23 +3283,55 @@ export function buildScenicTownHousesMesh(): ScenicTownHousesRig {
       houseGroup.scale.set(1.94, 1.9, 1.94);
     }
 
-    houseGroup.position.set(spec.x, 0, spec.z);
-    houseGroup.rotation.y = spec.rotY;
-    houseGroup.traverse((obj) => {
+    wrapper.add(houseGroup);
+
+    if (opts?.forSale) {
+      const forSaleSign = buildGhibliForSaleSignMesh();
+      forSaleSign.position.set(3.6, 0, 5.1);
+      forSaleSign.rotation.y = -0.18;
+      wrapper.add(forSaleSign);
+    }
+
+    wrapper.rotation.y = spec.rotY;
+    wrapper.traverse((obj) => {
       obj.userData.scenicHouseId = spec.id;
     });
-    root.add(houseGroup);
+  }
 
-    obstacles.push({
-      id: spec.id,
-      kind: 'box',
-      cx: spec.x,
-      cz: spec.z,
-      halfW: spec.halfW,
-      halfD: spec.halfD,
-      rotY: spec.rotY,
-      label: spec.label,
-    });
+  const obstacle: IslandObstacle = {
+    id: spec.id,
+    kind: 'box',
+    cx: spec.x,
+    cz: spec.z,
+    halfW: spec.halfW,
+    halfD: spec.halfD,
+    rotY: spec.rotY,
+    label: spec.label,
+  };
+
+  return { group: wrapper, obstacle, smokePuffs, windmillSails, swayingLanterns };
+}
+
+/**
+ * Builds all 4 Hero-Scale Scenic Town Houses (Windmill Bakery, Japanese Ryokan,
+ * Nordic Stargazer Tower & Alpine Conservatory) grouped in world space.
+ */
+export function buildScenicTownHousesMesh(): ScenicTownHousesRig {
+  const root = new THREE.Group();
+  root.name = 'scenic_town_houses';
+  const obstacles: IslandObstacle[] = [];
+  const smokePuffs: ScenicTownHousesRig['smokePuffs'] = [];
+  const windmillSails: THREE.Object3D[] = [];
+  const swayingLanterns: THREE.Object3D[] = [];
+
+  for (const spec of SCENIC_TOWN_HOUSES) {
+    const built = buildScenicLuxuryHouseMesh(spec);
+    built.group.position.set(spec.x, 0, spec.z);
+    root.add(built.group);
+    obstacles.push(built.obstacle);
+    smokePuffs.push(...built.smokePuffs);
+    windmillSails.push(...built.windmillSails);
+    swayingLanterns.push(...built.swayingLanterns);
   }
 
   return { group: root, obstacles, smokePuffs, windmillSails, swayingLanterns };

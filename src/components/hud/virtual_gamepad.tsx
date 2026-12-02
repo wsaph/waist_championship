@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { globalInputManager, type InputManager } from '@/engine/core/input_manager';
 import type { IslandContextAction } from '@/src/components/hud/island_proximity_hud';
 import type { VirtualGamepadLayoutMode } from '@/types/game_types';
+import { CoinText } from '@/src/components/ui/gold_coin_icon';
 
 export interface VirtualGamepadProps {
   visible: boolean;
@@ -418,7 +419,11 @@ export function VirtualGamepad({
                         primaryAction ? 'text-amber-950/85' : 'text-amber-200/65'
                       }`}
                     >
-                      {primaryAction?.subLabel || 'เดินเข้าใกล้'}
+                      {primaryAction?.subLabel ? (
+                        <CoinText text={primaryAction.subLabel} size={11} />
+                      ) : (
+                        'เดินเข้าใกล้'
+                      )}
                     </span>
                   )}
                 </button>

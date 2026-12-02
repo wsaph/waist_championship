@@ -22,6 +22,7 @@ export interface QualityConfig {
 
 export type CameraMode = 'follow' | 'closeup' | 'overview';
 export type CameraStylePreset =
+  | 'street_walk'
   | 'standard'
   | 'over_shoulder'
   | 'wide_center'
@@ -43,6 +44,7 @@ export interface CameraPresetConfig {
   shoulderOffsetX: number;
   defaultDistance: number;
   targetOffsetY: number;
+  defaultPitchDeg?: number;
 }
 
 export type GenderType = 'male' | 'female';

@@ -24,6 +24,8 @@ export interface IslandTagFrameConfig {
   headerBottom: number;
   cameraMode: 'overview' | 'follow' | 'closeup';
   walkerPos: THREE.Vector3 | null;
+  /** True when third-person follow camera is at a low street-level pitch (< 26°). */
+  isStreetLevel?: boolean;
 }
 
 export interface IslandTagSubmitInput {
@@ -111,6 +113,26 @@ function toggleClassSafe(el: HTMLElement, className: string, force: boolean): vo
   }
 }
 
+function getStreetLevelCullDistance(category: IslandTagCategory, isMobile: boolean): number {
+  switch (category) {
+    case 'vacant_house':
+    case 'marker':
+      return isMobile ? 28 : 32;
+    case 'house':
+    case 'top7':
+      return isMobile ? 34 : 42;
+    case 'player':
+      return isMobile ? 36 : 44;
+    case 'landmark':
+    case 'sports':
+      return isMobile ? 50 : 60;
+    case 'me':
+    case 'sports_live':
+    default:
+      return Infinity;
+  }
+}
+
 export function createIslandTagLayoutManager(): IslandTagLayoutManager {
   const projVec = new THREE.Vector3();
   const pending: PendingTagItem[] = [];
@@ -125,6 +147,7 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
   let curHeaderBottom = 64;
   let curCameraMode: 'overview' | 'follow' | 'closeup' = 'overview';
   let curWalkerPos: THREE.Vector3 | null = null;
+  let curIsStreetLevel = false;
 
   const getCache = (el: HTMLElement): CachedDomTagState => {
     let st = domCache.get(el);
@@ -159,6 +182,7 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
     curHeaderBottom = Math.max(44, config.headerBottom);
     curCameraMode = config.cameraMode;
     curWalkerPos = config.walkerPos;
+    curIsStreetLevel = Boolean(config.isStreetLevel);
   };
 
   const submit = (input: IslandTagSubmitInput) => {
@@ -202,6 +226,22 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
 
     const isMobile = curVw < 768;
     const isNearWalker = walkerDist <= nearWalkerRadius;
+    const streetLevelActive = curCameraMode === 'follow' && curIsStreetLevel;
+
+    // Street-level horizon culling: hide far tags behind distant buildings so the skyline stays clean
+    let streetFadeMult = 1;
+    if (streetLevelActive && !neverCull && !forceExpanded && category !== 'me' && !isNearWalker) {
+      const maxStreetDist = getStreetLevelCullDistance(category, isMobile);
+      if (camDist > maxStreetDist) {
+        applyHidden(el);
+        return;
+      }
+      const fadeBand = 10;
+      if (Number.isFinite(maxStreetDist) && camDist > maxStreetDist - fadeBand) {
+        const t = Math.max(0, Math.min(1, (maxStreetDist - camDist) / fadeBand));
+        streetFadeMult = 0.2 + t * 0.8;
+      }
+    }
 
     // 3-Tier Distance LOD:
     // - Tier 1 (Near): Walker is close OR camera is close -> Full expanded badge, opacity 1.0
@@ -236,8 +276,8 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
       }
     } else {
       // Follow / Close-up 3rd-person camera
-      const nearThresh = isMobile ? 24 : 32;
-      const farThresh = isMobile ? 40 : 52;
+      const nearThresh = streetLevelActive ? (isMobile ? 20 : 26) : isMobile ? 24 : 32;
+      const farThresh = streetLevelActive ? (isMobile ? 32 : 40) : isMobile ? 40 : 52;
       if (camDist <= nearThresh) {
         compact = false;
         opacity = 1;
@@ -249,6 +289,7 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
         const fadeFactor = Math.max(0, Math.min(1, (camDist - farThresh) / 52));
         opacity = Math.max(0.58, 0.88 - fadeFactor * 0.28);
       }
+      opacity *= streetFadeMult;
     }
 
     const estW = Math.min(isMobile ? 140 : 200, compact ? compactWidth : fullWidth);
@@ -294,8 +335,19 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
 
     const isMobile = curVw < 768;
     const isTablet = curVw >= 768 && curVw < 1280;
-    // Cap simultaneous secondary labels on tight mobile screens to keep 3D world open & clean
-    const maxSecondaryCount = isMobile ? 14 : isTablet ? 24 : 44;
+    const streetLevelActive = curCameraMode === 'follow' && curIsStreetLevel;
+    // Cap simultaneous secondary labels so street-level skyline & narrow mobile screens stay clean
+    const maxSecondaryCount = streetLevelActive
+      ? isMobile
+        ? 8
+        : isTablet
+          ? 14
+          : 22
+      : isMobile
+        ? 14
+        : isTablet
+          ? 24
+          : 44;
     let placedSecondary = 0;
 
     const placed: PendingTagItem[] = [];
@@ -332,12 +384,13 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
           if (!stillOverlapping) break;
         }
 
-        // If densely stacked on mobile/tablet and this is a lower-priority tag, hide temporarily instead of overlapping
+        // If densely stacked on mobile/tablet or along the street-level horizon, hide lower-priority tags cleanly
         const shouldCullOverlap =
           !cur.neverCull &&
           stillOverlapping &&
           ((isMobile && cur.priority >= 2) ||
             (isTablet && cur.priority >= 3) ||
+            (streetLevelActive && cur.priority >= 3) ||
             (cur.priority >= 4 && overlapCount >= 1));
 
         if (shouldCullOverlap) {

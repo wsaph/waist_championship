@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
-import { assertActiveUserSession } from '@/lib/session_guard';
+import {
+  assertActiveUserSession,
+  evaluateSessionMatch,
+  extractRequestSessionToken,
+} from '@/lib/session_guard';
 import {
   CONTRACT_BOARD_SLUG,
   computeBetPayouts,
@@ -19,7 +23,24 @@ export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
     const slug = (url.searchParams.get('slug') || CONTRACT_BOARD_SLUG).trim() || CONTRACT_BOARD_SLUG;
-    const board = await fetchContractBoard(slug);
+    const rawViewerId = Number(url.searchParams.get('viewerId') ?? 0);
+    let verifiedViewerId: number | null = null;
+    if (Number.isFinite(rawViewerId) && rawViewerId > 0) {
+      const candidateId = Math.floor(rawViewerId);
+      const tokenRes = await turso.execute({
+        sql: `SELECT active_session_token FROM users WHERE id = ? LIMIT 1`,
+        args: [candidateId],
+      });
+      if (tokenRes.rows.length > 0) {
+        const dbToken = String(tokenRes.rows[0].active_session_token ?? '');
+        const reqToken = extractRequestSessionToken(req);
+        const match = evaluateSessionMatch(dbToken, reqToken);
+        if (match === 'valid' || match === 'needs_migration') {
+          verifiedViewerId = candidateId;
+        }
+      }
+    }
+    const board = await fetchContractBoard(slug, verifiedViewerId);
     if (!board) {
       return NextResponse.json({ error: 'ไม่พบข้อมูลบอร์ดสัญญานี้' }, { status: 404 });
     }
@@ -121,7 +142,7 @@ export async function POST(req: Request) {
 
       const [updatedUser, board] = await Promise.all([
         turso.execute({ sql: `SELECT points FROM users WHERE id = ?`, args: [userId] }),
-        fetchContractBoard(slug),
+        fetchContractBoard(slug, userId),
       ]);
 
       return NextResponse.json({
@@ -160,7 +181,7 @@ export async function POST(req: Request) {
         args: [proofText.slice(0, 400), nowIso, slug],
       });
 
-      const board = await fetchContractBoard(slug);
+      const board = await fetchContractBoard(slug, userId);
       return NextResponse.json({
         message: 'ส่งหลักฐานเรียบร้อย! ปิดรับเดิมพันและเปิดให้เพื่อนในสนามโหวตตัดสินผลแล้ว ✅',
         board,
@@ -192,7 +213,7 @@ export async function POST(req: Request) {
         args: [slug, userId, vote, comment],
       });
 
-      const board = await fetchContractBoard(slug);
+      const board = await fetchContractBoard(slug, userId);
       return NextResponse.json({
         message: `บันทึกโหวต "${vote === 'pass' ? 'ผ่าน ✅' : 'ไม่ผ่าน ❌'}" เรียบร้อย!`,
         board,
@@ -294,7 +315,7 @@ export async function POST(req: Request) {
 
       const [updatedUser, board] = await Promise.all([
         turso.execute({ sql: `SELECT points FROM users WHERE id = ?`, args: [userId] }),
-        fetchContractBoard(slug),
+        fetchContractBoard(slug, userId),
       ]);
 
       return NextResponse.json({

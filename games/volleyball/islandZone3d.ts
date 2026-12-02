@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
 import { projectAndPositionFloatingTag } from '@/engine/scene/floating_tag_utils';
 import { convertGroupToStylizedToon, setMaterialOutline } from '@/engine/scene/toon_art_system';
-import { createIslandActorShowcaseController } from '@/engine/entities/sports_zones_entity';
 import type { GameIslandZoneContext, GameIslandZoneInstance } from '../types';
 
 export function createVolleyballIslandZone(
@@ -204,11 +203,6 @@ export function createVolleyballIslandZone(
   vbMascotBall.castShadow = true;
   vbCourtGroup.add(vbMascotBall);
   convertGroupToStylizedToon(vbCourtGroup, { outline: true });
-
-  const actorShowcase = createIslandActorShowcaseController(
-    vbCourtGroup,
-    ctx.labelsContainer
-  );
   ctx.scene.add(vbCourtGroup);
 
   const vbCourtTagEl = document.createElement('div');
@@ -219,7 +213,10 @@ export function createVolleyballIslandZone(
       new THREE.Vector3(vbCourtPos.x, 8.2, vbCourtPos.z + 13.5)
     );
     const liveVb = ctx.getLiveLobby('volleyball');
-    if (ctx.isNearZone('volleyball') || liveVb?.status === 'started') {
+    if (liveVb?.status === 'started') {
+      return;
+    }
+    if (ctx.isNearZone('volleyball')) {
       ctx.openGame({
         gameId: 'volleyball',
         roomCode: '7777',
@@ -240,38 +237,8 @@ export function createVolleyballIslandZone(
     group: vbCourtGroup,
     position: vbCourtPos,
     proximityRadius: ov?.proximityRadius ?? 6.8,
-    update: ({ elapsed, delta, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
+    update: ({ elapsed, camera, viewportWidth, viewportHeight, minVisibleY = 0, tagLayout }) => {
       const liveVb = ctx.getLiveLobby('volleyball');
-      const is2v2 = (liveVb?.mode || '2v2') === '2v2';
-
-      actorShowcase.syncRoster(
-        liveVb?.roster,
-        liveVb ? `${liveVb.status}|${liveVb.mode || '2v2'}` : '',
-        ctx.getPlayers(),
-        (slotEntry) => {
-          const team = slotEntry.slotId.startsWith('L') ? 'left' : 'right';
-          const x =
-            slotEntry.slotId === 'L1'
-              ? is2v2
-                ? -2.35
-                : -2.85
-              : slotEntry.slotId === 'L2'
-                ? -4.15
-                : slotEntry.slotId === 'R1'
-                  ? is2v2
-                    ? 2.35
-                    : 2.85
-                  : 4.15;
-          const z = !is2v2 ? 0 : slotEntry.slotId.endsWith('1') ? -1.35 : 1.35;
-          return {
-            x,
-            y: 0.15,
-            z,
-            rotY: team === 'left' ? 0 : Math.PI,
-            scale: 0.84,
-          };
-        }
-      );
 
       const nextTagSig = liveVb
         ? `${liveVb.status}|${liveVb.mode}|${liveVb.count}|${liveVb.max}|${liveVb.scoreLeft ?? 0}|${liveVb.scoreRight ?? 0}`
@@ -281,7 +248,7 @@ export function createVolleyballIslandZone(
         if (liveVb?.status === 'started') {
           vbCourtTagEl.innerHTML = `
             <div class="player-tag-pill player-tag-pill--live">
-              🔒 🏐 วอลเลย์บอล ${liveVb.scoreLeft ?? 0}:${liveVb.scoreRight ?? 0}<span class="tag-detail"> • ${(liveVb.mode || '2v2').toUpperCase()} คลิกดู!</span>
+              🔒 🏐 วอลเลย์บอล ${liveVb.scoreLeft ?? 0}:${liveVb.scoreRight ?? 0}<span class="tag-detail"> • ${(liveVb.mode || '2v2').toUpperCase()} กำลังแข่ง</span>
             </div>
           `;
         } else if (liveVb?.status === 'waiting') {
@@ -299,42 +266,9 @@ export function createVolleyballIslandZone(
         }
       }
 
-      const actors = actorShowcase.getActors();
-      if (liveVb?.status === 'started') {
-        const rallyPhase = elapsed * 2.6;
-        const rallySin = Math.sin(rallyPhase);
-        vbMascotBall.position.set(
-          rallySin * 3.35,
-          1.85 + Math.abs(Math.cos(rallyPhase)) * 2.25,
-          Math.sin(elapsed * 1.35) * 1.15
-        );
-        vbMascotBall.rotation.y = elapsed * 3.2;
-        vbMascotBall.rotation.z = -rallySin * 2.4;
-
-        actors.forEach((act, ai) => {
-          const ballTowardMe = act.team === 'left' ? rallySin < -0.55 : rallySin > 0.55;
-          const jumpY = ballTowardMe
-            ? Math.abs(Math.sin(elapsed * 7.5 + ai)) * 0.72
-            : Math.abs(Math.sin(elapsed * 3.8 + ai)) * 0.08;
-          const swayX = Math.sin(elapsed * 2.8 + ai * 1.4) * 0.28;
-          act.root.position.set(act.baseX + swayX, act.baseY + jumpY, act.baseZ);
-          act.charParts.mixer?.update(delta);
-          if (!act.charParts.mixer) {
-            act.charParts.armL.rotation.z = ballTowardMe ? 2.4 : 0.35;
-            act.charParts.armR.rotation.z = ballTowardMe ? 2.4 : -0.35;
-          }
-        });
-      } else {
-        vbMascotBall.position.set(0, 3.85 + Math.sin(elapsed * 2.8) * 0.32, 0);
-        vbMascotBall.rotation.y = elapsed * 1.4;
-        vbMascotBall.rotation.z = elapsed * 0.7;
-
-        actors.forEach((act, ai) => {
-          const hop = Math.abs(Math.sin(elapsed * 4.2 + ai * 1.3)) * 0.14;
-          act.root.position.set(act.baseX, act.baseY + hop, act.baseZ);
-          act.charParts.mixer?.update(delta);
-        });
-      }
+      vbMascotBall.position.set(0, 3.85 + Math.sin(elapsed * 2.8) * 0.32, 0);
+      vbMascotBall.rotation.y = elapsed * 1.4;
+      vbMascotBall.rotation.z = elapsed * 0.7;
 
       const vbTagY = vbCourtPos.y + 5.1 * (ov?.scaleY ?? 1);
       if (tagLayout) {
@@ -363,18 +297,8 @@ export function createVolleyballIslandZone(
           tempVec: tempProj,
         });
       }
-
-      actorShowcase.projectLabels(
-        vbCourtPos,
-        camera,
-        viewportWidth,
-        viewportHeight,
-        2.25,
-        minVisibleY
-      );
     },
     dispose: () => {
-      actorShowcase.dispose();
       vbCourtTagEl.remove();
       ctx.scene.remove(vbCourtGroup);
       disposeObject3D(vbCourtGroup);

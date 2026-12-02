@@ -21,11 +21,13 @@ import { gameUiStore } from '@/store/game_ui_store';
 import { GameCanvas } from '@/src/components/canvas/game_canvas';
 import { VirtualGamepad } from '@/src/components/hud/virtual_gamepad';
 import { CameraToggleHud } from '@/src/components/hud/camera_toggle_hud';
+import { IslandMinimapHud } from '@/src/components/hud/island_minimap_hud';
 import {
   ToastStack,
   inferToastKind,
   type ToastEntry,
 } from '@/src/components/hud/toast_stack';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import { useTouchDevice } from '@/src/hooks/use_touch_device';
 import {
   CompetitorProgressHud,
@@ -36,6 +38,10 @@ import {
   buildIslandContextActions,
   type NearbyVillageTarget,
 } from '@/src/components/hud/island_proximity_hud';
+import {
+  getActiveIslandMarketMeta,
+  updateChristmasMarketAnimation,
+} from '@/engine/entities/sapporo_christmas_market_mesh';
 import {
   buildCharacterMesh,
   animateCharacterMotion,
@@ -69,14 +75,21 @@ import {
   type GuardPrank,
 } from '@/lib/guard_pranks';
 import { createGuardPrankFxRig } from '@/engine/entities/guard_prank_fx_entity';
-import { startBgm, stopBgm } from '@/engine/core/audio_manager';
+import {
+  DEFAULT_ISLAND_BGM_TRACK,
+  preloadBgm,
+  startBgm,
+  stopBgm,
+} from '@/engine/core/audio_manager';
 import {
   SHOP_ITEMS,
   FREE_DEFAULT_ITEMS,
+  DEFAULT_GACHA_BANNER_ID,
+  getGachaBannerConfig,
   computeGoalProgress,
   getGoalTypeMeta,
-  getSideQuestRewardHint,
   resolveBreedOption,
+  type GachaBannerId,
   type GenderType,
   type GoalType,
   type ShopCategory,
@@ -91,14 +104,10 @@ import {
   disposeObject3D,
   getQualityConfig,
   IslandLightingController,
-  LIGHTING_OVERRIDE_OPTIONS,
-  loadLightingOverride,
   loadQualityMode,
   QUALITY_MODE_OPTIONS,
   resolveIslandLightingTarget,
-  saveLightingOverride,
   saveQualityMode,
-  type LightingOverrideMode,
   type QualityMode,
 } from '@/engine/scene/scene_manager';
 import {
@@ -133,10 +142,6 @@ const PetCafeModal = dynamic(
   () => import('@/components/PetCafeModal').then((m) => m.PetCafeModal),
   { ssr: false }
 );
-const QuestBoardModal = dynamic(
-  () => import('@/components/QuestBoardModal').then((m) => m.QuestBoardModal),
-  { ssr: false }
-);
 const ContractBoardModal = dynamic(
   () => import('@/src/components/hud/contract_board_modal').then((m) => m.ContractBoardModal),
   { ssr: false }
@@ -151,10 +156,18 @@ import {
   shouldShowFullPlayerTag,
 } from '@/engine/scene/floating_tag_utils';
 import {
+  CAMERA_STYLE_PRESETS,
   CameraController,
   type CameraMode,
   type CameraStylePreset,
 } from '@/engine/scene/camera_controller';
+import { buildDistantMountainRing } from '@/engine/entities/horizon_mountains_entity';
+import type {
+  MinimapFrameData,
+  MinimapHouseMarker,
+  MinimapLandmarkMarker,
+  MinimapWorldBounds,
+} from '@/engine/scene/minimap_renderer';
 import {
   createIslandTycoonBoardController,
   getIslandPawnBoardSlotPos,
@@ -180,11 +193,13 @@ const HouseInteriorModal = dynamic(
 );
 import {
   buildDefaultIslandObstacles,
+  buildSportsZoneStructureObstacles,
   clampPointToRoundedBounds,
-  computeDistanceToRoundedShore,
   computeIslandTownSpawnPositions,
+  evaluateIslandShoreAndPierFishing,
   projectWalkTargetOutsideObstacles,
   resolveWalkStep,
+  type IslandObstacle,
   type WalkBounds,
 } from '@/engine/physics/island_collision';
 import {
@@ -205,18 +220,17 @@ import {
   createSnowRoofOverhang,
   createSoftContactShadowMesh,
   createStylizedToonMaterial,
+  ISLAND_SEA_LEVEL_Y,
   ISLAND_SNOW_GROUND_HEX,
   ROOF_SNOW_WHITE_HEX,
   setMaterialOutline,
 } from '@/engine/scene/toon_art_system';
 import {
+  buildIslandFishingPiersMesh,
   buildIslandPathwaysMesh,
-  buildRealEstateBoothMesh,
-  buildScenicTownHousesMesh,
   buildTownStreetDressingMesh,
   buildWinterFountainPlazaMesh,
-  SCENIC_TOWN_HOUSES,
-  type ScenicTownHousesRig,
+  ISLAND_PIER_WALK_SPECS,
   type WinterFountainPlazaRig,
 } from '@/engine/entities/village_house_mesh';
 import {
@@ -229,9 +243,16 @@ import {
 } from '@/engine/entities/housing_entity';
 import {
   computeVillageTotalPlotCount,
+  getVacantPlotMeta,
   type PublicIslandHouse,
 } from '@/lib/housing_catalog';
-import { formatCountdownTh, type QuestBoardItem } from '@/lib/quest_board';
+import {
+  CONTRACT_BOARD_SLUG,
+  getContractNoticeDailySeenKey,
+  getContractNoticeMuteKey,
+  shouldAutoShowContractBoardNotice,
+  type ContractBoardView,
+} from '@/lib/contract_board';
 import {
   fetchHokkaidoHybridWeather,
   getBangkokDayPhase,
@@ -553,42 +574,16 @@ export default function Arena3DPage() {
   const [isNearCafe, setIsNearCafe] = useState(false);
   const [isNearFoodStall, setIsNearFoodStall] = useState(false);
   const [isNearQuestBoard, setIsNearQuestBoard] = useState(false);
-  const [isNearQuestBoardBack, setIsNearQuestBoardBack] = useState(false);
   const [isNearFortune, setIsNearFortune] = useState(false);
   const [isPetCafeOpen, setIsPetCafeOpen] = useState(false);
-  const [isQuestBoardOpen, setIsQuestBoardOpen] = useState(false);
   const [isContractBoardOpen, setIsContractBoardOpen] = useState(false);
+  const [isContractBoardDailyNotice, setIsContractBoardDailyNotice] = useState(false);
+  const [prefetchedContractBoard, setPrefetchedContractBoard] = useState<ContractBoardView | null>(null);
+  const [isContractNoticeMuted, setIsContractNoticeMuted] = useState(false);
   const [contractBoardSyncVersion, setContractBoardSyncVersion] = useState(0);
+  const contractNoticeCheckedRef = useRef<string>('');
   const [isFortuneOpen, setIsFortuneOpen] = useState(false);
-  const [questBoardFocusId, setQuestBoardFocusId] = useState<number | null>(null);
-  const [quests, setQuests] = useState<QuestBoardItem[]>([]);
-  const activeQuestTagByUserId = React.useMemo(() => {
-    const map: Record<number, string> = {};
-    const countMap: Record<number, number> = {};
-    for (const q of quests) {
-      if (q.status !== 'active' && q.status !== 'voting') continue;
-      for (const m of q.party) {
-        if (m.inviteStatus !== 'accepted') continue;
-        countMap[m.userId] = (countMap[m.userId] || 0) + 1;
-        if (!map[m.userId]) {
-          const clean = q.title.trim();
-          map[m.userId] = clean.length > 20 ? `${clean.slice(0, 19)}…` : clean;
-        }
-      }
-    }
-    for (const uidStr of Object.keys(countMap)) {
-      const uid = Number(uidStr);
-      if (countMap[uid] > 1) {
-        map[uid] = `${map[uid]} (+${countMap[uid] - 1})`;
-      }
-    }
-    return map;
-  }, [quests]);
-  const activeQuestTagByUserIdRef = useRef<Record<number, string>>(activeQuestTagByUserId);
-  activeQuestTagByUserIdRef.current = activeQuestTagByUserId;
-  const [betBannerDismissed, setBetBannerDismissed] = useState(false);
   const [isNearOcean, setIsNearOcean] = useState(false);
-  const [isNearRealEstate, setIsNearRealEstate] = useState(false);
   const islandBoundsRef = useRef<{ centerX: number; centerZ: number; w: number; d: number }>({
     centerX: 9.0,
     centerZ: 0,
@@ -624,14 +619,22 @@ export default function Arena3DPage() {
   const isNearCafeRef = useRef<boolean>(false);
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
-  const isNearQuestBoardBackRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
-  const isNearRealEstateRef = useRef<boolean>(false);
   const [islandHouses, setIslandHouses] = useState<PublicIslandHouse[]>([]);
   const [isHouseModalOpen, setIsHouseModalOpen] = useState<boolean>(false);
+  const [viewingHouseOwnerId, setViewingHouseOwnerId] = useState<number | null>(null);
   const [selectedHousePlotIndex, setSelectedHousePlotIndex] = useState<number | null>(null);
   const [nearbyHouse, setNearbyHouse] = useState<NearbyVillageTarget | null>(null);
   const nearbyHouseKeyRef = useRef<string>('');
+  const minimapSceneRef = useRef<{
+    bounds: MinimapWorldBounds;
+    walkBounds: WalkBounds;
+    trackRect: { minX: number; maxX: number; minZ: number; maxZ: number };
+    landmarks: MinimapLandmarkMarker[];
+    houses: MinimapHouseMarker[];
+    getObstacles: () => IslandObstacle[];
+    sampleGroundY: (wx: number, wz: number) => number;
+  } | null>(null);
   const islandTycoonCtrlRef = useRef<IslandTycoonBoardController | null>(null);
   const roamMarkersRef = useRef<IslandRoamMarkerRefItem[]>([]);
   const isNearOceanRef = useRef<boolean>(false);
@@ -688,11 +691,13 @@ export default function Arena3DPage() {
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const cameraCtrlRef = useRef<CameraController | null>(null);
-  const cameraModeRef = useRef<CameraMode>('overview');
-  const cameraPresetRef = useRef<CameraStylePreset>('over_shoulder');
-  const [cameraModeUi, setCameraModeUi] = useState<CameraMode>('overview');
-  const [cameraPresetUi, setCameraPresetUi] = useState<CameraStylePreset>('over_shoulder');
-  const [cameraPointerLockedUi, setCameraPointerLockedUi] = useState<boolean>(false);
+  const defaultIslandCamMode: CameraMode = TYCOON_FEATURE_ENABLED ? 'overview' : 'follow';
+  const defaultIslandCamPreset: CameraStylePreset = TYCOON_FEATURE_ENABLED
+    ? 'over_shoulder'
+    : 'street_walk';
+  const cameraModeRef = useRef<CameraMode>(defaultIslandCamMode);
+  const cameraPresetRef = useRef<CameraStylePreset>(defaultIslandCamPreset);
+  const [cameraModeUi, setCameraModeUi] = useState<CameraMode>(defaultIslandCamMode);
   const cameraTargetPosRef = useRef<THREE.Vector3 | null>(null);
   const cameraLookAtRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.2, 0));
   const charMeshesRef = useRef<any[]>([]);
@@ -755,6 +760,8 @@ export default function Arena3DPage() {
   }, []);
   const currentUserIdRef = useRef<number | null>(null);
   const pauseArenaRenderRef = useRef<boolean>(false);
+  const arenaContextLostRef = useRef<boolean>(false);
+  const [arenaWebglRecoveryKey, setArenaWebglRecoveryKey] = useState<number>(0);
   const claimingCoinRef = useRef<boolean>(false);
   const claimBeachCoinRef = useRef<(slotId: number, spawnToken: string) => Promise<void>>(async () => { });
   const lunchCoinsRef = useRef<Array<{ slotId: number; spawnToken: string; x: number; z: number }>>([]);
@@ -762,8 +769,6 @@ export default function Arena3DPage() {
   const [isLunchRush, setIsLunchRush] = useState<boolean>(false);
   const autoCheckinTriedRef = useRef<Set<number>>(new Set());
   const [qualityMode, setQualityMode] = useState<QualityMode>('auto');
-  const [lightingOverride, setLightingOverride] = useState<LightingOverrideMode>('auto');
-  const lightingOverrideRef = useRef<LightingOverrideMode>('auto');
   const [hokkaidoTimeJst, setHokkaidoTimeJst] = useState<string>('');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const { isTouchDevice } = useTouchDevice();
@@ -773,9 +778,6 @@ export default function Arena3DPage() {
 
   useEffect(() => {
     setQualityMode(loadQualityMode());
-    const savedLighting = loadLightingOverride();
-    lightingOverrideRef.current = savedLighting;
-    setLightingOverride(savedLighting);
     try {
       const savedPad = localStorage.getItem('waist_virtual_gamepad_override');
       if (savedPad === 'on') setVirtualGamepadOverride(true);
@@ -840,12 +842,6 @@ export default function Arena3DPage() {
   const handleChangeQualityMode = useCallback((next: QualityMode) => {
     setQualityMode(next);
     saveQualityMode(next);
-  }, []);
-
-  const handleChangeLightingOverride = useCallback((next: LightingOverrideMode) => {
-    lightingOverrideRef.current = next;
-    setLightingOverride(next);
-    saveLightingOverride(next);
   }, []);
 
   const [isFeedbackOpen, setIsFeedbackOpen] = useState<boolean>(false);
@@ -924,50 +920,6 @@ export default function Arena3DPage() {
   useEffect(() => {
     currentUserIdRef.current = currentUserId;
   }, [currentUserId]);
-
-  const fetchQuests = useCallback(async () => {
-    try {
-      const res = await fetch('/api/quests', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.quests)) {
-        setQuests(data.quests);
-      }
-    } catch {
-      // ignore transient network errors
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchQuests();
-    const iv = setInterval(fetchQuests, 30_000);
-    return () => clearInterval(iv);
-  }, [fetchQuests]);
-
-  const openQuestBoard = useCallback(
-    (focusQuestId: number | null = null) => {
-      setQuestBoardFocusId(focusQuestId);
-      setIsQuestBoardOpen(true);
-      fetchQuests();
-    },
-    [fetchQuests]
-  );
-  const openQuestBoardRef = useRef(openQuestBoard);
-  useEffect(() => {
-    openQuestBoardRef.current = openQuestBoard;
-  }, [openQuestBoard]);
-
-  const handleQuestsUpdated = useCallback(
-    (nextQuests: QuestBoardItem[], nextUserPoints?: number) => {
-      setQuests(nextQuests);
-      if (typeof nextUserPoints === 'number' && currentUserId !== null) {
-        setPlayers((prev) =>
-          prev.map((p) => (p.id === currentUserId ? { ...p, points: nextUserPoints } : p))
-        );
-      }
-    },
-    [currentUserId]
-  );
 
   useEffect(() => {
     playersRef.current = players;
@@ -1343,7 +1295,6 @@ export default function Arena3DPage() {
       isJoinOpen ||
       games.isAnyGameOpen ||
       isPetCafeOpen ||
-      isQuestBoardOpen ||
       isContractBoardOpen ||
       isFortuneOpen ||
       isHouseModalOpen ||
@@ -1357,15 +1308,19 @@ export default function Arena3DPage() {
     globalInputManager.clearAll();
     walkTargetRef.current = null;
     if (wasPaused && !shouldPause && typeof window !== 'undefined') {
-      requestAnimationFrame(() => {
-        window.dispatchEvent(new Event('resize'));
-      });
+      if (arenaContextLostRef.current) {
+        arenaContextLostRef.current = false;
+        setArenaWebglRecoveryKey((k) => k + 1);
+      } else {
+        requestAnimationFrame(() => {
+          window.dispatchEvent(new Event('resize'));
+        });
+      }
     }
   }, [
     isJoinOpen,
     games.isAnyGameOpen,
     isPetCafeOpen,
-    isQuestBoardOpen,
     isContractBoardOpen,
     isFortuneOpen,
     isHouseModalOpen,
@@ -1421,13 +1376,11 @@ export default function Arena3DPage() {
           ? '🔮 กำลังดูดวงกับแม่หมอ...'
           : isContractBoardOpen
             ? '📋 กำลังอ่านบอร์ดประกาศ...'
-            : isQuestBoardOpen
-              ? '📋 กำลังดูกระดานภารกิจ...'
-              : festival.busyModalLabel
-                ? festival.busyModalLabel
-                : isJoinOpen
-                  ? '👗 กำลังแต่งตัว...'
-                  : '';
+            : festival.busyModalLabel
+              ? festival.busyModalLabel
+              : isJoinOpen
+                ? '👗 กำลังแต่งตัว...'
+                : '';
     myBusyLabelRef.current = label;
     if (currentUserId && currentUserId > 0) {
       broadcastRealtimeEvent('busy_status', { userId: currentUserId, label });
@@ -1437,7 +1390,6 @@ export default function Arena3DPage() {
     isPetCafeOpen,
     isFortuneOpen,
     isContractBoardOpen,
-    isQuestBoardOpen,
     festival.busyModalLabel,
     isJoinOpen,
     currentUserId,
@@ -1459,7 +1411,6 @@ export default function Arena3DPage() {
         actorName?: string;
         actorEmoji?: string;
         detail?: string;
-        dividends?: any[];
       }
     ) => {
       broadcastRealtimeEvent('arena_sync', {
@@ -1468,7 +1419,6 @@ export default function Arena3DPage() {
         actorName: meta?.actorName ?? '',
         actorEmoji: meta?.actorEmoji ?? '✨',
         detail: meta?.detail ?? '',
-        dividends: meta?.dividends ?? [],
         ts: Date.now(),
       });
     },
@@ -1587,10 +1537,13 @@ export default function Arena3DPage() {
       cancelFishing();
       games.closeAllGames();
       setIsPetCafeOpen(false);
-      setIsQuestBoardOpen(false);
       setIsContractBoardOpen(false);
+      setIsContractBoardDailyNotice(false);
+      contractNoticeCheckedRef.current = '';
       setIsFortuneOpen(false);
       setIsHouseModalOpen(false);
+      setViewingHouseOwnerId(null);
+      setSelectedHousePlotIndex(null);
       festival.closeModal();
       setIsJoinOpen(false);
       setIsLogOpen(false);
@@ -1915,12 +1868,8 @@ export default function Arena3DPage() {
       games.resetAllProximities();
       isNearQuestBoardRef.current = false;
       setIsNearQuestBoard(false);
-      isNearQuestBoardBackRef.current = false;
-      setIsNearQuestBoardBack(false);
       isNearFortuneRef.current = false;
       setIsNearFortune(false);
-      isNearRealEstateRef.current = false;
-      setIsNearRealEstate(false);
       setFishingResult(null);
       cancelFishing();
     }
@@ -2198,37 +2147,17 @@ export default function Arena3DPage() {
             });
             showToast(
               '👑',
-              'เบี้ยเลี้ยงเจ้าบัลลังก์ประจำเช้านี้!',
+              'โบนัสเจ้าบัลลังก์ประจำเช้านี้!',
               `${payload.actorEmoji || '👑'} ${payload.actorName} ${payload.detail ||
-              'ครองอันดับ 1 ตอน 07:00 น. รับโบนัสเข้าสนาม +15 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)'
+              'ครองอันดับ 1 ตอน 07:00 น. รับโบนัสล็อกอินตามยอดก้าว! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)'
               }`
             );
           } else if (payload.reason === 'weight_logged') {
-            const divs = Array.isArray(payload.dividends) ? payload.dividends : [];
-            const myWin = divs.find((d: any) => Number(d.userId) === currentUserIdRef.current);
-            if (myWin) {
-              confetti({ particleCount: 95, spread: 80, origin: { y: 0.6 } });
-              if (myWin.kind === 'cheer') {
-                showToast(
-                  '💰',
-                  `ปันผลวงแชร์เข้ากระเป๋า! (+${myWin.payout} 💰)`,
-                  `เพราะคุณส่งไฟเชียร์ให้ ${payload.actorEmoji || ''} ${payload.actorName} แล้วเพื่อนทำแต้มได้สำเร็จ!`
-                );
-              } else {
-                showToast(
-                  '😈',
-                  `${myWin.jackpot ? 'แจ็กพอตซุ้มอาหาร!!' : 'แผนขุนพุงสำเร็จ!!'} (+${myWin.payout} 💰)`,
-                  `คุณส่งของกินแกล้ง ${payload.actorEmoji || ''} ${payload.actorName} จนพัฒนาการถอยหลัง รับทรัพย์เต็มๆ!`
-                );
-              }
-            } else {
-              showToast(
-                '⚡',
-                'อัปเดตผลภารกิจสด!',
-                `${payload.actorEmoji || ''} ${payload.actorName} ส่งผลภารกิจใหม่ในสนามแล้ว!${divs.length > 0 ? ` (แจกปันผล ${divs.length} คน!)` : ''
-                }`
-              );
-            }
+            showToast(
+              '⚡',
+              'อัปเดตผลภารกิจสด!',
+              `${payload.actorEmoji || ''} ${payload.actorName} ส่งผลภารกิจใหม่ในสนามแล้ว!`
+            );
           }
         }
       } else if (event === 'coin_claimed') {
@@ -2592,6 +2521,7 @@ export default function Arena3DPage() {
   }, []);
 
   useEffect(() => {
+    preloadBgm(DEFAULT_ISLAND_BGM_TRACK);
     return () => {
       stopBgm();
     };
@@ -2605,7 +2535,7 @@ export default function Arena3DPage() {
       } catch {
         // ignore storage error
       }
-      if (next) startBgm(festival.activeBgmTrackRef.current ?? 'arena');
+      if (next) startBgm(festival.activeBgmTrackRef.current ?? DEFAULT_ISLAND_BGM_TRACK);
       else stopBgm();
       return next;
     });
@@ -3078,7 +3008,7 @@ export default function Arena3DPage() {
     }
     const cx = centerXOverride !== undefined ? centerXOverride : getOverviewFocusCenterX();
     // Centered Hokkaido Winter Ring-Road Island (164×112):
-    // Locked azimuth = 0 (due South -> due North) at (0, 46, 68) looking at (0, 1.5, 0) so the track sits horizontally parallel to screen edge
+    // Default overview starts at azimuth = 0 (due South -> due North) at (0, 46, 68) looking at (0, 1.5, 0), with free 360° OrbitControls rotation.
     const aspect = vw / vh;
     const aspectScale = aspect < 1.55 ? Math.min(1.65, 1.55 / Math.max(0.55, aspect)) : 1.0;
     const totalPlots = computeVillageTotalPlotCount(islandHouses.map((h) => h.plotIndex));
@@ -3128,19 +3058,6 @@ export default function Arena3DPage() {
     [players.length, resolveCameraTargetMesh]
   );
 
-  const handleSwitchCameraPreset = useCallback(
-    (nextPreset: CameraStylePreset) => {
-      cameraPresetRef.current = nextPreset;
-      setCameraPresetUi(nextPreset);
-      gameUiStore.setCameraState({ cameraPreset: nextPreset });
-      cameraCtrlRef.current?.applyPreset(nextPreset);
-      if (cameraModeRef.current === 'overview') {
-        handleSwitchCameraMode('follow');
-      }
-    },
-    [handleSwitchCameraMode]
-  );
-
   const setCameraView = (mode: 'overview' | 'leader' | 'loser') => {
     if (mode === 'overview') {
       handleSwitchCameraMode('overview');
@@ -3150,6 +3067,77 @@ export default function Arena3DPage() {
       focusOnCharacter(loserIdRef.current);
     }
   };
+
+  const readMinimapFrameData = useCallback((): MinimapFrameData | null => {
+    const snap = minimapSceneRef.current;
+    if (!snap) return null;
+    const activeUid = walkingSpectatorIdRef.current ?? currentUserIdRef.current ?? 0;
+    const meshes = charMeshesRef.current || [];
+    const playerDots = meshes.map((m) => ({
+      id: Number(m.id),
+      x: Number(m.rootGroup?.position?.x ?? 0),
+      z: Number(m.rootGroup?.position?.z ?? 0),
+      rotY: Number(m.rootGroup?.rotation?.y ?? 0),
+      colorHex: String(m.player?.colorHex || '#38bdf8'),
+      isMe: activeUid > 0 && Number(m.id) === activeUid,
+      isWalking: walkingSpectatorIdRef.current === Number(m.id),
+    }));
+
+    const liveLandmarks = snap.landmarks.map((lm) => {
+      if (lm.kind !== 'sport') return lm;
+      const lobby = getLiveGameLobbyRef.current(
+        lm.id as 'volleyball' | 'soccer' | 'sumo' | 'taekwondo'
+      );
+      return {
+        ...lm,
+        isLive: Boolean(lobby && (lobby.count > 0 || lobby.status === 'started')),
+      };
+    });
+
+    const housesWithOwner = snap.houses.map((h) => ({
+      ...h,
+      isMine: h.isOwned && currentUserIdRef.current !== null && h.userId === currentUserIdRef.current,
+    }));
+
+    const camCtrl = cameraCtrlRef.current;
+    const cameraYawRad =
+      camCtrl && camCtrl.getMode() === 'follow' ? camCtrl.getAngles().yaw : null;
+
+    return {
+      bounds: snap.bounds,
+      trackRect: snap.trackRect,
+      cameraYawRad,
+      players: playerDots,
+      houses: housesWithOwner,
+      landmarks: liveLandmarks,
+      walkTarget: walkTargetRef.current
+        ? { x: walkTargetRef.current.x, z: walkTargetRef.current.z }
+        : null,
+      elapsedSec: performance.now() * 0.001,
+    };
+  }, []);
+
+  const handleMinimapNavigateWorld = useCallback((wx: number, wz: number) => {
+    const snap = minimapSceneRef.current;
+    if (!snap) return;
+    const safe = projectWalkTargetOutsideObstacles(
+      wx,
+      wz,
+      0.62,
+      snap.walkBounds,
+      snap.getObstacles()
+    );
+    const groundY = snap.sampleGroundY(safe.x, safe.z);
+    if (walkingSpectatorIdRef.current !== null) {
+      walkTargetRef.current = new THREE.Vector3(safe.x, groundY, safe.z);
+      return;
+    }
+    // Fallback for guests/overview not actively walking: glide overview camera to that area
+    cameraLookAtRef.current.set(safe.x, groundY + 1.5, safe.z);
+    if (cameraModeRef.current === 'overview') {
+      cameraTargetPosRef.current = new THREE.Vector3(safe.x, 18, safe.z + 24);
+    }
+  }, []);
 
   useEffect(() => {
     if (!playersLoadedOnce) return;
@@ -3177,7 +3165,7 @@ export default function Arena3DPage() {
     );
     const initLightingTarget = resolveIslandLightingTarget({
       weather: bkkWeatherRef.current,
-      overrideMode: lightingOverrideRef.current,
+      overrideMode: 'auto',
       festivalOverride: festival.activeWeatherOverrideRef.current,
     });
     const scene = new THREE.Scene();
@@ -3241,7 +3229,9 @@ export default function Arena3DPage() {
       minZ: outerIslandBounds.minZ + walkInset,
       maxZ: outerIslandBounds.maxZ - walkInset,
       cornerRadius: Math.max(0, islandCornerRadius - walkInset),
+      extensions: TYCOON_FEATURE_ENABLED ? undefined : ISLAND_PIER_WALK_SPECS,
     };
+    const islandSeaLevelY = TYCOON_FEATURE_ENABLED ? -0.42 : ISLAND_SEA_LEVEL_Y;
     // Smooth ground height sampler so players can walk up the broad 11-step wooden snow stairs onto the NW Lighthouse Cape Hill (Y=+3.2)
     const sampleIslandGroundY = (wx: number, wz: number): number => {
       if (!lighthousePos) return 0.2;
@@ -3404,6 +3394,20 @@ export default function Arena3DPage() {
     pastelSkyDome.visible = !initLightingTarget.isFestivalOverride;
     scene.add(pastelSkyDome);
 
+    // 2-Draw-Call Distant Hokkaido Snow Mountain Ring surrounding the winter ocean horizon
+    const horizonMountains = !TYCOON_FEATURE_ENABLED
+      ? buildDistantMountainRing({
+        islandCenterX,
+        islandCenterZ,
+        islandW,
+        islandD,
+        baseY: islandSeaLevelY - 0.6,
+      })
+      : null;
+    if (horizonMountains) {
+      scene.add(horizonMountains.group);
+    }
+
     // Night & Seasonal Festival Sky Controller (pluggable via @/festivals)
     const nightSkyController = createIslandNightSkyController(festival.moduleRef.current, {
       scene,
@@ -3425,9 +3429,6 @@ export default function Arena3DPage() {
     const overviewTargetY = TYCOON_FEATURE_ENABLED ? 1.2 : 1.5;
     if (savedCameraPosRef.current) {
       camera.position.copy(savedCameraPosRef.current);
-      if (!TYCOON_FEATURE_ENABLED && cameraModeRef.current === 'overview') {
-        camera.position.x = cameraLookAtRef.current.x;
-      }
     } else {
       camera.position.copy(getOverviewCameraPos(overviewCenterX));
       cameraLookAtRef.current.set(overviewCenterX, overviewTargetY, 0);
@@ -3440,15 +3441,40 @@ export default function Arena3DPage() {
     applyGhibliRendererSettings(renderer, qCfg.maxPixelRatio);
     container.appendChild(renderer.domElement);
 
+    let isContextLost = false;
+    let contextRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+    arenaContextLostRef.current = false;
+
+    const handleWebglContextLost = (e: Event) => {
+      e.preventDefault();
+      isContextLost = true;
+      arenaContextLostRef.current = true;
+      if (contextRecoveryTimer) clearTimeout(contextRecoveryTimer);
+      contextRecoveryTimer = setTimeout(() => {
+        if (!isContextLost || pauseArenaRenderRef.current) return;
+        arenaContextLostRef.current = false;
+        setArenaWebglRecoveryKey((k) => k + 1);
+      }, 650);
+    };
+
+    const handleWebglContextRestored = () => {
+      isContextLost = false;
+      arenaContextLostRef.current = false;
+      if (contextRecoveryTimer) {
+        clearTimeout(contextRecoveryTimer);
+        contextRecoveryTimer = null;
+      }
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.render(scene, camera);
+    };
+
+    renderer.domElement.addEventListener('webglcontextlost', handleWebglContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', handleWebglContextRestored, false);
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
-    if (!TYCOON_FEATURE_ENABLED) {
-      // Lock Overview azimuth = 0 (due South -> due North) so the 7-lane track stays strictly horizontal & balanced left-to-right!
-      controls.minAzimuthAngle = 0;
-      controls.maxAzimuthAngle = 0;
-    }
     controls.minDistance = 4.5;
     controls.maxDistance = TYCOON_FEATURE_ENABLED ? 310 : 280;
     controls.target.copy(cameraLookAtRef.current);
@@ -3464,13 +3490,11 @@ export default function Arena3DPage() {
       overviewLookAt: new THREE.Vector3(overviewCenterX, overviewTargetY, 0),
       ...(!TYCOON_FEATURE_ENABLED
         ? {
-          minDistance: 4.0,
+          minDistance: 2.8,
           maxDistance: 22.0,
-          initialDistance: 14.5,
-          initialPitchDeg: 34,
-          followFov: 39,
-          targetOffsetY: 1.65,
-          shoulderOffsetX: 0,
+          autoAlignYaw: true,
+          autoAlignSpeed: 1.85,
+          autoAlignPauseSec: 2.0,
         }
         : {}),
       onModeChange: (nextMode) => {
@@ -3480,11 +3504,14 @@ export default function Arena3DPage() {
         controls.enabled = nextMode === 'overview';
       },
       onPointerLockChange: (locked) => {
-        setCameraPointerLockedUi(locked);
         gameUiStore.setCameraState({ pointerLocked: locked });
       },
     });
     cameraCtrlRef.current = cameraController;
+    gameUiStore.setCameraState({
+      cameraMode: cameraModeRef.current,
+      cameraPreset: cameraPresetRef.current,
+    });
 
     controls.addEventListener('start', () => {
       cameraTargetPosRef.current = null;
@@ -3541,7 +3568,7 @@ export default function Arena3DPage() {
 
     const islandGeo = TYCOON_FEATURE_ENABLED
       ? new THREE.BoxGeometry(islandW, 1.1, islandD)
-      : createOrganicRoundedIslandGeometry(islandW, islandD, islandCornerRadius, 0.65);
+      : createOrganicRoundedIslandGeometry(islandW, islandD, islandCornerRadius, 0.78, 3.8);
     const island = new THREE.Mesh(
       islandGeo,
       createStylizedToonMaterial({
@@ -3554,7 +3581,7 @@ export default function Arena3DPage() {
     island.receiveShadow = true;
     scene.add(island);
 
-    // Central Boulevard 4-Lane Step-Progress Track (ลู่วิ่งก้าวเดิน Top 4 ผู้ไล่ล่าเส้นชัย < 100% กลางลานกิจกรรม!)
+    // Central Boulevard 7-Lane Step-Progress Track (ลู่วิ่งก้าวเดินกลางลานกิจกรรม — ทรงแคปซูลโค้งมนใน Ring-Road mode!)
     const trackCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(trackStartX, 0.14, sideTrackZ),
       new THREE.Vector3(trackCenterX, 0.14, sideTrackZ),
@@ -3562,28 +3589,66 @@ export default function Arena3DPage() {
     ]);
 
     const segments = 120;
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    for (let i = 0; i <= segments; i++) {
-      const t = i / segments;
-      const pt = trackCurve.getPointAt(t);
-      const tan = trackCurve.getTangentAt(t);
-      const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-      const left = pt.clone().addScaledVector(normal, -trackWidth / 2);
-      const right = pt.clone().addScaledVector(normal, trackWidth / 2);
-      positions.push(left.x, left.y, left.z, right.x, right.y, right.z);
-      uvs.push(t, 0, t, 1);
-      if (i < segments) {
-        const base = i * 2;
-        indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    const trackCapsuleHalfX = halfLen + 3.0;
+    const trackCapsuleHalfZ = trackWidth / 2;
+    const trackCapsuleR = Math.min(5.4, trackCapsuleHalfZ - 0.5);
+    let trackGeo: THREE.BufferGeometry;
+    if (!TYCOON_FEATURE_ENABLED) {
+      // Rounded-capsule stadium track surface with planar UVs preserving all 7 lanes & center snowflake rune
+      const hw = trackCapsuleHalfX;
+      const hd = trackCapsuleHalfZ;
+      const r = trackCapsuleR;
+      const capShape = new THREE.Shape();
+      capShape.moveTo(-hw + r, -hd);
+      capShape.lineTo(hw - r, -hd);
+      capShape.absarc(hw - r, -hd + r, r, -Math.PI / 2, 0, false);
+      capShape.lineTo(hw, hd - r);
+      capShape.absarc(hw - r, hd - r, r, 0, Math.PI / 2, false);
+      capShape.lineTo(-hw + r, hd);
+      capShape.absarc(-hw + r, hd - r, r, Math.PI / 2, Math.PI, false);
+      capShape.lineTo(-hw, -hd + r);
+      capShape.absarc(-hw + r, -hd + r, r, Math.PI, Math.PI * 1.5, false);
+      capShape.closePath();
+
+      const capGeo = new THREE.ShapeGeometry(capShape, 18);
+      capGeo.rotateX(-Math.PI / 2);
+      capGeo.translate(trackCenterX, 0.14, sideTrackZ);
+      const posAttr = capGeo.getAttribute('position') as THREE.BufferAttribute;
+      const uvAttr = capGeo.getAttribute('uv') as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vz = posAttr.getZ(i);
+        const u = THREE.MathUtils.clamp((vx - trackStartX) / Math.max(1, trackEndX - trackStartX), 0.005, 0.995);
+        const v = THREE.MathUtils.clamp((vz - sideTrackZ + hd) / trackWidth, 0, 1);
+        uvAttr.setXY(i, u, v);
       }
+      uvAttr.needsUpdate = true;
+      capGeo.computeVertexNormals();
+      trackGeo = capGeo;
+    } else {
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        const pt = trackCurve.getPointAt(t);
+        const tan = trackCurve.getTangentAt(t);
+        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+        const left = pt.clone().addScaledVector(normal, -trackWidth / 2);
+        const right = pt.clone().addScaledVector(normal, trackWidth / 2);
+        positions.push(left.x, left.y, left.z, right.x, right.y, right.z);
+        uvs.push(t, 0, t, 1);
+        if (i < segments) {
+          const base = i * 2;
+          indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        }
+      }
+      trackGeo = new THREE.BufferGeometry();
+      trackGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      trackGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      trackGeo.setIndex(indices);
+      trackGeo.computeVertexNormals();
     }
-    const trackGeo = new THREE.BufferGeometry();
-    trackGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    trackGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    trackGeo.setIndex(indices);
-    trackGeo.computeVertexNormals();
 
     // Bright Azure Snow Racing Track (#4d82bd alternating #6296cf, soft white #f4f9ff lanes, no outline)
     const trackCanvas = document.createElement('canvas');
@@ -3650,27 +3715,63 @@ export default function Arena3DPage() {
       emissiveIntensity: 0.08,
       outline: false,
     });
-    [
-      { offset: -trackWidth / 2, radius: 0.24, mat: curbMat },
-      { offset: trackWidth / 2, radius: 0.24, mat: curbMat },
-    ].forEach(({ offset, radius, mat }) => {
-      const pts: THREE.Vector3[] = [];
-      for (let i = 0; i <= segments; i++) {
-        const t = i / segments;
-        const pt = trackCurve.getPointAt(t);
-        const tan = trackCurve.getTangentAt(t);
-        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-        pts.push(pt.clone().addScaledVector(normal, offset).setY(0.2));
-      }
-      const lineCurve = new THREE.CatmullRomCurve3(pts);
-      const lineTube = new THREE.Mesh(new THREE.TubeGeometry(lineCurve, 120, radius, 8, false), mat);
-      scene.add(lineTube);
-    });
+    if (!TYCOON_FEATURE_ENABLED) {
+      // Closed rounded-capsule snowbank curb wrapping cleanly around the stadium track ends
+      const hw = trackCapsuleHalfX;
+      const hd = trackCapsuleHalfZ;
+      const r = trackCapsuleR;
+      const ix = hw - r;
+      const iz = hd - r;
+      const curbPts: THREE.Vector3[] = [];
+      const pushCurbEdge = (x0: number, z0: number, x1: number, z1: number, steps: number) => {
+        for (let i = 0; i < steps; i++) {
+          const t = i / steps;
+          curbPts.push(new THREE.Vector3(trackCenterX + x0 + (x1 - x0) * t, 0.2, sideTrackZ + z0 + (z1 - z0) * t));
+        }
+      };
+      const pushCurbArc = (cx: number, cz: number, a0: number, a1: number, steps: number) => {
+        for (let i = 0; i < steps; i++) {
+          const a = a0 + (a1 - a0) * (i / steps);
+          curbPts.push(new THREE.Vector3(trackCenterX + cx + Math.cos(a) * r, 0.2, sideTrackZ + cz + Math.sin(a) * r));
+        }
+      };
+      pushCurbEdge(-ix, -hd, ix, -hd, 16);
+      pushCurbArc(ix, -iz, -Math.PI / 2, 0, 10);
+      pushCurbEdge(hw, -iz, hw, iz, 4);
+      pushCurbArc(ix, iz, 0, Math.PI / 2, 10);
+      pushCurbEdge(ix, hd, -ix, hd, 16);
+      pushCurbArc(-ix, iz, Math.PI / 2, Math.PI, 10);
+      pushCurbEdge(-hw, iz, -hw, -iz, 4);
+      pushCurbArc(-ix, -iz, Math.PI, Math.PI * 1.5, 10);
+      const curbLoopCurve = new THREE.CatmullRomCurve3(curbPts, true);
+      const curbLoopTube = new THREE.Mesh(new THREE.TubeGeometry(curbLoopCurve, 140, 0.24, 8, true), curbMat);
+      scene.add(curbLoopTube);
+    } else {
+      [
+        { offset: -trackWidth / 2, radius: 0.24, mat: curbMat },
+        { offset: trackWidth / 2, radius: 0.24, mat: curbMat },
+      ].forEach(({ offset, radius, mat }) => {
+        const pts: THREE.Vector3[] = [];
+        for (let i = 0; i <= segments; i++) {
+          const t = i / segments;
+          const pt = trackCurve.getPointAt(t);
+          const tan = trackCurve.getTangentAt(t);
+          const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+          pts.push(pt.clone().addScaledVector(normal, offset).setY(0.2));
+        }
+        const lineCurve = new THREE.CatmullRomCurve3(pts);
+        const lineTube = new THREE.Mesh(new THREE.TubeGeometry(lineCurve, 120, radius, 8, false), mat);
+        scene.add(lineTube);
+      });
+    }
 
     const startPt = trackCurve.getPointAt(0.01);
     const startTan = trackCurve.getTangentAt(0.01);
     const startAngle = Math.atan2(-startTan.z, startTan.x);
-    const startLine = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, trackWidth - 0.2), lineMat);
+    const startLine = new THREE.Mesh(
+      new THREE.BoxGeometry(0.35, 0.05, TYCOON_FEATURE_ENABLED ? trackWidth - 0.2 : trackWidth - 1.0),
+      lineMat
+    );
     startLine.position.set(startPt.x, 0.19, startPt.z);
     startLine.rotation.y = startAngle;
     scene.add(startLine);
@@ -3710,6 +3811,7 @@ export default function Arena3DPage() {
       otaruLamps,
       onsenSteamPuffs,
       decorObstacles,
+      christmasMarketAnim,
     } = buildFantasyArenaDecor(
       halfLen,
       trackWidth,
@@ -3736,7 +3838,8 @@ export default function Arena3DPage() {
     );
     scene.add(decorGroup);
 
-    // Clean Landmark Tags for West Food Market, North Onsen, and NW Lighthouse Cape (Ring-Road mode)
+    // Clean Landmark Tags for West Food Market (seasonal theme-aware), North Onsen, and NW Lighthouse Cape (Ring-Road mode)
+    const activeMarketMeta = getActiveIslandMarketMeta();
     let foodMarketTagEl: HTMLElement | null = null;
     let onsenTagEl: HTMLElement | null = null;
     let lighthouseTagEl: HTMLElement | null = null;
@@ -3745,14 +3848,26 @@ export default function Arena3DPage() {
       foodMarketTagEl.className = 'player-tag cursor-pointer';
       foodMarketTagEl.onclick = () => {
         if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = new THREE.Vector3(foodZoneCenter.x + 9.8, 0.2, foodZoneCenter.z + 1.0);
+          walkTargetRef.current = new THREE.Vector3(
+            foodZoneCenter.x + activeMarketMeta.focusWalkOffset.x,
+            0.2,
+            foodZoneCenter.z + activeMarketMeta.focusWalkOffset.z
+          );
         }
-        cameraLookAtRef.current.set(foodZoneCenter.x, 2.8, foodZoneCenter.z);
-        cameraTargetPosRef.current = new THREE.Vector3(foodZoneCenter.x, 12.0, foodZoneCenter.z + 18.0);
+        cameraLookAtRef.current.set(
+          foodZoneCenter.x + activeMarketMeta.focusLookAtOffset.x,
+          activeMarketMeta.focusLookAtOffset.y,
+          foodZoneCenter.z + activeMarketMeta.focusLookAtOffset.z
+        );
+        cameraTargetPosRef.current = new THREE.Vector3(
+          foodZoneCenter.x + activeMarketMeta.focusCameraOffset.x,
+          activeMarketMeta.focusCameraOffset.y,
+          foodZoneCenter.z + activeMarketMeta.focusCameraOffset.z
+        );
       };
       foodMarketTagEl.innerHTML = `
         <div class="player-tag-pill">
-          🍜 ตลาดซัปโปโร<span class="tag-detail"> • ซุ้มอาหารอุ่นใจ</span>
+          ${activeMarketMeta.tagEmoji} ${activeMarketMeta.tagTitleTh}<span class="tag-detail"> • ${activeMarketMeta.tagDetailTh}</span>
         </div>
       `;
       labelsContainer.appendChild(foodMarketTagEl);
@@ -3957,10 +4072,10 @@ export default function Arena3DPage() {
     let currentGuardBadgeKey = 'idle';
     let lastGuardWarnAt = 0;
 
-    // 3D Pet Café Building (Hero Scale 9.8×8.2, rotY: +1.88 หันเฉียง 3/4 ENE เข้าสนามและถนนจัตุรัส (-50.5, +30.5))
-    const cafeRotY = TYCOON_FEATURE_ENABLED ? 0.28 : 1.88;
+    // 3D Pet Café Building (Hero Scale 9.8×8.2, rotY: +0.78 หันเฉียง 3/4 SE เข้าลานน้ำพุและกล้องหลักสมมาตรกับฝั่ง SE (-46.5, +30.5))
+    const cafeRotY = TYCOON_FEATURE_ENABLED ? 0.28 : 0.78;
     const cafePos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? -31.5 : -50.5,
+      TYCOON_FEATURE_ENABLED ? -31.5 : -46.5,
       TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
       TYCOON_FEATURE_ENABLED ? 20.5 : 30.5
     );
@@ -4188,12 +4303,12 @@ export default function Arena3DPage() {
     `;
     labelsContainer.appendChild(cafeTagEl);
 
-    // 3D Fortune Teller Pavilion (Hero Scale r = 4.9 บนจัตุรัสฝั่งใต้ (-35.0, +33.0) rotY: +1.94 หันเฉียง 3/4 เข้าสนาม, scale 1.85)
-    const fortuneRotY = TYCOON_FEATURE_ENABLED ? 0.2 : 1.94;
+    // 3D Fortune Teller Pavilion (Hero Scale r = 4.9 บนปีกซ้ายจัตุรัสครึ่งวงกลมฝั่งใต้ (-32.5, +32.0) rotY: +0.48 หันเฉียง 3/4 SSE รับลานน้ำพุและกล้องหลัก, scale 1.85)
+    const fortuneRotY = TYCOON_FEATURE_ENABLED ? 0.2 : 0.48;
     const fortunePos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? -17.5 : -35.0,
+      TYCOON_FEATURE_ENABLED ? -17.5 : -32.5,
       TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
-      TYCOON_FEATURE_ENABLED ? 20.5 : 33.0
+      TYCOON_FEATURE_ENABLED ? 20.5 : 32.0
     );
     const fortuneBoothController = createFortuneBoothController({
       scene,
@@ -4242,7 +4357,7 @@ export default function Arena3DPage() {
           sumo: {
             x: 50.0,
             z: 15.5,
-            rotY: -1.78,
+            rotY: -0.52,
             proximityRadius: 7.5,
             scaleX: 1.64,
             scaleY: 1.48,
@@ -4251,7 +4366,7 @@ export default function Arena3DPage() {
           taekwondo: {
             x: 67.5,
             z: 15.5,
-            rotY: -1.92,
+            rotY: -0.35,
             proximityRadius: 7.5,
             scaleX: 1.84,
             scaleY: 1.56,
@@ -4274,12 +4389,12 @@ export default function Arena3DPage() {
       openGame: (opts) => openGameRef.current(opts),
     });
 
-    // 3D Ragnarok Mobile Style Hero Wooden Quest Board (Hero Scale 6.4×2.8 บนจัตุรัสฝั่งใต้ (-22.0, +30.5) rotY: 0)
-    const questBoardRotY = TYCOON_FEATURE_ENABLED ? 0.14 : 0;
+    // 3D Ragnarok Mobile Style Hero Wooden Quest Board (Hero Scale 6.4×2.8 บนปีกซ้ายจัตุรัสครึ่งวงกลมฝั่งใต้ (-19.0, +28.5) rotY: +0.24)
+    const questBoardRotY = TYCOON_FEATURE_ENABLED ? 0.14 : 0.24;
     const questBoardPos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? -4.5 : -22.0,
+      TYCOON_FEATURE_ENABLED ? -4.5 : -19.0,
       TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
-      TYCOON_FEATURE_ENABLED ? 18.2 : 30.5
+      TYCOON_FEATURE_ENABLED ? 18.2 : 28.5
     );
     const questBoardGroup = new THREE.Group();
     questBoardGroup.position.copy(questBoardPos);
@@ -4469,7 +4584,7 @@ export default function Arena3DPage() {
     questBoardTagEl.className = 'player-tag pointer-events-none';
     questBoardTagEl.innerHTML = `
       <div class="player-tag-pill">
-        📜 เควส<span class="tag-detail"> • Mission Board</span>
+        📋 บอร์ดสัญญา<span class="tag-detail"> • เควสพิเศษ</span>
       </div>
     `;
     labelsContainer.appendChild(questBoardTagEl);
@@ -5413,21 +5528,21 @@ export default function Arena3DPage() {
       headerResizeObserver.observe(headerRef.current);
     }
 
-    // 3D Grand Winter Fountain Plaza (r = 6.2 กลางจัตุรัสฝั่งใต้ (-8.0, +33.5)) + Hero Real Estate Booth (-15.5, -33.5) + 4 South Luxury Houses (+6.5..+47.0, +35.5)
-    const fountainPos = TYCOON_FEATURE_ENABLED ? null : new THREE.Vector3(-8.0, 0.0, 33.5);
+    // 3D Grand Winter Fountain Plaza (r = 6.2 กลางจัตุรัสครึ่งวงกลมฝั่งใต้แกน X = 0 (0.0, +37.5) รับทางม้าลายและจุด Spawn)
+    const fountainPos = TYCOON_FEATURE_ENABLED ? null : new THREE.Vector3(0.0, 0.0, 37.5);
     let winterFountainRig: WinterFountainPlazaRig | null = null;
     let fountainTagEl: HTMLElement | null = null;
     if (fountainPos) {
       winterFountainRig = buildWinterFountainPlazaMesh();
       winterFountainRig.group.position.copy(fountainPos);
-      winterFountainRig.group.rotation.y = -0.22;
+      winterFountainRig.group.rotation.y = 0;
       scene.add(winterFountainRig.group);
 
       fountainTagEl = document.createElement('div');
       fountainTagEl.className = 'player-tag cursor-pointer';
       fountainTagEl.onclick = () => {
         if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = new THREE.Vector3(fountainPos.x, 0.2, fountainPos.z - 7.4);
+          walkTargetRef.current = new THREE.Vector3(fountainPos.x, 0.2, fountainPos.z - 7.8);
         }
         cameraLookAtRef.current.set(fountainPos.x, 2.5, fountainPos.z);
         cameraTargetPosRef.current = new THREE.Vector3(fountainPos.x, 10.5, fountainPos.z + 15.5);
@@ -5440,42 +5555,11 @@ export default function Arena3DPage() {
       labelsContainer.appendChild(fountainTagEl);
     }
 
-    const realEstatePos = TYCOON_FEATURE_ENABLED ? null : new THREE.Vector3(-15.5, 0.0, -33.5);
-    let realEstateBoothGroup: THREE.Group | null = null;
-    let realEstateTagEl: HTMLElement | null = null;
-    if (realEstatePos) {
-      const builtBooth = buildRealEstateBoothMesh();
-      realEstateBoothGroup = builtBooth.group;
-      realEstateBoothGroup.position.copy(realEstatePos);
-      realEstateBoothGroup.rotation.y = 0.06;
-      realEstateBoothGroup.traverse((obj) => {
-        obj.userData.isRealEstateBooth = true;
-      });
-      scene.add(realEstateBoothGroup);
-
-      realEstateTagEl = document.createElement('div');
-      realEstateTagEl.className = 'player-tag cursor-pointer';
-      realEstateTagEl.onclick = () => {
-        if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = new THREE.Vector3(realEstatePos.x, 0.2, realEstatePos.z + 4.4);
-        }
-        cameraLookAtRef.current.set(realEstatePos.x, 2.6, realEstatePos.z);
-        cameraTargetPosRef.current = new THREE.Vector3(realEstatePos.x, 10.0, realEstatePos.z + 15.0);
-        setSelectedHousePlotIndex(null);
-        setIsHouseModalOpen(true);
-      };
-      realEstateTagEl.innerHTML = `
-        <div class="player-tag-pill">
-          🏡 นายหน้า<span class="tag-detail"> • ซื้อ/แต่งบ้าน 3D</span>
-        </div>
-      `;
-      labelsContainer.appendChild(realEstateTagEl);
-    }
-
-    // Visual Pathways + 4 Unified Paved Town Plazas + Living Street Dressing + 4 Scenic Town Houses (4 สไตล์ 4 โทนสี 4 มุมเกาะ)
+    // Visual Pathways + 4 Unified Paved Town Plazas + South Ocean Terrace + West/NE Wooden Fishing Piers + Street Dressing
     const streetDressingObstacles: ReturnType<typeof buildDefaultIslandObstacles> = [];
-    let scenicTownHousesRig: ScenicTownHousesRig | null = null;
-    if (!TYCOON_FEATURE_ENABLED && fountainPos && realEstatePos) {
+    let pathwaysGroupRef: THREE.Group | null = null;
+    let fishingPiersGroup: THREE.Group | null = null;
+    if (!TYCOON_FEATURE_ENABLED && fountainPos) {
       const villageEndX = VILLAGE_ROW_START_X + VILLAGE_COL_SPACING_X * 4;
       const pathwaysGroup = buildIslandPathwaysMesh({
         trackStartX,
@@ -5483,7 +5567,6 @@ export default function Arena3DPage() {
         trackWidth,
         foodZoneCenter,
         onsenCenter,
-        realEstatePos,
         villageStartX: VILLAGE_ROW_START_X,
         villageEndX,
         villageRowZ: VILLAGE_ROW_BASE_Z,
@@ -5495,7 +5578,15 @@ export default function Arena3DPage() {
         sportsCourtyardX,
         lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
       });
+      pathwaysGroupRef = pathwaysGroup;
       scene.add(pathwaysGroup);
+
+      const fishingPiersRig = buildIslandFishingPiersMesh(islandSeaLevelY);
+      fishingPiersGroup = fishingPiersRig.group;
+      scene.add(fishingPiersGroup);
+      fishingPiersRig.lamps.forEach((l) => {
+        otaruLamps.push(l);
+      });
 
       const streetDressing = buildTownStreetDressingMesh();
       scene.add(streetDressing.group);
@@ -5503,13 +5594,9 @@ export default function Arena3DPage() {
         otaruLamps.push(l);
       });
       streetDressingObstacles.push(...streetDressing.obstacles);
-
-      scenicTownHousesRig = buildScenicTownHousesMesh();
-      scene.add(scenicTownHousesRig.group);
-      streetDressingObstacles.push(...scenicTownHousesRig.obstacles);
     }
 
-    // 3D North Village Row (บ้าน 3D Hero Scale ของผู้เล่นฝั่งเหนือของเกาะ) — รองรับ Incremental House Update
+    // 3D North Village Row + 4 Scenic Luxury Villas (เดินไปที่บ้านหลังใดก็ได้เพื่อกดซื้อ/เข้าบ้าน/เยี่ยมชมได้โดยตรง!)
     const buildVillageController = (housesList: PublicIslandHouse[]) =>
       createIslandVillageController({
         scene,
@@ -5518,22 +5605,16 @@ export default function Arena3DPage() {
         onsenCenter,
         sportsPlazaX,
         trackStartX,
+        includeSouthLuxury: !TYCOON_FEATURE_ENABLED,
         onSelectHouse: (house, doorPos) => {
           if (walkingSpectatorIdRef.current !== null) {
             walkTargetRef.current = doorPos.clone();
           }
           cameraLookAtRef.current.set(doorPos.x, 3.2, doorPos.z - 3.6);
           cameraTargetPosRef.current = new THREE.Vector3(doorPos.x, 11.5, doorPos.z + 15.0);
-          if (currentUserIdRef.current && house.userId === currentUserIdRef.current) {
-            setSelectedHousePlotIndex(null);
-            setIsHouseModalOpen(true);
-          } else {
-            showToast(
-              '🏡',
-              `บ้านของ ${house.ownerName}`,
-              'เดินไปที่หน้าประตูบ้านเพื่อเตรียมเข้าเยี่ยมชมใน Phase 2!'
-            );
-          }
+          setSelectedHousePlotIndex(null);
+          setViewingHouseOwnerId(house.userId);
+          setIsHouseModalOpen(true);
         },
         onSelectVacantPlot: (plotIndex, vacantKind, doorPos) => {
           if (walkingSpectatorIdRef.current !== null) {
@@ -5541,22 +5622,28 @@ export default function Arena3DPage() {
           }
           cameraLookAtRef.current.set(doorPos.x, 2.4, doorPos.z - 3.4);
           cameraTargetPosRef.current = new THREE.Vector3(doorPos.x, 10.5, doorPos.z + 14.0);
+          const plotMeta = getVacantPlotMeta(plotIndex);
           const uid = currentUserIdRef.current;
           const alreadyOwns = Boolean(uid && islandHousesRef.current.some((h) => h.userId === uid));
           if (alreadyOwns) {
             showToast(
-              '🏷️',
-              `แปลง #${plotIndex + 1} ว่างอยู่`,
+              plotMeta.icon,
+              plotMeta.kind === 'south_luxury'
+                ? `${plotMeta.label} ว่างอยู่`
+                : `แปลง #${plotMeta.plotNumber} ว่างอยู่`,
               'คุณมีบ้านของตัวเองอยู่แล้ว เดินไปที่บ้านของคุณเพื่อเข้าแต่งห้องหรืออัปเกรดได้เลย!'
             );
           } else {
+            setViewingHouseOwnerId(null);
             setSelectedHousePlotIndex(plotIndex);
             setIsHouseModalOpen(true);
             showToast(
-              vacantKind === 'ready_built' ? '🏡' : '🪵',
-              vacantKind === 'ready_built'
-                ? `เลือกบ้านพร้อมอยู่ แปลง #${plotIndex + 1}`
-                : `เลือกที่ดินว่าง แปลง #${plotIndex + 1}`,
+              plotMeta.icon,
+              vacantKind === 'south_luxury'
+                ? `${plotMeta.label} (${plotMeta.price.toLocaleString()} 🪙)`
+                : vacantKind === 'ready_built'
+                  ? `เลือกบ้านพร้อมอยู่ แปลง #${plotMeta.plotNumber}`
+                  : `เลือกที่ดินว่าง แปลง #${plotMeta.plotNumber}`,
               'ตรวจสอบรายละเอียดและกดซื้อบ้านหลังนี้ได้เลย!'
             );
           }
@@ -5593,13 +5680,19 @@ export default function Arena3DPage() {
         iceMonumentRadius: TYCOON_FEATURE_ENABLED ? 3.65 : 5.0,
         fountainPos: fountainPos ?? undefined,
         fountainRadius: 6.0,
-        realEstatePos: realEstatePos ?? undefined,
-        realEstateRotY: 0.06,
-        realEstateHalfW: 3.2,
-        realEstateHalfD: 2.6,
         lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
         lighthouseRadius: 4.2,
-        extraObstacles: [...vc.getObstacles(), ...decorObstacles, ...streetDressingObstacles],
+        extraObstacles: [
+          ...vc.getObstacles(),
+          ...decorObstacles,
+          ...streetDressingObstacles,
+          ...(!TYCOON_FEATURE_ENABLED
+            ? buildSportsZoneStructureObstacles({
+              sumo: { x: 50.0, z: 15.5, rotY: -0.52, scaleX: 1.64, scaleZ: 1.64 },
+              taekwondo: { x: 67.5, z: 15.5, rotY: -0.35, scaleX: 1.84, scaleZ: 1.86 },
+            })
+            : []),
+        ],
       });
 
     const islandObstacles = buildObstaclesWithVillage(villageController);
@@ -5618,21 +5711,190 @@ export default function Arena3DPage() {
       m.targetPos.copy(m.rootGroup.position);
     });
 
-    cameraController.setColliders([
+    const buildCameraColliders = (vc: ReturnType<typeof createIslandVillageController>) => [
       island,
       petCafeGroup,
       decorGroup,
       questBoardGroup,
-      villageController.group,
-      ...(scenicTownHousesRig ? [scenicTownHousesRig.group] : []),
-    ]);
+      fortuneBoothController.group,
+      finishersPodiumGroup,
+      ...(winterFountainRig ? [winterFountainRig.group] : []),
+      ...(fishingPiersGroup ? [fishingPiersGroup] : []),
+      vc.group,
+    ];
+
+    cameraController.setColliders(buildCameraColliders(villageController));
     const initialCamTarget = resolveCameraTargetMesh();
     if (initialCamTarget) {
-      cameraController.setTarget(initialCamTarget, { immediate: true });
+      cameraController.setTarget(initialCamTarget, {
+        alignBehind: cameraModeRef.current === 'follow',
+        immediate: true,
+      });
+      if (!savedCameraPosRef.current && cameraModeRef.current === 'follow') {
+        const presetCfg = CAMERA_STYLE_PRESETS[cameraPresetRef.current];
+        const tp = new THREE.Vector3();
+        initialCamTarget.getWorldPosition(tp);
+        const ang = cameraController.getAngles();
+        const dist = cameraController.getDistance();
+        const rightX = Math.cos(ang.yaw);
+        const rightZ = -Math.sin(ang.yaw);
+        const pivotX = tp.x + rightX * presetCfg.shoulderOffsetX;
+        const pivotY = tp.y + presetCfg.targetOffsetY;
+        const pivotZ = tp.z + rightZ * presetCfg.shoulderOffsetX;
+        camera.fov = presetCfg.followFov;
+        camera.updateProjectionMatrix();
+        camera.position.set(
+          pivotX + Math.cos(ang.pitch) * Math.sin(ang.yaw) * dist,
+          pivotY + Math.sin(ang.pitch) * dist,
+          pivotZ + Math.cos(ang.pitch) * Math.cos(ang.yaw) * dist
+        );
+        camera.lookAt(pivotX, pivotY, pivotZ);
+        cameraController.syncFromExternalCamera(new THREE.Vector3(pivotX, pivotY, pivotZ));
+      }
     }
 
     // Guarantee sky domes, transparent clouds/smoke/shadows/ripples, and ground decals never draw OutlineEffect hulls
     applySceneOutlineSafetyPass(scene);
+
+    const mapVillageSlotsToMinimap = (
+      vc: ReturnType<typeof createIslandVillageController>
+    ): MinimapHouseMarker[] =>
+      vc.slots.map((slot) => ({
+        userId: slot.house?.userId ?? 0,
+        plotIndex: slot.plotIndex,
+        x: slot.position.x,
+        z: slot.position.z,
+        isOwned: slot.status === 'owned' && Boolean(slot.house),
+        isMine: Boolean(
+          slot.house &&
+          currentUserIdRef.current !== null &&
+          slot.house.userId === currentUserIdRef.current
+        ),
+        tier: slot.house?.tier ?? 1,
+        ownerName: slot.house?.ownerName,
+      }));
+
+    const minimapLandmarks: MinimapLandmarkMarker[] = [
+      {
+        id: 'food_market',
+        x: foodZoneCenter.x + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.x),
+        z: foodZoneCenter.z + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.z),
+        color: activeMarketMeta.minimapColorHex,
+        icon: activeMarketMeta.minimapIcon,
+        label: activeMarketMeta.minimapLabelTh,
+        kind: 'landmark',
+      },
+      {
+        id: 'onsen',
+        x: onsenCenter.x,
+        z: onsenCenter.z,
+        color: '#38bdf8',
+        icon: '♨️',
+        label: 'ออนเซ็น',
+        kind: 'landmark',
+      },
+      ...(lighthousePos
+        ? [
+          {
+            id: 'lighthouse',
+            x: lighthousePos.x,
+            z: lighthousePos.z,
+            color: '#a78bfa',
+            icon: '🗼',
+            label: 'ประภาคาร',
+            kind: 'landmark' as const,
+          },
+        ]
+        : []),
+      {
+        id: 'cafe',
+        x: cafePos.x,
+        z: cafePos.z,
+        color: '#f472b6',
+        icon: '🐾',
+        label: 'คาเฟ่',
+        kind: 'landmark',
+      },
+      {
+        id: 'fortune',
+        x: fortunePos.x,
+        z: fortunePos.z,
+        color: '#c084fc',
+        icon: '🔮',
+        label: 'แม่หมอ',
+        kind: 'landmark',
+      },
+      {
+        id: 'quest_board',
+        x: questBoardPos.x,
+        z: questBoardPos.z,
+        color: '#f59e0b',
+        icon: '📋',
+        label: 'บอร์ดสัญญา',
+        kind: 'landmark',
+      },
+      {
+        id: 'volleyball',
+        x: TYCOON_FEATURE_ENABLED ? sportsPlazaX : 50.0,
+        z: TYCOON_FEATURE_ENABLED ? -10.5 : -15.5,
+        color: '#22c55e',
+        icon: '🏐',
+        label: 'วอลเลย์บอล',
+        kind: 'sport',
+      },
+      {
+        id: 'soccer',
+        x: TYCOON_FEATURE_ENABLED ? sportsPlazaBackX : 67.5,
+        z: TYCOON_FEATURE_ENABLED ? -10.5 : -15.5,
+        color: '#10b981',
+        icon: '⚽',
+        label: 'ฟุตบอล',
+        kind: 'sport',
+      },
+      {
+        id: 'sumo',
+        x: TYCOON_FEATURE_ENABLED ? sportsPlazaX : 50.0,
+        z: TYCOON_FEATURE_ENABLED ? 10.5 : 15.5,
+        color: '#ef4444',
+        icon: '🏯',
+        label: 'ซูโม่',
+        kind: 'sport',
+      },
+      {
+        id: 'taekwondo',
+        x: TYCOON_FEATURE_ENABLED ? sportsPlazaBackX : 67.5,
+        z: TYCOON_FEATURE_ENABLED ? 10.5 : 15.5,
+        color: '#3b82f6',
+        icon: '🥋',
+        label: 'เทควันโด',
+        kind: 'sport',
+      },
+    ];
+
+    minimapSceneRef.current = {
+      bounds: {
+        minX: outerIslandBounds.minX,
+        maxX: outerIslandBounds.maxX,
+        minZ: outerIslandBounds.minZ,
+        maxZ: outerIslandBounds.maxZ,
+        cornerRadius: islandCornerRadius,
+      },
+      walkBounds: islandWalkBounds,
+      trackRect: {
+        minX: trackStartX,
+        maxX: trackEndX,
+        minZ: sideTrackZ - trackWidth * 0.5,
+        maxZ: sideTrackZ + trackWidth * 0.5,
+      },
+      landmarks: minimapLandmarks,
+      houses: mapVillageSlotsToMinimap(villageController),
+      getObstacles: () => islandObstacles,
+      sampleGroundY: sampleIslandGroundY,
+    };
+
+    const horizonMountainMaterials = horizonMountains
+      ? { inner: horizonMountains.innerMaterial, outer: horizonMountains.outerMaterial }
+      : null;
 
     // Collect non-cached warm window/lantern materials once on mount (Pet Café, Sapporo Market string lights)
     // Cached materials (village houses, porch lanterns, streetlamps, lighthouse) are synced automatically via registry.
@@ -5642,6 +5904,8 @@ export default function Arena3DPage() {
     lightingController.update(0, 0, {
       oceanMesh,
       cloudMat,
+      mountainMaterials: horizonMountainMaterials,
+      fogDensityMultiplier: cameraController.isStreetLevelView() ? 1.22 : 1.0,
       otaruLamps,
       extraWarmMaterials,
     });
@@ -5942,14 +6206,10 @@ export default function Arena3DPage() {
         islandObstacles.length = 0;
         islandObstacles.push(...nextObstacles);
 
-        cameraController.setColliders([
-          island,
-          petCafeGroup,
-          decorGroup,
-          questBoardGroup,
-          villageController.group,
-          ...(scenicTownHousesRig ? [scenicTownHousesRig.group] : []),
-        ]);
+        cameraController.setColliders(buildCameraColliders(villageController));
+        if (minimapSceneRef.current) {
+          minimapSceneRef.current.houses = mapVillageSlotsToMinimap(villageController);
+        }
       },
     };
 
@@ -6001,32 +6261,13 @@ export default function Arena3DPage() {
           b.rotation.y = Math.sin(elapsed * 0.5 + bi) * 0.15;
         });
         floatingIslands.forEach((isl, ii) => {
-          isl.position.y = -0.35 + Math.sin(elapsed * 1.6 + ii * 2.1) * 0.08;
+          isl.position.y = islandSeaLevelY + 0.07 + Math.sin(elapsed * 1.6 + ii * 2.1) * 0.08;
           isl.rotation.z = Math.sin(elapsed * 1.25 + ii * 1.5) * 0.045;
         });
         palmCrowns.forEach((crown, pi) => {
           crown.rotation.z = Math.sin(elapsed * 1.5 + pi * 0.85) * 0.05;
           crown.rotation.x = Math.cos(elapsed * 1.2 + pi * 1.1) * 0.038;
         });
-        if (scenicTownHousesRig) {
-          for (let wi = 0; wi < scenicTownHousesRig.windmillSails.length; wi++) {
-            scenicTownHousesRig.windmillSails[wi].rotation.z = -elapsed * 0.72 + wi;
-          }
-          for (let li = 0; li < scenicTownHousesRig.swayingLanterns.length; li++) {
-            scenicTownHousesRig.swayingLanterns[li].rotation.z = Math.sin(elapsed * 2.1 + li * 1.4) * 0.09;
-          }
-          for (let si = 0; si < scenicTownHousesRig.smokePuffs.length; si++) {
-            const sp = scenicTownHousesRig.smokePuffs[si];
-            const cyc = (elapsed * 0.34 + sp.phase) % 1;
-            sp.mesh.position.set(
-              sp.baseX + Math.sin(elapsed * 1.1 + sp.phase * 5) * 0.14 * cyc,
-              sp.baseY + cyc * 1.35,
-              sp.baseZ + Math.cos(elapsed * 0.9 + sp.phase * 4) * 0.1 * cyc
-            );
-            const sc = 0.14 + cyc * 0.24;
-            sp.mesh.scale.setScalar(sc);
-          }
-        }
         foamRings.forEach((foam, fi) => {
           const wave = Math.sin(elapsed * 2.1 - fi * 1.4);
           const sc = 1 + wave * 0.016;
@@ -6064,13 +6305,15 @@ export default function Arena3DPage() {
         // Stylized Ni no Kuni Winter Lighting Presets (day / golden / cozy_night + Hokkaido API Weather Modifier + 1.5s Smooth Lerp)
         const nextLightingTarget = resolveIslandLightingTarget({
           weather: bkkW,
-          overrideMode: lightingOverrideRef.current,
+          overrideMode: 'auto',
           festivalOverride: activeFestivalWeather,
         });
         lightingController.setTarget(nextLightingTarget);
         lightingController.update(delta, elapsed, {
           oceanMesh,
           cloudMat,
+          mountainMaterials: horizonMountainMaterials,
+          fogDensityMultiplier: cameraController.isStreetLevelView() ? 1.22 : 1.0,
           otaruLamps,
           extraWarmMaterials,
         });
@@ -6079,6 +6322,13 @@ export default function Arena3DPage() {
         nightSkyController.setVisible(nextLightingTarget.showNightSky);
         if (nextLightingTarget.showNightSky) {
           nightSkyController.update(elapsed, nextLightingTarget.isFestivalOverride);
+        }
+        if (christmasMarketAnim) {
+          updateChristmasMarketAnimation(
+            christmasMarketAnim,
+            elapsed,
+            nextLightingTarget.showNightSky || nextLightingTarget.id === 'golden'
+          );
         }
 
         // Live Hokkaido Snowfall & Blizzard particle physics
@@ -6185,6 +6435,7 @@ export default function Arena3DPage() {
           headerBottom: cachedHeaderBottom,
           cameraMode: activeCamMode,
           walkerPos: activeWalkerForTags ? activeWalkerForTags.rootGroup.position : null,
+          isStreetLevel: cameraController.isStreetLevelView(),
         });
 
         const liveCurrentUserId = currentUserIdRef.current;
@@ -6264,6 +6515,9 @@ export default function Arena3DPage() {
               c.rootGroup.position.z = walkStep.z;
               c.targetPos.copy(c.rootGroup.position);
               c.rootGroup.rotation.y = Math.atan2(-dz, dx);
+              if (activeCamMode === 'follow') {
+                cameraController.notifyTargetMoving(dx, dz, delta);
+              }
               savedSpectatorPosRef.current[c.id] = {
                 x: c.rootGroup.position.x,
                 y: c.rootGroup.position.y,
@@ -6379,10 +6633,11 @@ export default function Arena3DPage() {
             }
 
             const distToFoodStall = Math.hypot(
-              c.rootGroup.position.x - foodZoneCenter.x,
-              c.rootGroup.position.z - foodZoneCenter.z
+              c.rootGroup.position.x - (foodZoneCenter.x + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.x)),
+              c.rootGroup.position.z - (foodZoneCenter.z + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.z))
             );
-            const nearFoodStallNow = distToFoodStall < (TYCOON_FEATURE_ENABLED ? 8.2 : 12.5);
+            const nearFoodStallNow =
+              distToFoodStall < (TYCOON_FEATURE_ENABLED ? 8.2 : activeMarketMeta.proximityRadiusRingRoad);
             if (nearFoodStallNow !== isNearFoodStallRef.current) {
               isNearFoodStallRef.current = nearFoodStallNow;
               setIsNearFoodStall(nearFoodStallNow);
@@ -6397,11 +6652,6 @@ export default function Arena3DPage() {
               isNearQuestBoardRef.current = nearBoardNow;
               setIsNearQuestBoard(nearBoardNow);
             }
-            const nearBoardBackNow = nearBoardNow && c.rootGroup.position.z < questBoardPos.z + 0.4;
-            if (nearBoardBackNow !== isNearQuestBoardBackRef.current) {
-              isNearQuestBoardBackRef.current = nearBoardBackNow;
-              setIsNearQuestBoardBack(nearBoardBackNow);
-            }
 
             const distToFortune = Math.hypot(
               c.rootGroup.position.x - fortunePos.x,
@@ -6411,17 +6661,6 @@ export default function Arena3DPage() {
             if (nearFortuneNow !== isNearFortuneRef.current) {
               isNearFortuneRef.current = nearFortuneNow;
               setIsNearFortune(nearFortuneNow);
-            }
-
-            const nearRealEstateNow = realEstatePos
-              ? Math.hypot(
-                c.rootGroup.position.x - realEstatePos.x,
-                c.rootGroup.position.z - realEstatePos.z
-              ) <= 6.5
-              : false;
-            if (nearRealEstateNow !== isNearRealEstateRef.current) {
-              isNearRealEstateRef.current = nearRealEstateNow;
-              setIsNearRealEstate(nearRealEstateNow);
             }
 
             // ตรวจระยะใกล้ขอบทะเลโค้งรอบเกาะ (<= 3.8 หน่วยจากขอบเกาะโค้งใน Ring-Road mode) เพื่อเปิดกิจกรรมตกปลา 🎣
@@ -6444,14 +6683,16 @@ export default function Arena3DPage() {
                 else oceanDirRef.current = { dx: 0, dz: 1 };
               }
             } else {
-              const shore = computeDistanceToRoundedShore(
+              const shoreHit = evaluateIslandShoreAndPierFishing(
                 c.rootGroup.position.x,
                 c.rootGroup.position.z,
-                outerIslandBounds
+                outerIslandBounds,
+                ISLAND_PIER_WALK_SPECS,
+                3.8
               );
-              nearOceanNow = shore.dist <= 3.8;
+              nearOceanNow = shoreHit.nearOcean;
               if (nearOceanNow) {
-                oceanDirRef.current = { dx: shore.normalX, dz: shore.normalZ };
+                oceanDirRef.current = { dx: shoreHit.normalX, dz: shoreHit.normalZ };
               }
             }
             if (nearOceanNow !== isNearOceanRef.current) {
@@ -6512,10 +6753,10 @@ export default function Arena3DPage() {
               const bobZ = pz + od.dz * 5.6;
               const bobY =
                 fPhase === 'bite'
-                  ? -0.62 + Math.sin(elapsed * 36) * 0.18
+                  ? islandSeaLevelY - 0.2 + Math.sin(elapsed * 36) * 0.18
                   : isNibbling
-                    ? -0.46 + Math.sin(elapsed * 22) * 0.06
-                    : -0.34 + Math.sin(elapsed * 3.5) * 0.06;
+                    ? islandSeaLevelY - 0.04 + Math.sin(elapsed * 22) * 0.06
+                    : islandSeaLevelY + 0.08 + Math.sin(elapsed * 3.5) * 0.06;
 
               bobberGroup.position.set(bobX, bobY, bobZ);
               fishingBobberPosRef.current = { x: bobX, z: bobZ };
@@ -6528,13 +6769,13 @@ export default function Arena3DPage() {
               if (fPhase === 'bite') {
                 splashRingMesh.visible = true;
                 const pulse = (elapsed * 3.6) % 1;
-                splashRingMesh.position.set(bobX, -0.36, bobZ);
+                splashRingMesh.position.set(bobX, islandSeaLevelY + 0.06, bobZ);
                 splashRingMesh.scale.setScalar(1 + pulse * 3.6);
                 splashRingMat.opacity = (1 - pulse) * 0.9;
               } else if (isNibbling) {
                 splashRingMesh.visible = true;
                 const pulse = (elapsed * 2.4) % 1;
-                splashRingMesh.position.set(bobX, -0.36, bobZ);
+                splashRingMesh.position.set(bobX, islandSeaLevelY + 0.06, bobZ);
                 splashRingMesh.scale.setScalar(0.8 + pulse * 1.6);
                 splashRingMat.opacity = (1 - pulse) * 0.55;
               } else {
@@ -6575,8 +6816,8 @@ export default function Arena3DPage() {
               const bobZ = pz + remoteFish.dz * 5.6;
               const bobY =
                 remoteFish.phase === 'bite'
-                  ? -0.62 + Math.sin(elapsed * 36) * 0.18
-                  : -0.34 + Math.sin(elapsed * 3.5) * 0.06;
+                  ? islandSeaLevelY - 0.2 + Math.sin(elapsed * 36) * 0.18
+                  : islandSeaLevelY + 0.08 + Math.sin(elapsed * 3.5) * 0.06;
               rig.bobberGroup.position.set(bobX, bobY, bobZ);
 
               const lAttr = rig.lineGeo.attributes.position as THREE.BufferAttribute;
@@ -6587,7 +6828,7 @@ export default function Arena3DPage() {
               if (remoteFish.phase === 'bite') {
                 rig.splashRing.visible = true;
                 const pulse = (elapsed * 3.6) % 1;
-                rig.splashRing.position.set(bobX, -0.36, bobZ);
+                rig.splashRing.position.set(bobX, islandSeaLevelY + 0.06, bobZ);
                 rig.splashRing.scale.setScalar(1 + pulse * 3.6);
                 rig.splashMat.opacity = (1 - pulse) * 0.9;
                 c.bounceGroup.position.x = Math.sin(elapsed * 55) * 0.08;
@@ -6947,7 +7188,7 @@ export default function Arena3DPage() {
             fishingFxGroup.visible = false;
           } else {
             fishingFxGroup.visible = true;
-            fishingFxGroup.position.set(activeFishFx.bobberX, -0.35, activeFishFx.bobberZ);
+            fishingFxGroup.position.set(activeFishFx.bobberX, islandSeaLevelY + 0.07, activeFishFx.bobberZ);
             const rarity = activeFishFx.rarity;
             const beamHex = FISHING_RARITY_META[rarity].beamHex;
 
@@ -7338,14 +7579,14 @@ export default function Arena3DPage() {
         if (foodMarketTagEl) {
           tagLayout.submit({
             el: foodMarketTagEl,
-            worldX: foodZoneCenter.x,
-            worldY: 8.8,
-            worldZ: foodZoneCenter.z,
+            worldX: foodZoneCenter.x + activeMarketMeta.tagWorldOffset.x,
+            worldY: activeMarketMeta.tagWorldOffset.y,
+            worldZ: foodZoneCenter.z + activeMarketMeta.tagWorldOffset.z,
             category: 'landmark',
-            fullWidth: 176,
-            compactWidth: 108,
+            fullWidth: 212,
+            compactWidth: 128,
             height: 26,
-            nearWalkerRadius: 16,
+            nearWalkerRadius: 20,
           });
         }
         if (onsenTagEl) {
@@ -7395,19 +7636,6 @@ export default function Arena3DPage() {
             worldZ: fountainPos.z,
             category: 'landmark',
             fullWidth: 160,
-            compactWidth: 96,
-            height: 26,
-            nearWalkerRadius: 14,
-          });
-        }
-        if (realEstatePos && realEstateTagEl) {
-          tagLayout.submit({
-            el: realEstateTagEl,
-            worldX: realEstatePos.x,
-            worldY: realEstatePos.y + 7.8,
-            worldZ: realEstatePos.z,
-            category: 'landmark',
-            fullWidth: 168,
             compactWidth: 96,
             height: 26,
             nearWalkerRadius: 14,
@@ -7518,7 +7746,7 @@ export default function Arena3DPage() {
         if (cameraController.getMode() === 'overview') {
           if (cameraController.hasActiveOverviewGoal()) {
             cameraController.update(delta);
-            controls.target.set(overviewCenterX, 1.2, 0);
+            controls.target.set(overviewCenterX, overviewTargetY, 0);
           } else {
             if (cameraTargetPosRef.current) {
               camera.position.lerp(cameraTargetPosRef.current, 0.06);
@@ -7548,7 +7776,9 @@ export default function Arena3DPage() {
           cameraController.update(delta);
         }
 
-        renderer.render(scene, camera);
+        if (!isContextLost) {
+          renderer.render(scene, camera);
+        }
       },
     });
     islandLoop.start();
@@ -7683,53 +7913,19 @@ export default function Arena3DPage() {
       }
 
       {
-        const contractHits = raycaster.intersectObject(contractPosterGroup, true);
+        const contractHits = raycaster.intersectObject(questBoardGroup, true);
         if (contractHits.length > 0) {
           if (walkingSpectatorIdRef.current !== null) {
             walkTargetRef.current = new THREE.Vector3(questBoardPos.x, 0.2, questBoardPos.z - 3.6);
           }
+          setIsContractBoardDailyNotice(false);
           setIsContractBoardOpen(true);
-          return;
-        }
-      }
-
-      if (realEstateBoothGroup && realEstatePos) {
-        const boothHits = raycaster.intersectObject(realEstateBoothGroup, true);
-        if (boothHits.length > 0) {
-          if (walkingSpectatorIdRef.current !== null) {
-            walkTargetRef.current = new THREE.Vector3(realEstatePos.x, 0.2, realEstatePos.z + 4.4);
-          }
-          setSelectedHousePlotIndex(null);
-          setIsHouseModalOpen(true);
           return;
         }
       }
 
       if (villageController.onPointerTap(raycaster)) {
         return;
-      }
-
-      if (scenicTownHousesRig) {
-        const luxuryHits = raycaster.intersectObject(scenicTownHousesRig.group, true);
-        if (luxuryHits.length > 0) {
-          const hitId = luxuryHits[0].object.userData?.scenicHouseId as string | undefined;
-          const spec = SCENIC_TOWN_HOUSES.find((h) => h.id === hitId);
-          if (spec) {
-            if (walkingSpectatorIdRef.current !== null) {
-              walkTargetRef.current = new THREE.Vector3(spec.doorPos.x, 0.2, spec.doorPos.z);
-            }
-            cameraLookAtRef.current.set(spec.x, 3.2, spec.z);
-            cameraTargetPosRef.current = new THREE.Vector3(spec.x, 12.0, spec.z + 17.0);
-            setSelectedHousePlotIndex(null);
-            setIsHouseModalOpen(true);
-            showToast(
-              '🏰',
-              `${spec.label} (บ้านหรูฝั่งใต้ • ${spec.price.toLocaleString()} 🪙)`,
-              'โซนบ้านหรูพรีเมียมข้างสนาม! เปิดหน้าระบบบ้านเพื่อดูรายละเอียดและอัปเกรดได้เลย'
-            );
-            return;
-          }
-        }
       }
 
       if (islandTycoonBoard?.onPointerTap(raycaster)) {
@@ -7775,7 +7971,12 @@ export default function Arena3DPage() {
       clickedPlayerIdRef.current = null;
 
       if (walkingSpectatorIdRef.current !== null) {
-        const groundHits = raycaster.intersectObject(island, false);
+        const walkableGroundTargets: THREE.Object3D[] = [
+          island,
+          ...(fishingPiersGroup ? [fishingPiersGroup] : []),
+          ...(pathwaysGroupRef ? [pathwaysGroupRef] : []),
+        ];
+        const groundHits = raycaster.intersectObjects(walkableGroundTargets, true);
         if (groundHits.length > 0) {
           const pHit = groundHits[0].point;
           const safeDest = projectWalkTargetOutsideObstacles(
@@ -7806,6 +8007,12 @@ export default function Arena3DPage() {
 
     const handleResize = () => {
       refreshLayoutMetrics();
+      if (isContextLost || renderer.getContext()?.isContextLost?.()) {
+        isContextLost = true;
+        arenaContextLostRef.current = false;
+        setArenaWebglRecoveryKey((k) => k + 1);
+        return;
+      }
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
@@ -7839,7 +8046,6 @@ export default function Arena3DPage() {
       islandLoop.dispose();
       fortuneBoothController.dispose();
       fountainTagEl?.remove();
-      realEstateTagEl?.remove();
       foodMarketTagEl?.remove();
       onsenTagEl?.remove();
       lighthouseTagEl?.remove();
@@ -7856,6 +8062,12 @@ export default function Arena3DPage() {
       villageController.dispose();
       gameZonesController.disposeAll();
       festivalSceneController?.dispose();
+      if (contextRecoveryTimer) {
+        clearTimeout(contextRecoveryTimer);
+        contextRecoveryTimer = null;
+      }
+      renderer.domElement.removeEventListener('webglcontextlost', handleWebglContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleWebglContextRestored);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -7863,13 +8075,22 @@ export default function Arena3DPage() {
       window.removeEventListener('resize', handleResize);
       cameraController.dispose();
       cameraCtrlRef.current = null;
+      minimapSceneRef.current = null;
       controls.dispose();
       disposeObject3D(scene);
       clearTimeout(readyTimer);
       renderer.dispose();
+      if (!isContextLost) {
+        try {
+          renderer.forceContextLoss();
+        } catch {
+          // ignore if context was already released
+        }
+      }
+      renderer.domElement.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playersLoadedOnce, qualityMode, festival.definition?.id, villageRowCount]);
+  }, [playersLoadedOnce, qualityMode, festival.definition?.id, villageRowCount, arenaWebglRecoveryKey]);
 
   // Incremental Player & Top-7 Track Token Sync (updates DOM/scalars in-place or rebuilds only changed character)
   useEffect(() => {
@@ -8042,7 +8263,7 @@ export default function Arena3DPage() {
     }
   };
 
-  // Auto-claim daily +10 GP login bonus once per day when entering the arena
+  // Auto-claim daily login bonus (floor(stepsAt7Am / 1000) GP) once per day when entering the arena
   useEffect(() => {
     if (!initialArenaReady || !currentUserId || currentUserId <= 0) return;
     const me = players.find((p) => p.id === currentUserId);
@@ -8061,7 +8282,14 @@ export default function Arena3DPage() {
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (cancelled) return;
-        if (data.isMorningChampion) {
+        const earned = Math.max(0, Number(data.earned ?? 0));
+        const stepsAt7Am = Math.max(
+          0,
+          Number(data.stepsAt7Am ?? data.championStepsAt7Am ?? 0)
+        );
+        const stepsTxt = `ยอดก้าวตัดรอบ 07:00 น. ${stepsAt7Am.toLocaleString()} ก้าว • `;
+        const nextPointsTxt = Number(data.points ?? me.points ?? 0).toLocaleString();
+        if (data.isMorningChampion && earned > 0) {
           const champColors = ['#facc15', '#fb923c', '#fef08a', '#ffffff'];
           confetti({
             particleCount: 110,
@@ -8077,32 +8305,34 @@ export default function Arena3DPage() {
               colors: champColors,
             });
           }, 340);
-          const stepsTxt =
-            typeof data.championStepsAt7Am === 'number' && data.championStepsAt7Am > 0
-              ? `ยอดก้าวตัดรอบ 07:00 น. ${data.championStepsAt7Am.toLocaleString()} ก้าว • `
-              : '';
           const isTie = Number(data.coChampionCount || 1) > 1;
           showToast(
             '👑',
             isTie
-              ? `โบนัสแชมป์ร่วมอันดับ 1 เช้านี้ +${data.earned} 💰!`
-              : `โบนัสครองบัลลังก์อันดับ 1 เช้านี้ +${data.earned} 💰!`,
-            `${stepsTxt}สะสมเป็น ${data.points} 💰 แล้ว! (เบี้ยเลี้ยงเจ้าบัลลังก์ 07:00 น.)`
+              ? `โบนัสแชมป์ร่วมอันดับ 1 เช้านี้ +${earned.toLocaleString()} 💰!`
+              : `โบนัสครองบัลลังก์อันดับ 1 เช้านี้ +${earned.toLocaleString()} 💰!`,
+            `${stepsTxt}สะสมเป็น ${nextPointsTxt} 💰 แล้ว! (1,000 ก้าว = 1 💰 รีเซ็ต 07:00 น.)`
           );
           broadcastArenaSync('champion_checkin', {
             actorId: me.id,
             actorName: me.name,
             actorEmoji: me.emoji || '👑',
             detail: isTie
-              ? `ครองแชมป์ร่วมอันดับ 1 ตอน 07:00 น. รับเบี้ยเลี้ยง +${data.earned} 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)`
-              : `ครองอันดับ 1 ตอน 07:00 น. รับเบี้ยเลี้ยงเจ้าบัลลังก์ +${data.earned} 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)`,
+              ? `ครองแชมป์ร่วมอันดับ 1 ตอน 07:00 น. (${stepsAt7Am.toLocaleString()} ก้าว) รับโบนัสล็อกอิน +${earned.toLocaleString()} 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)`
+              : `ครองอันดับ 1 ตอน 07:00 น. (${stepsAt7Am.toLocaleString()} ก้าว) รับโบนัสล็อกอิน +${earned.toLocaleString()} 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)`,
           });
-        } else {
+        } else if (earned > 0) {
           confetti({ particleCount: 75, spread: 70, origin: { y: 0.28 } });
           showToast(
             '🎁',
-            `รับโบนัสเข้าเกมรายวัน +${data.earned} 💰!`,
-            `สะสมเป็น ${data.points} 💰 แล้ว! (รีเซ็ตใหม่ทุกวัน 07:00 น.)`
+            `รับโบนัสล็อกอินรายวัน +${earned.toLocaleString()} 💰!`,
+            `${stepsTxt}สะสมเป็น ${nextPointsTxt} 💰 แล้ว! (1,000 ก้าว = 1 💰 รีเซ็ต 07:00 น.)`
+          );
+        } else {
+          showToast(
+            '👟',
+            'เช็คอินรายวันแล้ว (วันนี้ได้ +0 💰)',
+            `${stepsTxt}สะสมครบทุก 1,000 ก้าวรับ 1 💰 รีบเดินเก็บก้าวรับแต้มพรุ่งนี้ 07:00 น. นะ!`
           );
         }
         await fetchArenaData({ force: true });
@@ -8116,6 +8346,89 @@ export default function Arena3DPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialArenaReady, currentUserId, players]);
+
+  // Show the Special Contract Quest Board once per day (Bangkok 07:00 cycle) right after login
+  useEffect(() => {
+    if (!initialArenaReady || !authChecked || !currentUserId || currentUserId <= 0) return;
+    const dayKey = getBangkok7AmDayKey();
+    const checkKey = `${currentUserId}:${dayKey}`;
+    const seenKey = getContractNoticeDailySeenKey(currentUserId, dayKey);
+    const muteKey = getContractNoticeMuteKey(currentUserId);
+
+    let seenToday = false;
+    let mutedForever = false;
+    try {
+      seenToday = localStorage.getItem(seenKey) === '1';
+      mutedForever = localStorage.getItem(muteKey) === '1';
+    } catch {
+      // ignore storage errors
+    }
+    setIsContractNoticeMuted(mutedForever);
+
+    if (contractNoticeCheckedRef.current === checkKey || seenToday || mutedForever) {
+      return;
+    }
+    if (
+      isJoinOpen ||
+      games.isAnyGameOpen ||
+      isPetCafeOpen ||
+      isContractBoardOpen ||
+      isFortuneOpen ||
+      isHouseModalOpen ||
+      festival.isModalOpen
+    ) {
+      return;
+    }
+
+    contractNoticeCheckedRef.current = checkKey;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await sessionFetch(
+          `/api/contract-board?slug=${encodeURIComponent(CONTRACT_BOARD_SLUG)}&viewerId=${currentUserId}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const board = data?.board as ContractBoardView | undefined;
+        if (!board || cancelled || currentUserIdRef.current !== currentUserId) return;
+        if (
+          shouldAutoShowContractBoardNotice({
+            status: board.status,
+            isBettingOpen: board.isBettingOpen,
+            seenToday,
+            mutedForever,
+          })
+        ) {
+          try {
+            localStorage.setItem(seenKey, '1');
+          } catch {
+            // ignore storage errors
+          }
+          setPrefetchedContractBoard(board);
+          setIsContractBoardDailyNotice(true);
+          setIsContractBoardOpen(true);
+        }
+      } catch {
+        // Silent fail so normal gameplay is never blocked
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    initialArenaReady,
+    authChecked,
+    currentUserId,
+    isJoinOpen,
+    games.isAnyGameOpen,
+    isPetCafeOpen,
+    isContractBoardOpen,
+    isFortuneOpen,
+    isHouseModalOpen,
+    festival.isModalOpen,
+  ]);
 
   claimBeachCoinRef.current = async (slotId: number, spawnToken: string) => {
     const uid = currentUserIdRef.current;
@@ -8579,15 +8892,6 @@ export default function Arena3DPage() {
       if (!res.ok) {
         setModalError(data.error || 'เกิดข้อผิดพลาด');
       } else {
-        const divs: Array<{
-          userId: number;
-          name: string;
-          emoji: string;
-          kind: 'cheer' | 'tempt';
-          payout: number;
-          jackpot?: boolean;
-        }> = Array.isArray(data.dividends) ? data.dividends : [];
-
         if (typeof data.todaySyncedSteps === 'number') {
           setTodaySyncedSteps(data.todaySyncedSteps);
         }
@@ -8609,28 +8913,12 @@ export default function Arena3DPage() {
           confetti({ particleCount: 85, spread: 72, origin: { y: 0.6 } });
         }
 
-        const cheerWinners = divs.filter((d) => d.kind === 'cheer');
-        const temptWinners = divs.filter((d) => d.kind === 'tempt');
-        if (cheerWinners.length > 0) {
-          const names = cheerWinners.map((w) => `${w.emoji}${w.name} (+${w.payout}💰)`).join(', ');
-          showToast(
-            '🤝',
-            `คุณรับ +${data.earnedPoints} 💰 & แจกปันผลวงแชร์!`,
-            `กองเชียร์รับปันผลไปด้วย: ${names}`
-          );
-        } else if (temptWinners.length > 0) {
-          const names = temptWinners.map((w) => `${w.emoji}${w.name} (+${w.payout}💰)`).join(', ');
-          showToast(
-            '😈',
-            'พลาดท่าให้สายมารขุนพุง!!',
-            `แก๊งแกล้งเพื่อนรับทรัพย์ไปเต็มๆ: ${names}`
-          );
-        } else if (data.earnedPoints > 0) {
+        if (data.earnedPoints > 0) {
           showToast(
             '💰',
             `${isStepSubmission ? 'บันทึกก้าวเดินสำเร็จ!' : 'อัปเดตภารกิจรองสำเร็จ!'} รับ +${data.earnedPoints} 💰`,
             data.dailyLogBonus > 0
-              ? `รวมโบนัสส่งผลรายวัน +${data.dailyLogBonus} 💰 แล้ว! (มีทั้งหมด ${data.points} 💰)`
+              ? `โบนัสส่งผลครั้งแรกของวัน +${data.dailyLogBonus} 💰! (มีทั้งหมด ${data.points} 💰)`
               : data.roast || 'พุ่งเข้าใกล้เส้นชัยไปอีกขั้น!'
           );
         } else {
@@ -8651,7 +8939,6 @@ export default function Arena3DPage() {
           actorId: activeUserId,
           actorName: actor?.name || '',
           actorEmoji: actor?.emoji || '⚡',
-          dividends: divs,
         });
         setTimeout(() => focusOnCharacter(activeUserId), 300);
       }
@@ -8678,7 +8965,10 @@ export default function Arena3DPage() {
     broadcastArenaSync('shop_updated', { actorId: targetUid });
   };
 
-  const handleSpinGacha = async (count: 1 | 8 = 1) => {
+  const handleSpinGacha = async (
+    count: 1 | 8 = 1,
+    bannerId: GachaBannerId = DEFAULT_GACHA_BANNER_ID
+  ) => {
     const targetUid = editingPlayerId || currentUserId;
     if (!targetUid) {
       throw new Error('กรุณาเข้าสู่ระบบก่อนหมุนGacha');
@@ -8686,7 +8976,7 @@ export default function Arena3DPage() {
     const res = await sessionFetch('/api/gacha', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: targetUid, count }),
+      body: JSON.stringify({ userId: targetUid, count, bannerId }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -8698,13 +8988,14 @@ export default function Arena3DPage() {
         : data.wonItem
           ? [{ item: data.wonItem, isDuplicate: false, refundPoints: 0 }]
           : [];
+    const bannerMeta = getGachaBannerConfig(bannerId);
     await fetchArenaData({ force: true });
     broadcastArenaSync('shop_updated', {
       actorId: targetUid,
       detail:
         results.length > 1
-          ? `🌟 อัญเชิญGacha ×${results.length} ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''} และอีก ${results.length - 1} ชิ้น!`
-          : `🎰 สุ่มGachaได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''}!`,
+          ? `${bannerMeta.icon} อัญเชิญ${bannerMeta.name} ×${results.length} ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''} และอีก ${results.length - 1} ชิ้น!`
+          : `${bannerMeta.icon} สุ่ม${bannerMeta.name}ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''}!`,
     });
     return results;
   };
@@ -8769,7 +9060,13 @@ export default function Arena3DPage() {
           'เข้าสู่ระบบสำเร็จ!',
           `ยินดีต้อนรับ ${data.user.emoji} ${data.user.name} — เดินเล่นรอบเกาะได้เลย!`
         );
-        setTimeout(() => focusOnCharacter(data.user.id), 250);
+        setTimeout(() => {
+          if (!TYCOON_FEATURE_ENABLED) {
+            handleSwitchCameraMode('follow', data.user.id);
+          } else {
+            focusOnCharacter(data.user.id);
+          }
+        }, 250);
       } else {
         openCreateModal();
         setJoinName(data.username || cleanUsername);
@@ -8786,6 +9083,9 @@ export default function Arena3DPage() {
     clearTabSession();
     currentUserIdRef.current = null;
     walkingSpectatorIdRef.current = null;
+    contractNoticeCheckedRef.current = '';
+    setIsContractBoardOpen(false);
+    setIsContractBoardDailyNotice(false);
     setCurrentUserId(null);
     setWalkingSpectatorId(null);
     setSignInUsername('');
@@ -9059,8 +9359,8 @@ export default function Arena3DPage() {
           } else {
             showToast(
               '🔥',
-              `เติมไฟลงขันแชร์ให้ ${inter.targetName}! (+1)`,
-              `ส่ง ${inter.giftItem}${bonusTxt} • ถ้าเพื่อนทำแต้มได้ รับปันผลอีก!`
+              `เติมไฟเชียร์ให้ ${inter.targetName}! (+1)`,
+              `ส่ง ${inter.giftItem}${bonusTxt}`
             );
           }
         } else {
@@ -9071,8 +9371,8 @@ export default function Arena3DPage() {
           } else {
             showToast(
               '😈',
-              `ส่งของกินดักทาง ${inter.targetName}! (-1)`,
-              `ล่อด้วย ${inter.giftItem}${bonusTxt} • ถ้าเพื่อนถอยหลัง รับทรัพย์ทันที!`
+              `ส่งของกินแกล้ง ${inter.targetName}! (-1)`,
+              `ล่อด้วย ${inter.giftItem}${bonusTxt}`
             );
           }
         }
@@ -9180,57 +9480,25 @@ export default function Arena3DPage() {
         className="fixed inset-x-0 pointer-events-none z-30 px-2 md:px-3 pt-2 flex flex-col sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-start gap-1.5 md:gap-2"
         style={{ top: 'calc(var(--header-h, 48px) + env(safe-area-inset-top, 0px))' }}
       >
-        {/* Left Column: Camera Controls (Compact Pill+Popover < xl, Full Bar xl+) */}
-        <div className="flex items-start justify-start pointer-events-none min-w-0">
+        {/* Left Column: Camera Controls (+ Mobile Top-Right Minimap Pill on < sm) */}
+        <div className="w-full sm:w-auto flex items-start justify-between sm:justify-start pointer-events-none min-w-0 gap-1.5">
           <CameraToggleHud
             visible={!isJoinOpen && !games.isAnyGameOpen}
             cameraMode={cameraModeUi}
-            cameraPreset={cameraPresetUi}
-            pointerLocked={cameraPointerLockedUi}
             onSelectMode={(mode) => handleSwitchCameraMode(mode)}
-            onSelectPreset={(preset) => handleSwitchCameraPreset(preset)}
-            onTriggerActionZoom={() => cameraCtrlRef.current?.triggerActionZoom(1.2, 480)}
-            onTogglePointerLock={() => cameraCtrlRef.current?.togglePointerLock()}
           />
+          <div className="sm:hidden flex items-start justify-end pointer-events-none">
+            <IslandMinimapHud
+              visible={!isJoinOpen && !games.isAnyGameOpen && !isHouseModalOpen && !TYCOON_FEATURE_ENABLED}
+              isDrawerOpen={isDrawerOpen}
+              readFrameData={readMinimapFrameData}
+              onNavigateWorld={handleMinimapNavigateWorld}
+            />
+          </div>
         </div>
 
-        {/* Center Column: TopHudStack (Quest Betting Banner + GameFloatingBanners + ToastStack) */}
+        {/* Center Column: TopHudStack (GameFloatingBanners + ToastStack) */}
         <div className="w-full sm:w-[min(92vw,420px)] max-w-[min(92vw,420px)] mx-auto flex flex-col items-center gap-1.5 pointer-events-none">
-          {(() => {
-            const activeBetting = quests.filter((q) => q.isBettingOpen);
-            if (activeBetting.length === 0 || betBannerDismissed || isQuestBoardOpen) return null;
-            const featured = activeBetting[0];
-            return (
-              <div className="w-full flex justify-center pointer-events-auto">
-                <div className="flex items-center gap-1.5 sm:gap-2 bg-gradient-to-r from-[#5a2e0f] via-[#8b4d1d] to-[#5a2e0f] border-2 border-[#ffd86b] text-[#fff6dc] rounded-full pl-2.5 sm:pl-3 pr-1.5 sm:pr-2 py-1 sm:py-1.5 shadow-[0_4px_16px_rgba(0,0,0,0.6)] max-w-full">
-                  <button
-                    type="button"
-                    onClick={() => openQuestBoard(featured.id)}
-                    className="flex items-center gap-1.5 sm:gap-2 text-left cursor-pointer hover:brightness-110 transition min-w-0"
-                  >
-                    <span className="text-sm sm:text-base shrink-0 animate-bounce">🎲</span>
-                    <span className="text-[11px] sm:text-xs font-extrabold truncate min-w-0">
-                      <span className="text-amber-300">เดิมพันเปิดแล้ว!</span> &ldquo;{featured.title}&rdquo;
-                      {activeBetting.length > 1 ? ` (+${activeBetting.length - 1})` : ''} •{' '}
-                      {formatCountdownTh(featured.bettingMsRemaining)}
-                    </span>
-                    <span className="hidden sm:inline-block bg-amber-300 text-amber-950 text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap">
-                      เดิมพัน →
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBetBannerDismissed(true)}
-                    className="w-5 h-5 rounded-full bg-black/35 hover:bg-black/60 text-amber-200 text-[10px] font-bold flex items-center justify-center cursor-pointer shrink-0"
-                    title="ซ่อนแถบแจ้งเตือนชั่วคราว"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
-
           <GameFloatingBanners
             games={games}
             isJoinOpen={isJoinOpen}
@@ -9239,8 +9507,15 @@ export default function Arena3DPage() {
           <ToastStack items={toastQueue} />
         </div>
 
-        {/* Right Spacer Column */}
-        <div className="hidden sm:block pointer-events-none" />
+        {/* Right Column (sm+): Interactive Island Minimap (auto-shifts left when Leaderboard Drawer opens on xl+) */}
+        <div className="hidden sm:flex items-start justify-end pointer-events-none min-w-0">
+          <IslandMinimapHud
+            visible={!isJoinOpen && !games.isAnyGameOpen && !isHouseModalOpen && !TYCOON_FEATURE_ENABLED}
+            isDrawerOpen={isDrawerOpen}
+            readFrameData={readMinimapFrameData}
+            onNavigateWorld={handleMinimapNavigateWorld}
+          />
+        </div>
       </div>
 
       {/* Locked Single-Row Header across Mobile (<768), iPad (768–1023), and Desktop (lg+/xl+) */}
@@ -9267,43 +9542,22 @@ export default function Arena3DPage() {
                 </span>
                 <FestivalHeaderBadge festival={festival} />
                 {!festival.isWorldActive && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const idx = LIGHTING_OVERRIDE_OPTIONS.findIndex((o) => o.id === lightingOverride);
-                      const next = LIGHTING_OVERRIDE_OPTIONS[(idx + 1) % LIGHTING_OVERRIDE_OPTIONS.length];
-                      handleChangeLightingOverride(next.id);
-                      showToast(
-                        next.emoji,
-                        `แสงบรรยากาศ: ${next.label}`,
-                        next.id === 'auto'
-                          ? `ปรับแสงอัตโนมัติตามเวลาฮอกไกโด (${getHokkaidoTimeLabelJst()} JST)`
-                          : 'สลับโหมดแสงแบบนุ่มนวลเรียบร้อย (คลิกป้ายอากาศซ้ำเพื่อเปลี่ยนโหมด)'
-                      );
-                    }}
-                    className={`border text-[9.5px] md:text-[10px] font-extrabold px-1.5 md:px-2 py-0.5 rounded-md flex items-center gap-0.5 md:gap-1 shrink-0 cursor-pointer transition ${lightingOverride === 'auto'
-                      ? 'bg-sky-950/80 border-sky-300/70 text-sky-100 hover:bg-sky-900/90 shadow-[0_0_8px_rgba(125,211,252,0.3)]'
-                      : 'bg-amber-950/85 border-amber-300/80 text-amber-100 hover:bg-amber-900/90 shadow-[0_0_8px_rgba(251,191,36,0.35)]'
-                      }`}
+                  <div
+                    className="border text-[9.5px] md:text-[10px] font-extrabold px-1.5 md:px-2 py-0.5 rounded-md flex items-center gap-0.5 md:gap-1 shrink-0 bg-sky-950/80 border-sky-300/70 text-sky-100 shadow-[0_0_8px_rgba(125,211,252,0.3)]"
                     title={
                       bkkWeather
-                        ? `สภาพอากาศซัปโปโร ฮอกไกโด${hokkaidoTimeJst ? ` (${hokkaidoTimeJst} JST)` : ''}: ${bkkWeather.label} ${bkkWeather.temp}°C • ลม ${bkkWeather.windKmh ?? 0} km/h | โหมดแสง: ${LIGHTING_OVERRIDE_OPTIONS.find((o) => o.id === lightingOverride)?.label ?? 'Auto'} (คลิกเพื่อสลับ)`
-                        : `บรรยากาศแสงฮอกไกโด${hokkaidoTimeJst ? ` (${hokkaidoTimeJst} JST)` : ''} • โหมด: ${LIGHTING_OVERRIDE_OPTIONS.find((o) => o.id === lightingOverride)?.label ?? 'Auto'} (คลิกเพื่อสลับ)`
+                        ? `สภาพอากาศซัปโปโร ฮอกไกโด${hokkaidoTimeJst ? ` (${hokkaidoTimeJst} JST)` : ''}: ${bkkWeather.label} ${bkkWeather.temp}°C • ลม ${bkkWeather.windKmh ?? 0} km/h`
+                        : `บรรยากาศฮอกไกโดตามเวลาจริง${hokkaidoTimeJst ? ` (${hokkaidoTimeJst} JST)` : ''}`
                     }
                   >
                     <span>{bkkWeather ? bkkWeather.emoji : '❄️'}</span>
                     <span className="hidden lg:inline text-sky-300">ฮอกไกโด</span>
                     {bkkWeather && <span>{bkkWeather.temp}°C</span>}
-                    {lightingOverride !== 'auto' && (
-                      <span className="text-amber-300">
-                        {LIGHTING_OVERRIDE_OPTIONS.find((o) => o.id === lightingOverride)?.emoji}
-                      </span>
-                    )}
-                  </button>
+                  </div>
                 )}
               </div>
               <p className="hidden xl:block text-[10px] font-semibold text-amber-100/80 leading-tight mt-0.5 truncate">
-                ทุก +1% รับ +15 💰 Gacha แลกเสื้อผ้า สัตว์ขี่ &amp; ป้ายจองลู่!
+                สะสมก้าวเดินรับเหรียญล็อกอินรายวัน (1,000 ก้าว = 1 <GoldCoinIcon size={12} />) แลกเสื้อผ้า สัตว์ขี่ &amp; สร้างบ้าน 3D!
               </p>
             </div>
           </div>
@@ -9316,9 +9570,9 @@ export default function Arena3DPage() {
             {isLunchRush && (
               <div
                 className="hidden xl:flex bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 text-stone-950 border-2 border-white rounded-xl px-2.5 py-1.5 text-xs font-extrabold items-center gap-1 shadow-[0_2px_0_#000] animate-pulse shrink-0"
-                title="เปิดเฉพาะวันจันทร์–ศุกร์ เวลา 12:00–13:00 น. คลิกหรือเดินชนเหรียญทองบนหาดทราย แย่งกันรับเหรียญละ +1 💰!"
+                title="เปิดเฉพาะวันจันทร์–ศุกร์ เวลา 12:00–13:00 น. คลิกหรือเดินชนเหรียญทองบนหาดทราย แย่งกันรับเหรียญละ +1!"
               >
-                <span>💰</span>
+                <GoldCoinIcon size={15} />
                 <span>แย่งเหรียญเที่ยง LIVE!</span>
               </div>
             )}
@@ -9370,8 +9624,9 @@ export default function Arena3DPage() {
                   <span className="truncate">
                     {currentUserProfile.emoji} {currentUserProfile.name}
                   </span>
-                  <span className="text-[10px] bg-black/50 text-amber-300 px-1.5 py-0.5 rounded border border-amber-400 shrink-0">
-                    💰 {currentUserProfile.points ?? 100}
+                  <span className="inline-flex items-center gap-1 text-[10px] bg-black/50 text-amber-300 px-1.5 py-0.5 rounded border border-amber-400 shrink-0">
+                    <GoldCoinIcon size={13} />
+                    <span>{currentUserProfile.points ?? 100}</span>
                   </span>
                 </button>
               </>
@@ -9399,20 +9654,14 @@ export default function Arena3DPage() {
                   type="button"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
-                    setSelectedHousePlotIndex(null);
-                    setIsHouseModalOpen(true);
+                    setIsContractBoardDailyNotice(false);
+                    setIsContractBoardOpen(true);
                   }}
-                  className="px-2 py-1 rounded-lg text-xs font-extrabold text-emerald-200 hover:bg-emerald-400 hover:text-black transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
-                  title={
-                    islandHouses.some((h) => h.userId === currentUserId)
-                      ? 'เข้าบ้านส่วนตัว 3D ของฉัน'
-                      : 'สะสมแต้มซื้อบ้าน 3D (เริ่มต้น 1,500 🪙)'
-                  }
+                  className="px-2 py-1 rounded-lg text-xs font-extrabold text-amber-200 hover:bg-amber-400 hover:text-black transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                  title="เปิดดูบอร์ดเควสพิเศษ (สัญญาลดน้ำหนัก 10 กก. & เดิมพัน)"
                 >
-                  <span>🏡</span>
-                  <span className="hidden xl:inline">
-                    {islandHouses.some((h) => h.userId === currentUserId) ? 'บ้านของฉัน' : 'ซื้อบ้าน'}
-                  </span>
+                  <span>📋</span>
+                  <span className="hidden xl:inline">เควสพิเศษ</span>
                 </button>
               )}
               <button
@@ -9453,14 +9702,14 @@ export default function Arena3DPage() {
                 title={
                   festival.isWorldActive && festival.definition
                     ? festival.definition.bgm.buttonTitle
-                    : 'เปิด/ปิดเพลงประกอบฉาก'
+                    : 'เปิด/ปิดเพลง Winter Sonata (เปียโนบรรเลง)'
                 }
               >
                 <span>{isMusicOn ? '🔊' : '🔇'}</span>
                 <span className="hidden xl:inline">
                   {festival.isWorldActive && festival.definition
                     ? festival.definition.bgm.buttonLabel
-                    : 'เพลง'}
+                    : 'Winter Sonata'}
                 </span>
               </button>
               {players.some((pl) => pl.id === currentUserId) && (
@@ -9488,8 +9737,25 @@ export default function Arena3DPage() {
               </button>
             </div>
 
-            {/* Mobile (<768) & iPad Portrait/Tablet (768–1023): Compact [🏆] [☰] */}
+            {/* Mobile (<768) & iPad Portrait/Tablet (768–1023): Compact [📋] [🏆] [☰] */}
             <div className="flex lg:hidden items-center gap-1 shrink-0">
+              {currentUserId && currentUserId > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsContractBoardDailyNotice(false);
+                    setIsContractBoardOpen(true);
+                  }}
+                  className={`rpg-panel rounded-xl px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap ${isContractBoardOpen ? 'ring-2 ring-amber-300 text-amber-300' : 'text-amber-100'
+                    }`}
+                  aria-label="เปิดดูบอร์ดเควสพิเศษ"
+                  title="เปิดดูบอร์ดเควสพิเศษ (สัญญา & เดิมพัน)"
+                >
+                  <span>📋</span>
+                  <span className="hidden md:inline">เควสพิเศษ</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -9602,55 +9868,26 @@ export default function Arena3DPage() {
                     type="button"
                     onClick={() => {
                       setIsMobileMenuOpen(false);
+                      setViewingHouseOwnerId(null);
                       setSelectedHousePlotIndex(null);
                       setIsHouseModalOpen(true);
                     }}
-                    className="w-full py-2 px-3 rounded-xl bg-emerald-700/85 hover:bg-emerald-600 text-white border border-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer lg:hidden"
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-700/85 hover:bg-emerald-600 text-white border border-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <span>🏡</span>
-                    <span>
-                      {islandHouses.some((h) => h.userId === currentUserId)
-                        ? 'เข้าบ้านส่วนตัว 3D'
-                        : 'ซื้อบ้าน 3D (1,500 🪙)'}
+                    <span className="inline-flex items-center gap-1">
+                      {islandHouses.some((h) => h.userId === currentUserId) ? (
+                        'เข้าบ้านส่วนตัว 3D'
+                      ) : (
+                        <>
+                          <span>ซื้อบ้าน 3D (1,500</span>
+                          <GoldCoinIcon size={13} />
+                          <span>)</span>
+                        </>
+                      )}
                     </span>
                   </button>
                 )}
-
-                <div className="space-y-1.5">
-                  <div className="text-[10px] font-extrabold text-sky-300/95 px-1.5 pb-1 border-b border-sky-400/30 flex items-center justify-between">
-                    <span>🌤️ บรรยากาศแสงเกาะ</span>
-                    {hokkaidoTimeJst && (
-                      <span className="text-[9px] text-sky-200/75 font-bold">
-                        {hokkaidoTimeJst} JST
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    {LIGHTING_OVERRIDE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          handleChangeLightingOverride(opt.id);
-                          showToast(
-                            opt.emoji,
-                            `แสงบรรยากาศ: ${opt.label}`,
-                            opt.id === 'auto'
-                              ? 'ปรับแสงอัตโนมัติตามเวลาและอากาศฮอกไกโด'
-                              : 'สลับบรรยากาศเกาะแบบนุ่มนวลเรียบร้อย'
-                          );
-                        }}
-                        className={`py-1.5 px-2 rounded-lg text-[10px] font-extrabold border cursor-pointer transition flex items-center justify-center gap-1 ${lightingOverride === opt.id
-                          ? 'bg-sky-400 text-slate-950 border-white'
-                          : 'bg-slate-900/90 text-sky-100 border-slate-700 hover:border-sky-400/60'
-                          }`}
-                      >
-                        <span>{opt.emoji}</span>
-                        <span>{opt.short}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
 
                 <div className="lg:hidden space-y-1.5">
                   <div className="text-[10px] font-extrabold text-amber-300/90 px-1.5 pb-1 border-b border-amber-500/30">
@@ -9715,10 +9952,10 @@ export default function Arena3DPage() {
                     {isMusicOn
                       ? festival.isWorldActive && festival.definition
                         ? festival.definition.bgm.mobileOnLabel
-                        : 'ปิดเพลงประกอบ'
+                        : 'ปิดเพลง Winter Sonata'
                       : festival.isWorldActive && festival.definition
                         ? festival.definition.bgm.mobileOffLabel
-                        : 'เปิดเพลงประกอบ'}
+                        : 'เปิดเพลง Winter Sonata'}
                   </span>
                 </button>
 
@@ -9746,7 +9983,6 @@ export default function Arena3DPage() {
         rankedPlayers={rankedPlayers}
         petWalkingUserIds={petWalkingUserIds}
         activeSeason={activeSeason}
-        activeQuestTagByUserId={activeQuestTagByUserId}
         onOpenStepAdmin={() => {
           setAdminStepTargetInput(String(activeSeason?.stepTarget || 300000));
           setAdminPinInput('');
@@ -9776,7 +10012,6 @@ export default function Arena3DPage() {
         defaultStepTarget={activeSeason?.stepTarget ?? 300000}
         isWalkingFree={walkingSpectatorId !== null}
         hideForTouchGamepad={showTouchGamepad}
-        questTag={currentUserId !== null ? activeQuestTagByUserId[currentUserId] : undefined}
         onInspectPlayer={(pl) => setActionTargetPlayer(pl as Player)}
       />
 
@@ -9811,7 +10046,7 @@ export default function Arena3DPage() {
                   : 'bg-slate-900/80 text-amber-100 border-slate-700'
                   }`}
               >
-                ✍️ ส่งเรื่อง (+5 💰/วัน)
+                ✍️ ส่งเรื่อง (+5 <GoldCoinIcon size={13} />/วัน)
               </button>
               <button
                 type="button"
@@ -9877,7 +10112,7 @@ export default function Arena3DPage() {
                 </div>
 
                 <div className="bg-emerald-950/70 border border-emerald-400/60 rounded-xl px-3 py-2 text-[11px] font-bold text-emerald-200">
-                  🎁 ผู้เล่นที่ล็อกอินจะได้รับโบนัส <span className="text-amber-300">+5 💰 Gacha</span> ทันทีเมื่อส่งฟีดแบ็ก (สูงสุดวันละ 1 ครั้ง)
+                  🎁 ผู้เล่นที่ล็อกอินจะได้รับโบนัส <span className="text-amber-300">+5 <GoldCoinIcon size={13} /> Gacha</span> ทันทีเมื่อส่งฟีดแบ็ก (สูงสุดวันละ 1 ครั้ง)
                 </div>
 
                 {feedbackError && (
@@ -9998,38 +10233,17 @@ export default function Arena3DPage() {
                           : 'บันทึกผลภารกิจรอง (Side Quest)'}
                       </h3>
                       <p className="text-[11px] text-amber-100/80 font-medium">
-                        {logTab === 'steps'
-                          ? 'ทุก +1% ก้าวเดินรับ +10 💰 (สูงสุด 1,000 💰/ซีซั่น) + โบนัสส่งผลรายวัน +10 💰'
-                          : getSideQuestRewardHint(selectedPlayerObj?.goalType)}
+                        {logTab === 'steps' ? (
+                          <>
+                            บันทึกก้าวเดินครั้งแรกของวันรับ +10 <GoldCoinIcon size={12} /> • ยอดก้าวสะสมใช้คำนวณโบนัสล็อกอินทุกวัน 07:00 น. (1,000 ก้าว = 1 <GoldCoinIcon size={12} />)
+                          </>
+                        ) : (
+                          <>
+                            บันทึกผลครั้งแรกของวันรับโบนัส +10 <GoldCoinIcon size={12} /> (แชร์ร่วมกับก้าวเดิน)
+                          </>
+                        )}
                       </p>
                     </div>
-                  </div>
-
-                  {/* สลับแท็บเป้าหลัก (ก้าวเดิน) vs กระดานบอร์ดเควส (แทนที่ภารกิจรองเดิม) */}
-                  <div className="grid grid-cols-2 gap-2 mb-3.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLogTab('steps');
-                        setModalError('');
-                      }}
-                      className={`border-2 border-black rounded-xl py-2 px-2 text-xs font-extrabold cursor-pointer transition ${logTab === 'steps'
-                        ? 'bg-gradient-to-r from-lime-400 to-emerald-400 text-black shadow-[2px_2px_0px_#000]'
-                        : 'bg-slate-900 text-amber-100/75'
-                        }`}
-                    >
-                      👟 ก้าวเดิน (เป้าหลัก)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsLogOpen(false);
-                        openQuestBoard(null);
-                      }}
-                      className="border-2 border-[#ffd86b] rounded-xl py-2 px-2 text-xs font-extrabold cursor-pointer transition bg-gradient-to-b from-[#9c5d29] to-[#5a2d0d] text-[#ffefc8] hover:brightness-110 shadow-[2px_2px_0px_#000]"
-                    >
-                      📜 เปิดกระดานเควส
-                    </button>
                   </div>
 
                   <form onSubmit={handleWeightSubmit} className="space-y-3.5">
@@ -10787,26 +11001,6 @@ export default function Arena3DPage() {
                   <p className="text-xs text-emerald-300 font-bold">
                     👟 {(liveTarget.stepCount ?? 0).toLocaleString()} / {(liveTarget.stepTarget ?? activeSeason?.stepTarget ?? 300000).toLocaleString()} ก้าว ({liveTarget.stepProgressPct ?? liveTarget.progressPct ?? 0}%)
                   </p>
-                  {(() => {
-                    const activePlayerQuest = quests.find(
-                      (q) =>
-                        (q.status === 'active' || q.status === 'voting') &&
-                        q.party.some((m) => m.userId === liveTarget.id && m.inviteStatus === 'accepted')
-                    );
-                    if (!activePlayerQuest) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionTargetPlayer(null);
-                          openQuestBoard(activePlayerQuest.id);
-                        }}
-                        className="text-[11px] text-amber-200 hover:text-amber-100 font-bold underline decoration-amber-400/70 cursor-pointer text-left"
-                      >
-                        📜 กำลังทำเควส: {activePlayerQuest.title}
-                      </button>
-                    );
-                  })()}
                 </div>
               </div>
 
@@ -10932,7 +11126,7 @@ export default function Arena3DPage() {
                       </button>
                     </div>
 
-                    {/* กติกาวงแชร์ปันผลสายเชียร์ & สายมารแทงสวนรับทรัพย์ */}
+                    {/* กติกาโบนัสส่งไฟเชียร์ & ส่งของกินแกล้งเพื่อน */}
                     <div
                       className={`rounded-xl border-2 border-black px-3 py-2 text-[11px] font-bold leading-snug ${boardKind === 'cheer'
                         ? 'bg-amber-100 text-stone-900'
@@ -10940,19 +11134,9 @@ export default function Arena3DPage() {
                         }`}
                     >
                       {boardKind === 'cheer' ? (
-                        <>
-                          <div>🤝 <strong>วงแชร์สายส่งไฟ:</strong> คนส่งได้ <strong>+2 💰</strong> &amp; <strong>คนได้รับไฟก็ได้ +2 💰</strong> ทันที! (สูงสุด 5 ครั้ง/วัน)</div>
-                          <div className="text-[10.5px] text-amber-900 mt-0.5">
-                            💰 ถ้าเพื่อนอัปเดตผลรอบถัดไปแล้ว<strong>พัฒนาขึ้น/ได้แต้ม</strong> คนส่งไฟรับปันผลอีก <strong>+8 💰/ดวง (สูงสุด 3 ดวง) + โบนัส 25% ของแต้มเพื่อน</strong> (รับปันผลรวมสูงสุด <strong>40 💰/วัน</strong>)
-                          </div>
-                        </>
+                        <div>🔥 <strong>ส่งไฟเชียร์เพื่อน:</strong> คนส่งได้ <strong>+2 <GoldCoinIcon size={13} /></strong> (สูงสุด 5 ครั้ง/วัน) &amp; <strong>คนได้รับไฟได้ +2 <GoldCoinIcon size={13} /></strong> ทันที!</div>
                       ) : (
-                        <>
-                          <div>😈 <strong>สายมารแทงสวนขุนพุง:</strong> คนส่งแกล้งเพื่อนรับทันที <strong>+2 💰</strong> (สูงสุด 5 ครั้ง/วัน)</div>
-                          <div className="text-[10.5px] text-rose-900 mt-0.5">
-                            🍔 ถ้าเพื่อนตบะแตกอัปเดตผล<strong>ถอยหลัง</strong> รับรางวัลนำจับ <strong>+12 💰/ชิ้น</strong> (ร่วงซุ้มอาหาร <strong>+20 💰/ชิ้น</strong> • รับปันผลรวมสูงสุด <strong>40 💰/วัน</strong>)
-                          </div>
-                        </>
+                        <div>😈 <strong>ส่งของกินแกล้งเพื่อน:</strong> คนส่งรับทันที <strong>+2 <GoldCoinIcon size={13} /></strong> (สูงสุด 5 ครั้ง/วัน) พร้อมลดเกจพลังเพื่อน (-1)</div>
                       )}
                     </div>
 
@@ -11025,7 +11209,7 @@ export default function Arena3DPage() {
                     ส่งของขวัญให้ {liveRecipient.emoji} {liveRecipient.name}
                   </h3>
                   <p className="text-[11px] text-amber-100/85 font-bold">
-                    💰 Gacha ของคุณ: <span className="text-amber-300">{senderPoints.toLocaleString()} GP</span> • ของจะเข้าตู้เพื่อนทันที!
+                    <GoldCoinIcon size={13} /> Gacha ของคุณ: <span className="text-amber-300">{senderPoints.toLocaleString()} GP</span> • ของจะเข้าตู้เพื่อนทันที!
                   </p>
                 </div>
               </div>
@@ -11098,8 +11282,9 @@ export default function Arena3DPage() {
                           <div className="text-xs font-extrabold text-amber-100 truncate">
                             {item.name}
                           </div>
-                          <div className="text-[10px] font-bold text-amber-300">
-                            💰 {item.cost} GP
+                          <div className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300">
+                            <GoldCoinIcon size={12} />
+                            <span>{item.cost} GP</span>
                           </div>
                         </div>
                       </div>
@@ -11108,20 +11293,26 @@ export default function Arena3DPage() {
                         type="button"
                         disabled={friendHas || !canAfford || Boolean(sendingGiftId)}
                         onClick={() => handleSendGiftItem(item)}
-                        className={`w-full py-1.5 rounded-xl text-[11px] font-extrabold border cursor-pointer transition ${friendHas
+                        className={`w-full py-1.5 rounded-xl text-[11px] font-extrabold border cursor-pointer transition inline-flex items-center justify-center gap-1 ${friendHas
                           ? 'bg-slate-800 text-slate-400 border-slate-600 cursor-not-allowed'
                           : !canAfford
                             ? 'bg-slate-800 text-rose-300 border-rose-500/50 cursor-not-allowed'
                             : 'bg-gradient-to-r from-fuchsia-500 to-amber-400 text-black border-white hover:brightness-110'
                           }`}
                       >
-                        {busy
-                          ? 'กำลังส่ง...'
-                          : friendHas
-                            ? '✓ เพื่อนมีแล้ว'
-                            : !canAfford
-                              ? `GP ไม่พอ (${item.cost})`
-                              : `🎁 ส่งให้เพื่อน (${item.cost} 💰)`}
+                        {busy ? (
+                          'กำลังส่ง...'
+                        ) : friendHas ? (
+                          '✓ เพื่อนมีแล้ว'
+                        ) : !canAfford ? (
+                          `GP ไม่พอ (${item.cost})`
+                        ) : (
+                          <>
+                            <span>🎁 ส่งให้เพื่อน ({item.cost}</span>
+                            <GoldCoinIcon size={12} />
+                            <span>)</span>
+                          </>
+                        )}
                       </button>
                     </div>
                   );
@@ -11157,7 +11348,6 @@ export default function Arena3DPage() {
             !isJoinOpen &&
             !isLogOpen &&
             !isPetCafeOpen &&
-            !isQuestBoardOpen &&
             !isContractBoardOpen &&
             !isFortuneOpen &&
             !games.isAnyGameOpen &&
@@ -11210,7 +11400,7 @@ export default function Arena3DPage() {
             <div className="flex flex-wrap items-center justify-center gap-1.5 pointer-events-auto">
               {isLunchRush && (
                 <div className="bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 text-stone-950 border-2 border-white rounded-full px-3 py-1 text-[11px] font-extrabold flex items-center gap-1 shadow animate-pulse">
-                  <span>💰</span>
+                  <GoldCoinIcon size={14} />
                   <span>แย่งเหรียญเที่ยง LIVE!</span>
                 </div>
               )}
@@ -11275,8 +11465,9 @@ export default function Arena3DPage() {
                   onClick={() => openWardrobeModal(currentUser, 'armor')}
                   className="rpg-btn-blue rounded-xl py-2 px-1.5 flex flex-col items-center justify-center gap-0.5 cursor-pointer min-w-0"
                 >
-                  <span className="text-[10px] bg-black/50 text-amber-300 px-1.5 py-0.2 rounded border border-amber-400 font-extrabold">
-                    💰 {currentUser.points ?? 100}
+                  <span className="inline-flex items-center gap-1 text-[10px] bg-black/50 text-amber-300 px-1.5 py-0.2 rounded border border-amber-400 font-extrabold">
+                    <GoldCoinIcon size={12} />
+                    <span>{currentUser.points ?? 100}</span>
                   </span>
                   <span className="text-[10.5px] font-extrabold leading-none truncate max-w-full">
                     แต่งตัว/ร้านค้า
@@ -11302,8 +11493,6 @@ export default function Arena3DPage() {
               isNearCafe,
               isNearFortune,
               isNearQuestBoard,
-              isNearQuestBoardBack,
-              isNearRealEstate,
               isNearOcean,
               nearbyHouse,
               currentUserOwnsHouse,
@@ -11315,24 +11504,22 @@ export default function Arena3DPage() {
                 openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2),
               onOpenPetCafe: () => setIsPetCafeOpen(true),
               onOpenFortune: () => setIsFortuneOpen(true),
-              onOpenQuestBoard: () => openQuestBoard(null),
-              onOpenContractBoard: () => setIsContractBoardOpen(true),
-              onOpenRealEstateBooth: () => {
-                setSelectedHousePlotIndex(null);
-                setIsHouseModalOpen(true);
+              onOpenContractBoard: () => {
+                setIsContractBoardDailyNotice(false);
+                setIsContractBoardOpen(true);
               },
               onEnterOwnHouse: () => {
+                setViewingHouseOwnerId(null);
                 setSelectedHousePlotIndex(null);
                 setIsHouseModalOpen(true);
               },
               onVisitFriendHouse: (house) => {
-                showToast(
-                  '🏡',
-                  `บ้านของ ${house.ownerName}`,
-                  'ฉากภายในบ้าน 3D สำหรับเยี่ยมเพื่อนจะเปิดให้เข้าใน Phase 2!'
-                );
+                setSelectedHousePlotIndex(null);
+                setViewingHouseOwnerId(house.userId);
+                setIsHouseModalOpen(true);
               },
               onBuyVacantPlot: (plotIndex) => {
+                setViewingHouseOwnerId(null);
                 setSelectedHousePlotIndex(plotIndex);
                 setIsHouseModalOpen(true);
               },
@@ -11351,7 +11538,6 @@ export default function Arena3DPage() {
           !isJoinOpen &&
           !isHouseModalOpen &&
           !isPetCafeOpen &&
-          !isQuestBoardOpen &&
           !isContractBoardOpen &&
           !isFortuneOpen &&
           !festival.isModalOpen;
@@ -11392,8 +11578,6 @@ export default function Arena3DPage() {
               isNearCafe={isNearCafe}
               isNearFortune={isNearFortune}
               isNearQuestBoard={isNearQuestBoard}
-              isNearQuestBoardBack={isNearQuestBoardBack}
-              isNearRealEstate={isNearRealEstate}
               isNearOcean={isNearOcean}
               nearbyHouse={nearbyHouse}
               currentUserOwnsHouse={currentUserOwnsHouse}
@@ -11480,24 +11664,22 @@ export default function Arena3DPage() {
               }
               onOpenPetCafe={() => setIsPetCafeOpen(true)}
               onOpenFortune={() => setIsFortuneOpen(true)}
-              onOpenQuestBoard={() => openQuestBoard(null)}
-              onOpenContractBoard={() => setIsContractBoardOpen(true)}
-              onOpenRealEstateBooth={() => {
-                setSelectedHousePlotIndex(null);
-                setIsHouseModalOpen(true);
+              onOpenContractBoard={() => {
+                setIsContractBoardDailyNotice(false);
+                setIsContractBoardOpen(true);
               }}
               onEnterOwnHouse={() => {
+                setViewingHouseOwnerId(null);
                 setSelectedHousePlotIndex(null);
                 setIsHouseModalOpen(true);
               }}
               onVisitFriendHouse={(house) => {
-                showToast(
-                  '🏡',
-                  `บ้านของ ${house.ownerName}`,
-                  'ฉากภายในบ้าน 3D สำหรับเยี่ยมเพื่อนจะเปิดให้เข้าใน Phase 2!'
-                );
+                setSelectedHousePlotIndex(null);
+                setViewingHouseOwnerId(house.userId);
+                setIsHouseModalOpen(true);
               }}
               onBuyVacantPlot={(plotIndex) => {
+                setViewingHouseOwnerId(null);
                 setSelectedHousePlotIndex(plotIndex);
                 setIsHouseModalOpen(true);
               }}
@@ -11518,14 +11700,21 @@ export default function Arena3DPage() {
         );
       })()}
 
-      {/* Owner-Only 3D Private House Interior & Real-Estate Shop Modal */}
+      {/* 3D House Interior (Owner Editor & Public Visitor Tour) + Real-Estate Shop Modal */}
       <HouseInteriorModal
         isOpen={isHouseModalOpen}
         onClose={() => {
           setIsHouseModalOpen(false);
           setSelectedHousePlotIndex(null);
+          setViewingHouseOwnerId(null);
         }}
         owner={players.find((pl) => pl.id === currentUserId) ?? null}
+        houseOwner={
+          viewingHouseOwnerId !== null
+            ? (players.find((pl) => pl.id === viewingHouseOwnerId) ?? null)
+            : null
+        }
+        targetOwnerId={viewingHouseOwnerId}
         targetPlotIndex={selectedHousePlotIndex}
         qualityMode={qualityMode}
         onHousesUpdated={(nextHouses, nextPoints) => {
@@ -11632,8 +11821,9 @@ export default function Arena3DPage() {
                     <span className="text-[9px] font-extrabold leading-tight text-center line-clamp-2 mt-0.5">
                       {prank.label}
                     </span>
-                    <span className="mt-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-black text-[8.5px] font-black">
-                      {prank.cost} 💰
+                    <span className="mt-0.5 inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-black text-[8.5px] font-black">
+                      <span>{prank.cost}</span>
+                      <GoldCoinIcon size={10} />
                     </span>
                   </button>
                 );
@@ -11691,38 +11881,28 @@ export default function Arena3DPage() {
         onToggleMusic={toggleMusic}
       />
 
-      {isQuestBoardOpen && (
-        <QuestBoardModal
-          isOpen={isQuestBoardOpen}
-          onClose={() => setIsQuestBoardOpen(false)}
-          currentUser={(() => {
-            const u = players.find((pl) => pl.id === currentUserId);
-            if (!u) return null;
-            return {
-              id: u.id,
-              name: u.name,
-              emoji: u.emoji,
-              colorHex: u.colorHex,
-              points: u.points ?? 0,
-            };
-          })()}
-          allPlayers={players.map((pl) => ({
-            id: pl.id,
-            name: pl.name,
-            emoji: pl.emoji,
-            colorHex: pl.colorHex,
-          }))}
-          quests={quests}
-          initialQuestId={questBoardFocusId}
-          onQuestsUpdated={handleQuestsUpdated}
-          onShowToast={(icon, title, desc) => showToast(icon, title, desc || '')}
-        />
-      )}
-
       {isContractBoardOpen && (
         <ContractBoardModal
           isOpen={isContractBoardOpen}
-          onClose={() => setIsContractBoardOpen(false)}
+          onClose={() => {
+            setIsContractBoardOpen(false);
+            setIsContractBoardDailyNotice(false);
+          }}
+          initialBoard={prefetchedContractBoard}
+          isDailyNotice={isContractBoardDailyNotice}
+          isMutedForever={isContractNoticeMuted}
+          onToggleMuteForever={(muted) => {
+            setIsContractNoticeMuted(muted);
+            if (currentUserId && currentUserId > 0) {
+              const muteKey = getContractNoticeMuteKey(currentUserId);
+              try {
+                if (muted) localStorage.setItem(muteKey, '1');
+                else localStorage.removeItem(muteKey);
+              } catch {
+                // ignore storage errors
+              }
+            }
+          }}
           currentUser={(() => {
             const u = players.find((pl) => pl.id === currentUserId);
             if (!u) return null;

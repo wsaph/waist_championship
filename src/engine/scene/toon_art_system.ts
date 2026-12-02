@@ -17,6 +17,8 @@ export const DEFAULT_TOON_OUTLINE_THICKNESS = 0.0038;
 export const DEFAULT_TOON_OUTLINE_ALPHA = 0.9;
 export const ISLAND_SNOW_GROUND_HEX = '#e6f0fa';
 export const ROOF_SNOW_WHITE_HEX = '#ffffff';
+export const ISLAND_CLIFF_ROCK_HEX = '#4b5d78';
+export const ISLAND_SEA_LEVEL_Y = -2.4;
 export const CONTACT_SHADOW_COLOR = '#5c7aa3';
 export const CONTACT_SHADOW_OPACITY = 0.30;
 export const CONTACT_SHADOW_DEFAULT_Y = 0.018;
@@ -62,6 +64,7 @@ export interface StylizedToonMaterialOptions {
 let cachedToonGradientMap: THREE.DataTexture | null = null;
 let cachedCobblestoneTexture: THREE.CanvasTexture | null = null;
 let cachedPlazaTileTexture: THREE.CanvasTexture | null = null;
+let cachedRadialPlazaTexture: THREE.CanvasTexture | null = null;
 let cachedSnowGroundTexture: THREE.CanvasTexture | null = null;
 let cachedContactShadowTexture: THREE.CanvasTexture | null = null;
 const cachedContactShadowMaterials = new Map<string, THREE.MeshBasicMaterial>();
@@ -587,172 +590,150 @@ export function createHandPaintedCobblestoneTexture(): THREE.CanvasTexture | nul
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Transparent background so curved ribbon edges melt naturally into island snow
+  // Transparent outer margins so scalloped limestone curbstones meet winter snow crisply (opaque alpha-cutout road core)
   ctx.clearRect(0, 0, size, size);
 
   const rng = mulberry32(31415);
-  // High-contrast warm purple-grey town cobblestones (#7e889b / #9aa3b5 / #6f788b) with deep #5c6475 mortar seams
-  const stonePalette = ['#7e889b', '#9aa3b5', '#6f788b', '#8d96aa'];
+  // Warm Otaru Hokkaido Limestone palette (#cfc6b8 / #dcd4c7 / #c2b9aa / #d5cdbf) with soft warm mortar (#a2998b)
+  const stonePalette = ['#cfc6b8', '#dcd4c7', '#c3baa9', '#d5cdbf', '#cac1b2'];
+  const curbPalette = ['#dbd4c8', '#d0c7b9', '#e3dcd0'];
 
-  interface StoneSpec {
-    x: number;
-    y: number;
-    rx: number;
-    ry: number;
-    rot: number;
-    color: string;
-    isPebble: boolean;
-  }
-
-  const stones: StoneSpec[] = [];
-  const rows = 8;
-  const rowH = size / rows;
-
-  // Center corridor x in [0.16..0.84] with staggered irregular oval stones so left/right borders feel hand-laid
-  for (let r = 0; r < rows; r++) {
-    const baseY = (r + 0.5) * rowH;
-    const isEven = r % 2 === 0;
-    const cols = isEven ? 4 : 3;
-    const margin = isEven ? 94 : 112;
-    const span = size - margin * 2;
-
-    for (let c = 0; c < cols; c++) {
-      const frac = c / (cols - 1);
-      const jitterX = (rng() - 0.5) * 28;
-      const jitterY = (rng() - 0.5) * 14;
-      const sx = margin + frac * span + jitterX;
-      const sy = (baseY + jitterY + size) % size;
-      const rx = 34 + rng() * 18;
-      const ry = 22 + rng() * 11;
-      const rot = (rng() - 0.5) * 0.42;
-      const color = stonePalette[Math.floor(rng() * stonePalette.length)];
-      stones.push({ x: sx, y: sy, rx, ry, rot, color, isPebble: false });
-    }
-
-    // Smaller hand-placed accent pebbles hugging the seams and organic outer edges
-    for (let p = 0; p < 3; p++) {
-      const sideEdge = p === 0 ? 74 + rng() * 32 : p === 1 ? size - 74 - rng() * 32 : 120 + rng() * (size - 240);
-      const py = (baseY + (rng() - 0.5) * rowH * 0.9 + size) % size;
-      stones.push({
-        x: sideEdge,
-        y: py,
-        rx: 13 + rng() * 9,
-        ry: 9 + rng() * 7,
-        rot: (rng() - 0.5) * 0.85,
-        color: stonePalette[Math.floor(rng() * stonePalette.length)],
-        isPebble: true,
-      });
-    }
-  }
-
-  // Helper to paint an organic hand-drawn slightly irregular rounded pebble polygon
-  const traceOrganicOval = (
+  const traceRoundedStone = (
     x: number,
     y: number,
-    rx: number,
-    ry: number,
-    rot: number,
-    wobbleSeed: number
+    w: number,
+    h: number,
+    rad: number,
+    rot = 0
   ) => {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const r = Math.min(rad, hw * 0.48, hh * 0.48);
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(rot);
+    if (rot !== 0) ctx.rotate(rot);
     ctx.beginPath();
-    const pts = 12;
-    for (let i = 0; i <= pts; i++) {
-      const ang = (i / pts) * Math.PI * 2;
-      const wobble = 1 + Math.sin(ang * 3 + wobbleSeed) * 0.06 + Math.cos(ang * 2 - wobbleSeed) * 0.05;
-      const px = Math.cos(ang) * rx * wobble;
-      const py = Math.sin(ang) * ry * wobble;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
+    ctx.moveTo(-hw + r, -hh);
+    ctx.lineTo(hw - r, -hh);
+    ctx.quadraticCurveTo(hw, -hh, hw, -hh + r);
+    ctx.lineTo(hw, hh - r);
+    ctx.quadraticCurveTo(hw, hh, hw - r, hh);
+    ctx.lineTo(-hw + r, hh);
+    ctx.quadraticCurveTo(-hw, hh, -hw, hh - r);
+    ctx.lineTo(-hw, -hh + r);
+    ctx.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
     ctx.closePath();
   };
 
-  // Pass 1: Continuous dark slate mortar base (#5c6475) beneath stones so roads contrast clearly against bright snow
-  for (let i = 0; i < stones.length; i++) {
-    const st = stones[i];
-    if (st.isPebble) continue;
-    for (const dy of [-size, 0, size]) {
-      const yy = st.y + dy;
-      if (yy < -80 || yy > size + 80) continue;
-      const bedGrad = ctx.createRadialGradient(st.x, yy, st.rx * 0.4, st.x, yy, st.rx * 1.48);
-      bedGrad.addColorStop(0, 'rgba(92, 100, 117, 0.88)');
-      bedGrad.addColorStop(0.68, 'rgba(92, 100, 117, 0.52)');
-      bedGrad.addColorStop(1, 'rgba(92, 100, 117, 0)');
-      ctx.fillStyle = bedGrad;
-      ctx.beginPath();
-      ctx.ellipse(st.x, yy, st.rx * 1.48, st.ry * 1.55, st.rot, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
+  // Pass 1: Crisp opaque warm limestone mortar roadbed inside curb borders (eliminates ghosting & double-dark overlaps)
+  const roadLeft = 58;
+  const roadRight = size - 58;
+  ctx.fillStyle = '#a39a8c';
+  ctx.fillRect(roadLeft, 0, roadRight - roadLeft, size);
 
-  // Pass 2: Hand-painted warm purple-grey stones with crisp bevel highlights & deep #5c6475 crevices
-  for (let i = 0; i < stones.length; i++) {
-    const st = stones[i];
-    const wobbleSeed = i * 1.73;
-    for (const dy of [-size, 0, size]) {
-      const yy = st.y + dy;
-      if (yy < -70 || yy > size + 70) continue;
+  // Pass 2: Neatly coursed staggered warm-limestone flagstones down the road center (matches Ghibli / Otaru street art)
+  const rows = 8;
+  const rowH = size / rows;
+  const innerLeft = 96;
+  const innerRight = size - 96;
+  const innerSpan = innerRight - innerLeft;
 
-      // Crisp crevice drop shadow beneath stone
-      traceOrganicOval(st.x + 2.5, yy + 4.0, st.rx * 1.04, st.ry * 1.04, st.rot, wobbleSeed);
-      ctx.fillStyle = 'rgba(66, 73, 88, 0.42)';
-      ctx.fill();
-      ctx.restore();
+  for (let r = 0; r < rows; r++) {
+    const isEven = r % 2 === 0;
+    const cols = isEven ? 4 : 3;
+    const cellW = innerSpan / cols;
+    const cy = (r + 0.5) * rowH;
 
-      // Main warm purple-grey stone fill
-      traceOrganicOval(st.x, yy, st.rx, st.ry, st.rot, wobbleSeed);
-      ctx.fillStyle = st.color;
-      ctx.fill();
+    for (let c = 0; c < cols; c++) {
+      const cx = innerLeft + (c + 0.5) * cellW + (rng() - 0.5) * 4;
+      const sw = cellW - 9 + (rng() - 0.5) * 3;
+      const sh = rowH - 9 + (rng() - 0.5) * 2.5;
+      const rot = (rng() - 0.5) * 0.045;
+      const col = stonePalette[Math.floor(rng() * stonePalette.length)];
 
-      // Painterly top-left warm highlight & bottom-right shadow clipped inside stone
-      ctx.save();
-      ctx.clip();
-      const hiGrad = ctx.createRadialGradient(
-        -st.rx * 0.32,
-        -st.ry * 0.32,
-        2,
-        -st.rx * 0.1,
-        -st.ry * 0.1,
-        st.rx * 1.15
-      );
-      hiGrad.addColorStop(0, 'rgba(232, 238, 248, 0.42)');
-      hiGrad.addColorStop(0.52, 'rgba(232, 238, 248, 0)');
-      hiGrad.addColorStop(1, 'rgba(54, 60, 74, 0.34)');
-      ctx.fillStyle = hiGrad;
-      ctx.fillRect(-st.rx * 1.4, -st.ry * 1.4, st.rx * 2.8, st.ry * 2.8);
+      for (const dy of [-size, 0, size]) {
+        const yy = cy + dy;
+        if (yy < -rowH || yy > size + rowH) continue;
 
-      // Subtle snow dusting along upper rim of select stones
-      if (!st.isPebble && i % 4 === 0) {
-        ctx.fillStyle = 'rgba(244, 249, 255, 0.48)';
-        ctx.beginPath();
-        ctx.ellipse(-st.rx * 0.15, -st.ry * 0.62, st.rx * 0.52, st.ry * 0.24, -0.1, 0, Math.PI * 2);
+        traceRoundedStone(cx, yy, sw, sh, 10, rot);
+        ctx.fillStyle = col;
         ctx.fill();
-      }
-      ctx.restore();
 
-      // Bold dark slate mortar crevice outline (#5c6475)
-      ctx.strokeStyle = 'rgba(68, 75, 90, 0.92)';
-      ctx.lineWidth = st.isPebble ? 2.2 : 3.0;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-      ctx.restore();
+        // Soft warm sunlit top-left bevel & gentle bottom-right depth
+        ctx.save();
+        ctx.clip();
+        const grad = ctx.createLinearGradient(-sw * 0.5, -sh * 0.5, sw * 0.5, sh * 0.5);
+        grad.addColorStop(0, 'rgba(255, 252, 245, 0.34)');
+        grad.addColorStop(0.55, 'rgba(255, 252, 245, 0)');
+        grad.addColorStop(1, 'rgba(116, 106, 94, 0.24)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(-sw * 0.6, -sh * 0.6, sw * 1.2, sh * 1.2);
+
+        // Delicate frost kiss on select stones
+        if ((r + c) % 4 === 0) {
+          ctx.fillStyle = 'rgba(246, 250, 255, 0.36)';
+          ctx.beginPath();
+          ctx.ellipse(-sw * 0.16, -sh * 0.28, sw * 0.28, sh * 0.14, -0.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        ctx.strokeStyle = 'rgba(130, 121, 109, 0.72)';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
-  // Pass 3: Crisp white snowflakes & snow tufts tucked organically into the crevices between stones
-  for (let f = 0; f < 85; f++) {
-    const fx = 68 + rng() * (size - 136);
+  // Pass 3: Hand-laid dressed limestone curbstones framing left & right edges of every boulevard
+  const curbRows = 8;
+  const curbH = size / curbRows;
+  for (let cr = 0; cr < curbRows; cr++) {
+    const cy = (cr + 0.5) * curbH;
+    for (const side of [-1, 1]) {
+      const cx = side < 0 ? 73 : size - 73;
+      const cw = 34 + (rng() - 0.5) * 4;
+      const ch = curbH - 6;
+      const col = curbPalette[(cr + (side > 0 ? 1 : 0)) % curbPalette.length];
+      for (const dy of [-size, 0, size]) {
+        const yy = cy + dy;
+        if (yy < -curbH || yy > size + curbH) continue;
+        traceRoundedStone(cx, yy, cw, ch, 8, (rng() - 0.5) * 0.03);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        const cg = ctx.createLinearGradient(-cw * 0.5, 0, cw * 0.5, 0);
+        cg.addColorStop(0, side < 0 ? 'rgba(255, 253, 248, 0.42)' : 'rgba(128, 119, 107, 0.22)');
+        cg.addColorStop(1, side < 0 ? 'rgba(128, 119, 107, 0.22)' : 'rgba(255, 253, 248, 0.42)');
+        ctx.fillStyle = cg;
+        ctx.fillRect(-cw * 0.6, -ch * 0.6, cw * 1.2, ch * 1.2);
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(134, 125, 113, 0.78)';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Pass 4: Soft snow puffs hugging outer curb edges & sparse mortar corners
+  for (let f = 0; f < 46; f++) {
+    const onEdge = f < 28;
+    const fx = onEdge
+      ? f % 2 === 0
+        ? 56 + rng() * 14
+        : size - 56 - rng() * 14
+      : 102 + rng() * (size - 204);
     const fy = rng() * size;
-    const fr = 2.6 + rng() * 5.2;
+    const fr = onEdge ? 4.0 + rng() * 5.5 : 2.2 + rng() * 3.4;
     for (const dy of [-size, 0, size]) {
       const yy = fy + dy;
       if (yy < -16 || yy > size + 16) continue;
-      ctx.fillStyle = f % 3 === 0 ? 'rgba(255, 255, 255, 0.92)' : 'rgba(235, 246, 255, 0.78)';
+      ctx.fillStyle = onEdge ? 'rgba(244, 249, 255, 0.92)' : 'rgba(246, 250, 255, 0.68)';
       ctx.beginPath();
-      ctx.ellipse(fx, yy, fr * 1.3, fr * 0.85, rng() * Math.PI, 0, Math.PI * 2);
+      ctx.ellipse(fx, yy, fr * 1.25, fr * 0.85, rng() * Math.PI, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -769,10 +750,9 @@ export function createHandPaintedCobblestoneTexture(): THREE.CanvasTexture | nul
 }
 
 /**
- * Paints a seamless 2D-tiling 512x512 High-Contrast Town Plaza Flagstone CanvasTexture
- * (`#7e889b` / `#9aa3b5` warm purple-grey pavers over `#5c6475` dark mortar seams with
- * crisp snow wisps) for large paved town squares (South Lifestyle Plaza, North Village Plaza,
- * West Market Apron, East Sports Courtyard). Cached singleton & headless-safe.
+ * Paints a seamless 2D-tiling 512x512 Warm Hokkaido Limestone Plaza Flagstone CanvasTexture
+ * matching `createHandPaintedCobblestoneTexture()` (`#cfc6b8` / `#dcd4c7` / `#c3baa9` pavers
+ * over soft warm `#a39a8c` mortar with light snow wisps) so town plazas & roads blend seamlessly.
  */
 export function createHandPaintedPlazaTileTexture(): THREE.CanvasTexture | null {
   if (cachedPlazaTileTexture) return cachedPlazaTileTexture;
@@ -786,12 +766,12 @@ export function createHandPaintedPlazaTileTexture(): THREE.CanvasTexture | null 
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Deep slate mortar base (#5c6475)
-  ctx.fillStyle = '#5c6475';
+  // Soft warm sandstone-limestone mortar base (#a39a8c) matching road ribbons seamlessly
+  ctx.fillStyle = '#a39a8c';
   ctx.fillRect(0, 0, size, size);
 
   const rng = mulberry32(42429);
-  const stonePalette = ['#7e889b', '#9aa3b5', '#8791a4', '#727c90'];
+  const stonePalette = ['#cfc6b8', '#dcd4c7', '#c5bcad', '#d6cec0', '#cbc2b3'];
   const rows = 8;
   const cols = 6;
   const cellH = size / rows;
@@ -800,12 +780,12 @@ export function createHandPaintedPlazaTileTexture(): THREE.CanvasTexture | null 
   for (let r = 0; r < rows; r++) {
     const rowOffset = (r % 2) * (cellW * 0.5);
     for (let c = -1; c <= cols; c++) {
-      const cx = c * cellW + rowOffset + cellW * 0.5 + (rng() - 0.5) * 6;
-      const cy = r * cellH + cellH * 0.5 + (rng() - 0.5) * 4;
-      const rw = cellW * (0.44 + rng() * 0.04);
-      const rh = cellH * (0.41 + rng() * 0.04);
+      const cx = c * cellW + rowOffset + cellW * 0.5 + (rng() - 0.5) * 4;
+      const cy = r * cellH + cellH * 0.5 + (rng() - 0.5) * 3;
+      const rw = cellW * (0.45 + rng() * 0.03);
+      const rh = cellH * (0.42 + rng() * 0.03);
       const col = stonePalette[Math.floor(rng() * stonePalette.length)];
-      const rad = 10 + rng() * 5;
+      const rad = 9 + rng() * 4;
 
       for (const ox of [-size, 0, size]) {
         for (const oy of [-size, 0, size]) {
@@ -833,17 +813,17 @@ export function createHandPaintedPlazaTileTexture(): THREE.CanvasTexture | null 
           ctx.fillStyle = col;
           ctx.fill();
 
-          // Subtle top-left bevel highlight & bottom-right depth
+          // Warm sunlit bevel highlight & subtle depth
           ctx.clip();
           const g = ctx.createLinearGradient(x0, y0, x0 + w, y0 + h);
-          g.addColorStop(0, 'rgba(235, 241, 250, 0.28)');
-          g.addColorStop(0.5, 'rgba(235, 241, 250, 0)');
-          g.addColorStop(1, 'rgba(48, 54, 68, 0.26)');
+          g.addColorStop(0, 'rgba(255, 252, 245, 0.30)');
+          g.addColorStop(0.55, 'rgba(255, 252, 245, 0)');
+          g.addColorStop(1, 'rgba(116, 106, 94, 0.22)');
           ctx.fillStyle = g;
           ctx.fillRect(x0, y0, w, h);
 
-          ctx.strokeStyle = 'rgba(62, 69, 84, 0.85)';
-          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = 'rgba(130, 121, 109, 0.68)';
+          ctx.lineWidth = 2.0;
           ctx.stroke();
           ctx.restore();
         }
@@ -851,14 +831,14 @@ export function createHandPaintedPlazaTileTexture(): THREE.CanvasTexture | null 
     }
   }
 
-  // Light snow tufts settled lightly in select stone mortar intersections
-  for (let s = 0; s < 90; s++) {
+  // Subtle frost wisps settled lightly in stone mortar intersections
+  for (let s = 0; s < 55; s++) {
     const sx = rng() * size;
     const sy = rng() * size;
-    const sr = 2.2 + rng() * 4.5;
-    ctx.fillStyle = s % 3 === 0 ? 'rgba(255, 255, 255, 0.72)' : 'rgba(230, 240, 250, 0.45)';
+    const sr = 2.0 + rng() * 3.8;
+    ctx.fillStyle = s % 3 === 0 ? 'rgba(255, 255, 255, 0.65)' : 'rgba(238, 246, 255, 0.42)';
     ctx.beginPath();
-    ctx.ellipse(sx, sy, sr * 1.4, sr * 0.75, rng() * Math.PI, 0, Math.PI * 2);
+    ctx.ellipse(sx, sy, sr * 1.3, sr * 0.72, rng() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -869,6 +849,100 @@ export function createHandPaintedPlazaTileTexture(): THREE.CanvasTexture | null 
   tex.needsUpdate = true;
   tex.userData = { ...(tex.userData || {}), isCachedSharedTexture: true };
   cachedPlazaTileTexture = tex;
+  return tex;
+}
+
+/**
+ * Paints a 512x512 Concentric Radial Stepped Limestone Fan CanvasTexture
+ * tailored for the South Semi-Circular Fountain Plaza (UV center at (0.5, 0.5)
+ * radiating outward in curved ashlar stone courses & soft stepped amphitheater bands).
+ */
+export function createHandPaintedRadialPlazaTexture(): THREE.CanvasTexture | null {
+  if (cachedRadialPlazaTexture) return cachedRadialPlazaTexture;
+  if (typeof document === 'undefined') return null;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const maxR = size * 0.5;
+
+  // Warm limestone mortar background
+  ctx.fillStyle = '#a39a8c';
+  ctx.fillRect(0, 0, size, size);
+
+  const rng = mulberry32(91827);
+  const stonePalette = ['#d2c9bb', '#dfd7ca', '#c5bcad', '#d7cfc2', '#ccc3b4'];
+
+  // Paint 11 concentric curved radial courses of dressed limestone blocks
+  const ringCount = 11;
+  const ringStep = maxR / ringCount;
+  for (let ri = 0; ri < ringCount; ri++) {
+    const rInner = ri * ringStep + 1.6;
+    const rOuter = (ri + 1) * ringStep - 1.6;
+    const midR = (rInner + rOuter) * 0.5;
+    const segCount = Math.max(8, Math.round((2 * Math.PI * midR) / 28));
+    const dTheta = (Math.PI * 2) / segCount;
+    const phase = (ri % 2) * (dTheta * 0.5);
+    const isStepBand = ri === 4 || ri === 7 || ri === ringCount - 1;
+
+    for (let si = 0; si < segCount; si++) {
+      const a0 = phase + si * dTheta + 0.012;
+      const a1 = phase + (si + 1) * dTheta - 0.012;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOuter, a0, a1, false);
+      ctx.arc(cx, cy, Math.max(2, rInner), a1, a0, true);
+      ctx.closePath();
+
+      const col = isStepBand
+        ? '#e2dbd0'
+        : stonePalette[Math.floor(rng() * stonePalette.length)];
+      ctx.fillStyle = col;
+      ctx.fill();
+
+      ctx.strokeStyle = isStepBand
+        ? 'rgba(112, 103, 91, 0.78)'
+        : 'rgba(132, 123, 111, 0.65)';
+      ctx.lineWidth = isStepBand ? 2.2 : 1.6;
+      ctx.stroke();
+    }
+
+    // Subtle concentric step shadow groove on stepped terrace rings
+    if (ri === 4 || ri === 7) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOuter + 1.2, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(98, 90, 79, 0.36)';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+    }
+  }
+
+  // Light frost sparkles tucked near the outer stone rim
+  for (let i = 0; i < 42; i++) {
+    const ang = rng() * Math.PI * 2;
+    const dist = (0.62 + rng() * 0.36) * maxR;
+    const fx = cx + Math.cos(ang) * dist;
+    const fy = cy + Math.sin(ang) * dist;
+    const fr = 2.0 + rng() * 3.6;
+    ctx.fillStyle = 'rgba(248, 252, 255, 0.64)';
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, fr * 1.25, fr * 0.75, ang, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  tex.userData = { ...(tex.userData || {}), isCachedSharedTexture: true };
+  cachedRadialPlazaTexture = tex;
   return tex;
 }
 
@@ -1637,41 +1711,50 @@ export function createSnowRoofOverhang(
 }
 
 /**
- * Generates an organic rounded-rectangle 2D THREE.Shape centered at (0, 0)
- * with smooth rounded corners (`cornerRadius`) plus gentle coastal wave undulation
- * so the island feels like a handcrafted Hokkaido storybook peninsula instead of a rigid box.
+ * Samples the organic rounded-rectangle Hokkaido peninsula perimeter points in 2D shape space.
+ * When `southBayBulge > 0`, gently extends a sculpted semi-circular coastal promontory at X = 0
+ * on the `southEdgeSign` side (`+1` for ExtrudeGeometry rotated +PI/2, `-1` for ShapeGeometry rotated -PI/2)
+ * to cradle the South Semi-Circular Fountain Plaza and Ocean Overlook Terrace.
  */
-export function createOrganicRoundedIslandShape(
+export function sampleOrganicIslandPerimeterPoints(
   width: number,
   depth: number,
   cornerRadius = 24,
-  waveAmp = 0.85
-): THREE.Shape {
+  waveAmp = 1.05,
+  opts?: { southBayBulge?: number; southEdgeSign?: 1 | -1 }
+): THREE.Vector2[] {
   const halfW = width * 0.5;
   const halfD = depth * 0.5;
   const r = Math.max(2, Math.min(cornerRadius, halfW - 1, halfD - 1));
   const innerW = halfW - r;
   const innerD = halfD - r;
+  const southBayBulge = opts?.southBayBulge ?? 0;
+  const southEdgeSign = opts?.southEdgeSign ?? 1;
+  const bayHalfSpan = 24;
 
-  // Sample perimeter densely around straight edges + 4 circular arcs to inject subtle organic coves
   const pts: THREE.Vector2[] = [];
   const pushPoint = (x: number, y: number, nx: number, ny: number, angleParam: number) => {
     const wave =
       waveAmp > 0
         ? (Math.cos(angleParam * 8) * 0.62 + Math.cos(angleParam * 12) * 0.38) * waveAmp
         : 0;
-    pts.push(new THREE.Vector2(x + nx * wave, y + ny * wave));
+    let bulge = 0;
+    if (southBayBulge > 0 && ny * southEdgeSign > 0.5 && Math.abs(x) < bayHalfSpan) {
+      const c = Math.cos((x / bayHalfSpan) * (Math.PI * 0.5));
+      bulge = southBayBulge * c * c;
+    }
+    pts.push(new THREE.Vector2(x + nx * wave, y + ny * (wave + bulge)));
   };
 
   // Bottom edge (-innerW -> +innerW at y = -halfD)
-  const edgeStepsH = 14;
+  const edgeStepsH = 20;
   for (let i = 0; i < edgeStepsH; i++) {
     const t = i / edgeStepsH;
     const x = -innerW + t * (innerW * 2);
     pushPoint(x, -halfD, 0, -1, Math.atan2(-halfD, x));
   }
   // Bottom-Right corner arc (-PI/2 -> 0)
-  const arcSteps = 10;
+  const arcSteps = 12;
   for (let i = 0; i < arcSteps; i++) {
     const a = -Math.PI / 2 + (i / arcSteps) * (Math.PI / 2);
     const cx = innerW + Math.cos(a) * r;
@@ -1679,7 +1762,7 @@ export function createOrganicRoundedIslandShape(
     pushPoint(cx, cy, Math.cos(a), Math.sin(a), Math.atan2(cy, cx));
   }
   // Right edge (-innerD -> +innerD at x = +halfW)
-  const edgeStepsV = 10;
+  const edgeStepsV = 12;
   for (let i = 0; i < edgeStepsV; i++) {
     const t = i / edgeStepsV;
     const y = -innerD + t * (innerD * 2);
@@ -1719,6 +1802,22 @@ export function createOrganicRoundedIslandShape(
     pushPoint(cx, cy, Math.cos(a), Math.sin(a), Math.atan2(cy, cx));
   }
 
+  return pts;
+}
+
+/**
+ * Generates an organic rounded-rectangle 2D THREE.Shape centered at (0, 0)
+ * with smooth rounded corners (`cornerRadius`) plus gentle coastal wave undulation
+ * and optional South Fountain Bay promontory.
+ */
+export function createOrganicRoundedIslandShape(
+  width: number,
+  depth: number,
+  cornerRadius = 24,
+  waveAmp = 1.05,
+  opts?: { southBayBulge?: number; southEdgeSign?: 1 | -1 }
+): THREE.Shape {
+  const pts = sampleOrganicIslandPerimeterPoints(width, depth, cornerRadius, waveAmp, opts);
   const shape = new THREE.Shape(pts);
   shape.closePath();
   return shape;
@@ -1726,25 +1825,30 @@ export function createOrganicRoundedIslandShape(
 
 /**
  * Builds an organic rounded-rectangle Hokkaido snow island ExtrudeGeometry
- * whose top surface sits strictly flat at Y = 0 and descends as a thick snowy cliff down to Y = -thickness (-0.65).
+ * whose top surface sits strictly flat at Y = 0 and overhangs as a plump rounded snow cap
+ * down to Y = -thickness (default -0.78) above the rocky coastal cliff skirt.
  * Remaps UVs cleanly to world-scale tiling so hand-painted snow drifts never stretch!
  */
 export function createOrganicRoundedIslandGeometry(
   width: number,
   depth: number,
   cornerRadius = 24,
-  thickness = 0.65
+  thickness = 0.78,
+  southBayBulge = 3.8
 ): THREE.ExtrudeGeometry {
-  const shape = createOrganicRoundedIslandShape(width, depth, cornerRadius, 0.85);
-  const bevelT = Math.min(0.18, thickness * 0.28);
-  const coreDepth = Math.max(0.18, thickness - bevelT * 2);
+  const shape = createOrganicRoundedIslandShape(width, depth, cornerRadius, 1.05, {
+    southBayBulge,
+    southEdgeSign: 1,
+  });
+  const bevelT = Math.min(0.24, thickness * 0.32);
+  const coreDepth = Math.max(0.22, thickness - bevelT * 2);
 
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: coreDepth,
     bevelEnabled: true,
     bevelThickness: bevelT,
-    bevelSize: 0.45,
-    bevelSegments: 3,
+    bevelSize: 0.72,
+    bevelSegments: 4,
     curveSegments: 8,
   });
 
@@ -1770,23 +1874,117 @@ export function createOrganicRoundedIslandGeometry(
 }
 
 /**
+ * Builds the 2nd-tier sculpted rocky cliff skirt descending beneath the overhanging snow cap
+ * (`topY = -0.52` down to `bottomY = -3.1`, flaring outward by `taperOut` so the elevated cliff face
+ * reads clearly with depth and sunlight shading from both Overview and Street-Walk angles).
+ */
+export function createIslandCliffSkirtGeometry(
+  width: number,
+  depth: number,
+  cornerRadius = 24,
+  opts?: {
+    topY?: number;
+    bottomY?: number;
+    taperOut?: number;
+    southBayBulge?: number;
+  }
+): THREE.BufferGeometry {
+  const topY = opts?.topY ?? -0.52;
+  const bottomY = opts?.bottomY ?? -3.15;
+  const midY = topY + (bottomY - topY) * 0.48;
+  const taperOut = opts?.taperOut ?? 2.0;
+  const southBayBulge = opts?.southBayBulge ?? 3.8;
+
+  // 3 stacked perimeter rings (top tucked slightly under snow lip, mid faceted ledge, flared cliff foot)
+  const topPts = sampleOrganicIslandPerimeterPoints(width - 0.15, depth - 0.15, cornerRadius, 1.05, {
+    southBayBulge,
+    southEdgeSign: 1,
+  });
+  const midPts = sampleOrganicIslandPerimeterPoints(
+    width + taperOut * 1.05,
+    depth + taperOut * 1.05,
+    cornerRadius + taperOut * 0.45,
+    1.28,
+    { southBayBulge: southBayBulge + 0.35, southEdgeSign: 1 }
+  );
+  const botPts = sampleOrganicIslandPerimeterPoints(
+    width + taperOut * 2.15,
+    depth + taperOut * 2.15,
+    cornerRadius + taperOut * 0.9,
+    1.45,
+    { southBayBulge: southBayBulge + 0.75, southEdgeSign: 1 }
+  );
+
+  const count = Math.min(topPts.length, midPts.length, botPts.length);
+  const rings = [
+    { pts: topPts, y: topY, v: 1 },
+    { pts: midPts, y: midY, v: 0.5 },
+    { pts: botPts, y: bottomY, v: 0 },
+  ];
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let rIdx = 0; rIdx < rings.length; rIdx++) {
+    const ring = rings[rIdx];
+    for (let i = 0; i <= count; i++) {
+      const p = ring.pts[i % count];
+      // Subtle rocky chiseled step variance on mid ring for stylized diorama cliff texture
+      const rockyJut = rIdx === 1 ? ((i % 3 === 0 ? 0.28 : -0.14)) : 0;
+      const len = Math.hypot(p.x, p.y) || 1;
+      const wx = p.x + (p.x / len) * rockyJut;
+      const wz = p.y + (p.y / len) * rockyJut;
+      positions.push(wx, ring.y, wz);
+      uvs.push((i / count) * 18, ring.v);
+    }
+  }
+
+  const stride = count + 1;
+  for (let rIdx = 0; rIdx < rings.length - 1; rIdx++) {
+    const rowA = rIdx * stride;
+    const rowB = (rIdx + 1) * stride;
+    for (let i = 0; i < count; i++) {
+      const a = rowA + i;
+      const b = rowA + i + 1;
+      const c = rowB + i;
+      const d = rowB + i + 1;
+      // Winding ensures outward-facing normals around CCW perimeter in XZ (shape +Y -> world +Z)
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Builds a flat organic rounded shoreline foam ring (`ShapeGeometry` on XZ plane)
- * that hugs the exact curved contour of `createOrganicRoundedIslandGeometry`.
+ * that hugs the exact curved contour of `createOrganicRoundedIslandGeometry` + cliff foot.
  */
 export function createRoundedShoreFoamGeometry(
   width: number,
   depth: number,
   cornerRadius = 24,
-  expand = 2.6
+  expand = 2.6,
+  southBayBulge = 3.8
 ): THREE.ShapeGeometry {
   const shape = createOrganicRoundedIslandShape(
     width + expand * 2,
     depth + expand * 2,
     cornerRadius + expand * 0.85,
-    0.95
+    1.18,
+    {
+      southBayBulge: southBayBulge > 0 ? southBayBulge + expand * 0.25 : 0,
+      southEdgeSign: -1,
+    }
   );
   const geo = new THREE.ShapeGeometry(shape, 12);
-  // Rotate X by -PI/2 so face normal points strictly UP (+Y)
+  // Rotate X by -PI/2 so face normal points strictly UP (+Y) and shape -Y -> world +Z (South)
   geo.rotateX(-Math.PI / 2);
   return geo;
 }

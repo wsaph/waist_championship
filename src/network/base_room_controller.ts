@@ -279,6 +279,29 @@ export class BaseRoomController<TMember extends BaseRoomMember = BaseRoomMember>
     return this.knownOnline.get(clientId);
   }
 
+  /**
+   * Synchronously patches all cached peer entries (both `broadcastPeers` and `knownOnline`,
+   * plus local BroadcastChannel peers) so transient remote state such as `inMatch: true`
+   * cannot flash or resurrect after a `back_to_waiting` broadcast arrives before Presence syncs.
+   */
+  patchCachedPeers(updater: (member: TMember) => TMember): void {
+    if (this.destroyed) return;
+    for (const [cid, peer] of this.broadcastPeers.entries()) {
+      this.broadcastPeers.set(cid, updater(peer));
+    }
+    for (const [cid, peer] of this.knownOnline.entries()) {
+      const next = updater(peer);
+      this.knownOnline.set(cid, next);
+      if (cid === this.clientId) {
+        this.me = next;
+      }
+    }
+    for (const [cid, entry] of this.localPeers.entries()) {
+      this.localPeers.set(cid, { ...entry, member: updater(entry.member) });
+    }
+    this.emitMembers(false);
+  }
+
   getMetrics(): RoomNetworkMetrics {
     return {
       rttMs: this.ewmaRttMs !== null ? Math.round(this.ewmaRttMs) : null,

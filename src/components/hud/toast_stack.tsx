@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export type ToastKind = 'success' | 'warning' | 'info';
 
@@ -125,7 +126,11 @@ export function ToastStack({ items }: ToastStackProps) {
             <div
               className={`relative w-9 h-9 rounded-xl border-2 flex items-center justify-center text-lg shrink-0 shadow-inner ${meta.ringClass}`}
             >
-              <span className="leading-none">{item.emoji || '✨'}</span>
+              {item.emoji === '💰' || item.emoji === '🪙' ? (
+                <GoldCoinIcon size={22} />
+              ) : (
+                <span className="leading-none">{item.emoji || '✨'}</span>
+              )}
               <span
                 className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border border-slate-950 text-[9px] font-black flex items-center justify-center leading-none shadow ${meta.badgeBgClass}`}
               >
@@ -137,11 +142,11 @@ export function ToastStack({ items }: ToastStackProps) {
               <div
                 className={`font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-[13px] leading-tight truncate ${meta.titleColorClass}`}
               >
-                {item.title}
+                <CoinText text={item.title} size={13} />
               </div>
               {item.text && (
                 <div className="text-[10.5px] sm:text-[11px] font-semibold text-amber-50/90 leading-snug line-clamp-2 mt-0.5">
-                  {item.text}
+                  <CoinText text={item.text} size={12} />
                 </div>
               )}
             </div>

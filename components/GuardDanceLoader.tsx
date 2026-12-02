@@ -297,6 +297,12 @@ export function GuardDanceLoader({ visible }: GuardDanceLoaderProps) {
       cancelAnimationFrame(frameId);
       disposeObject3D(scene);
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // ignore if context already released
+      }
+      renderer.domElement.remove();
     };
   }, [mounted, dance.lightHex, dance.stageRingHex]);
 

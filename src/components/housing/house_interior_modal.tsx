@@ -28,8 +28,10 @@ import {
   resolveWalkStep,
   type IslandObstacle,
 } from '@/engine/physics/island_collision';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 import {
   getFurnitureDef,
+  getHouseThemeDef,
   getHouseTierDef,
   getNextHouseTierDef,
   getRotatedFootprint,
@@ -69,11 +71,45 @@ export interface HouseOwnerAvatarSummary {
 export interface HouseInteriorModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Currently signed-in player (viewer / walker). Null when viewing as a guest. */
   owner: HouseOwnerAvatarSummary | null;
+  /** Target house owner avatar summary when visiting another player's owned house. */
+  houseOwner?: HouseOwnerAvatarSummary | null;
+  /** Explicit owner userId of the house to open (defaults to current user's id). */
+  targetOwnerId?: number | null;
   targetPlotIndex?: number | null;
   qualityMode?: QualityMode;
   onHousesUpdated: (houses: PublicIslandHouse[], nextPoints?: number) => void;
   onToast?: (icon: string, title: string, desc?: string) => void;
+}
+
+const GUEST_VISITOR_AVATAR: HouseOwnerAvatarSummary = {
+  id: 0,
+  name: 'ผู้เยี่ยมชม',
+  emoji: '👀',
+  colorHex: '#38bdf8',
+  bandColor: '#FACC15',
+  species: 'bunny',
+};
+
+function buildAvatarVisualKey(a: HouseOwnerAvatarSummary | null | undefined): string {
+  if (!a) return 'none';
+  return JSON.stringify([
+    a.id,
+    a.colorHex,
+    a.bandColor ?? '',
+    a.species ?? '',
+    a.breed ?? '',
+    a.equipHat ?? '',
+    a.equipFace ?? '',
+    a.equipArmor ?? '',
+    a.equipWeapon ?? '',
+    a.equipWings ?? '',
+    a.equipAura ?? '',
+    a.equipPetGear ?? '',
+    a.petType ?? '',
+    a.propColors ?? null,
+  ]);
 }
 
 const ROOF_PRESETS = ['#9a3412', '#1d4ed8', '#6d28d9', '#be123c', '#0f766e', '#334155'];
@@ -90,11 +126,27 @@ export function HouseInteriorModal({
   isOpen,
   onClose,
   owner,
+  houseOwner = null,
+  targetOwnerId = null,
   targetPlotIndex = null,
   qualityMode = 'auto',
   onHousesUpdated,
   onToast,
 }: HouseInteriorModalProps) {
+  const resolvedOwnerId =
+    targetOwnerId && targetOwnerId > 0
+      ? targetOwnerId
+      : houseOwner?.id && houseOwner.id > 0
+        ? houseOwner.id
+        : owner?.id && owner.id > 0
+          ? owner.id
+          : null;
+
+  const isOwner = Boolean(
+    owner && owner.id > 0 && resolvedOwnerId !== null && owner.id === resolvedOwnerId
+  );
+  const isVisiting = !isOwner;
+
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -102,6 +154,7 @@ export function HouseInteriorModal({
   const [userPoints, setUserPoints] = useState<number>(owner?.points ?? 0);
 
   const [mode, setMode] = useState<'walk' | 'decorate'>('walk');
+  const [visitorOverviewCam, setVisitorOverviewCam] = useState(false);
   const [rightTab, setRightTab] = useState<'inventory' | 'shop' | 'style'>('inventory');
   const [shopCat, setShopCat] = useState<FurnitureCategory>('seating');
 
@@ -122,6 +175,7 @@ export function HouseInteriorModal({
   const keysRef = useRef<Record<string, boolean>>({});
   const walkTargetRef = useRef<THREE.Vector3 | null>(null);
   const modeRef = useRef<'walk' | 'decorate'>('walk');
+  const visitorOverviewCamRef = useRef(false);
   const obstaclesRef = useRef<IslandObstacle[]>([]);
   const placementsRef = useRef<HousePlacementRecord[]>([]);
   const selectedInvRef = useRef<string | null>(null);
@@ -129,8 +183,11 @@ export function HouseInteriorModal({
   const pendingRotRef = useRef<0 | 90 | 180 | 270>(0);
 
   useEffect(() => {
-    modeRef.current = mode;
-  }, [mode]);
+    modeRef.current = isOwner ? mode : 'walk';
+  }, [isOwner, mode]);
+  useEffect(() => {
+    visitorOverviewCamRef.current = visitorOverviewCam;
+  }, [visitorOverviewCam]);
   useEffect(() => {
     placementsRef.current = placements;
   }, [placements]);
@@ -155,42 +212,68 @@ export function HouseInteriorModal({
     setSelectedPlacementIdx(null);
   }, []);
 
-  const loadOwnerHouse = useCallback(async () => {
-    if (!owner || owner.id <= 0) return;
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const res = await sessionFetch(
-        `/api/housing?ownerId=${owner.id}&requesterId=${owner.id}`,
-        { cache: 'no-store' }
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'โหลดข้อมูลบ้านไม่สำเร็จ');
-        return;
-      }
-      if (data.house) {
-        applyServerDetail(data as OwnerHouseDetail);
-      } else {
-        setDetail(null);
-        setPlacements([]);
-        setUserPoints(Number(data.points ?? owner.points ?? 0));
-      }
-    } catch {
-      setErrorMsg('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้');
-    } finally {
-      setLoading(false);
-    }
-  }, [owner, applyServerDetail]);
+  const viewerId = owner?.id && owner.id > 0 ? owner.id : 0;
+  const fallbackViewerPointsRef = useRef<number>(owner?.points ?? 0);
+  fallbackViewerPointsRef.current = owner?.points ?? 0;
 
   useEffect(() => {
-    if (isOpen && owner && owner.id > 0) {
-      setMode('walk');
-      setSelectedInventoryItemId(null);
-      setSelectedPlacementIdx(null);
-      void loadOwnerHouse();
-    }
-  }, [isOpen, owner, loadOwnerHouse]);
+    if (!isOpen || !resolvedOwnerId || resolvedOwnerId <= 0) return;
+
+    let cancelled = false;
+    setMode('walk');
+    setVisitorOverviewCam(false);
+    setSelectedInventoryItemId(null);
+    setSelectedPlacementIdx(null);
+    setDetail(null);
+    setPlacements([]);
+    setDirty(false);
+    setLoading(true);
+    setErrorMsg('');
+
+    const reqUrl = isOwner
+      ? `/api/housing?ownerId=${resolvedOwnerId}&requesterId=${viewerId}`
+      : `/api/housing?ownerId=${resolvedOwnerId}${viewerId > 0 ? `&requesterId=${viewerId}` : ''}`;
+
+    void (async () => {
+      try {
+        const res = await sessionFetch(reqUrl, { cache: 'no-store' });
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) {
+          setErrorMsg(data.error || 'โหลดข้อมูลบ้านไม่สำเร็จ');
+          return;
+        }
+        if (data.house) {
+          applyServerDetail({
+            house: data.house,
+            inventory: Array.isArray(data.inventory) ? data.inventory : [],
+            unlockedThemes: Array.isArray(data.unlockedThemes) ? data.unlockedThemes : [],
+            placements: Array.isArray(data.placements) ? data.placements : [],
+            points: typeof data.points === 'number' ? data.points : fallbackViewerPointsRef.current,
+          });
+        } else if (isOwner) {
+          setDetail(null);
+          setPlacements([]);
+          setUserPoints(Number(data.points ?? fallbackViewerPointsRef.current));
+        } else {
+          setDetail(null);
+          setErrorMsg('ไม่พบบ้านหลังนี้ หรือยังไม่มีเจ้าของครับ');
+        }
+      } catch {
+        if (!cancelled) {
+          setErrorMsg('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, resolvedOwnerId, isOwner, viewerId, applyServerDetail]);
 
   // Keyboard movement inside house (Walk Mode only)
   useEffect(() => {
@@ -245,7 +328,7 @@ export function HouseInteriorModal({
 
   const tryPlaceOnCell = useCallback(
     (gridX: number, gridZ: number) => {
-      if (!detail) return;
+      if (!isOwner || !detail) return;
       const gSize = getHouseTierDef(detail.house.tier).gridSize;
       const maxPlace = getHouseTierDef(detail.house.tier).maxPlacements;
 
@@ -328,10 +411,11 @@ export function HouseInteriorModal({
       setSelectedPlacementIdx(nextIdx);
       setDirty(true);
     },
-    [detail, remainingByItem]
+    [isOwner, detail, remainingByItem]
   );
 
   const handleRotateSelected = () => {
+    if (!isOwner) return;
     if (selectedPlacementIdx !== null && placements[selectedPlacementIdx] && detail) {
       const target = placements[selectedPlacementIdx];
       const nextRot = (((target.rotation + 90) % 360) as 0 | 90 | 180 | 270);
@@ -356,7 +440,7 @@ export function HouseInteriorModal({
   };
 
   const handleRemoveSelected = () => {
-    if (selectedPlacementIdx === null) return;
+    if (!isOwner || selectedPlacementIdx === null) return;
     setPlacements((prev) => prev.filter((_, i) => i !== selectedPlacementIdx));
     setSelectedPlacementIdx(null);
     setDirty(true);
@@ -367,7 +451,7 @@ export function HouseInteriorModal({
     payload: Record<string, unknown>,
     successToast?: { icon: string; title: string; desc?: string }
   ) => {
-    if (!owner || busy) return;
+    if (!isOwner || !owner || busy) return;
     setBusy(true);
     setErrorMsg('');
     try {
@@ -404,12 +488,36 @@ export function HouseInteriorModal({
   };
 
   // =========================================================================
-  // 3D PRIVATE HOUSE ROOM SCENE (Walk Mode + Grid Decorate Mode + Companion Pet)
+  // 3D HOUSE ROOM SCENE (Owner Walk/Decorate Mode + Visitor Read-Only Tour)
   // =========================================================================
   const placementsSig = useMemo(() => JSON.stringify(placements), [placements]);
+  const walkerAvatar = owner ?? GUEST_VISITOR_AVATAR;
+  const hostAvatar = isVisiting ? houseOwner : null;
+  const walkerVisualKey = buildAvatarVisualKey(walkerAvatar);
+  const hostVisualKey = buildAvatarVisualKey(hostAvatar);
+
+  const walkerAvatarRef = useRef<HouseOwnerAvatarSummary>(walkerAvatar);
+  walkerAvatarRef.current = walkerAvatar;
+  const hostAvatarRef = useRef<HouseOwnerAvatarSummary | null>(hostAvatar);
+  hostAvatarRef.current = hostAvatar;
+
+  const placedFurnitureSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of placements) {
+      counts.set(p.itemId, (counts.get(p.itemId) ?? 0) + 1);
+    }
+    const items: Array<{ itemId: string; icon: string; name: string; count: number }> = [];
+    for (const [itemId, count] of counts.entries()) {
+      const def = getFurnitureDef(itemId);
+      if (def) {
+        items.push({ itemId, icon: def.icon, name: def.name, count });
+      }
+    }
+    return items;
+  }, [placements]);
 
   useEffect(() => {
-    if (!isOpen || !detail || !owner || !canvasHostRef.current) return;
+    if (!isOpen || !detail || !canvasHostRef.current) return;
     const container = canvasHostRef.current;
     const width = Math.max(260, container.clientWidth || 640);
     const height = Math.max(240, container.clientHeight || 420);
@@ -464,8 +572,8 @@ export function HouseInteriorModal({
         ch.userData.placementIndex = idx;
       });
 
-      // Golden selection highlight ring in Decorate Mode
-      if (idx === selectedPlacementIdx) {
+      // Golden selection highlight ring in Owner Decorate Mode only
+      if (isOwner && idx === selectedPlacementIdx) {
         const ring = new THREE.Mesh(
           new THREE.RingGeometry(0.55, 0.72, 24),
           new THREE.MeshBasicMaterial({
@@ -484,22 +592,23 @@ export function HouseInteriorModal({
     });
     scene.add(furnRoot);
 
-    // Spawn owner's actual 3D character + companion pet inside the house!
+    const currentWalker = walkerAvatarRef.current;
+    // Spawn the active player's 3D character + companion pet inside the house!
     const charParts: CharacterMeshParts = buildCharacterMesh({
-      colorHex: owner.colorHex || '#F8FAFC',
+      colorHex: currentWalker.colorHex || '#F8FAFC',
       accessory: 'none',
-      bandColor: owner.bandColor || '#FACC15',
+      bandColor: currentWalker.bandColor || '#FACC15',
       bellyScale: 1,
       muscleScale: 1,
-      species: owner.breed || owner.species || 'bunny',
-      equipHat: owner.equipHat || 'none',
-      equipFace: owner.equipFace || 'face_none',
-      equipArmor: owner.equipArmor || 'armor_none',
-      equipWeapon: owner.equipWeapon || 'weapon_none',
-      equipWings: owner.equipWings || 'wings_none',
-      equipAura: owner.equipAura || 'aura_none',
+      species: currentWalker.breed || currentWalker.species || 'bunny',
+      equipHat: currentWalker.equipHat || 'none',
+      equipFace: currentWalker.equipFace || 'face_none',
+      equipArmor: currentWalker.equipArmor || 'armor_none',
+      equipWeapon: currentWalker.equipWeapon || 'weapon_none',
+      equipWings: currentWalker.equipWings || 'wings_none',
+      equipAura: currentWalker.equipAura || 'aura_none',
       equipMount: 'mount_none',
-      propColors: owner.propColors,
+      propColors: currentWalker.propColors,
       animMode: 'spectator',
     });
 
@@ -520,18 +629,72 @@ export function HouseInteriorModal({
     scene.add(charParts.rootGroup);
 
     const activePetType =
-      owner.equipPetGear && owner.equipPetGear !== 'pet_none'
-        ? owner.equipPetGear
-        : owner.petType && owner.petType !== 'none'
-          ? owner.petType
+      currentWalker.equipPetGear && currentWalker.equipPetGear !== 'pet_none'
+        ? currentWalker.equipPetGear
+        : currentWalker.petType && currentWalker.petType !== 'none'
+          ? currentWalker.petType
           : 'none';
-    const petParts = activePetType !== 'none' ? buildPetMesh(activePetType, owner.propColors?.pet) : null;
+    const petParts =
+      activePetType !== 'none' ? buildPetMesh(activePetType, currentWalker.propColors?.pet) : null;
     if (petParts) {
       charParts.rootGroup.add(petParts.petGroup);
       if (petParts.leashMesh) charParts.rootGroup.add(petParts.leashMesh);
     }
 
-    // Raycast tap handler (Walk Mode = Tap-to-Walk; Decorate Mode = Select/Place on Grid)
+    // When visiting another player's house, spawn the house owner chilling warmly inside!
+    const currentHost = !isOwner ? hostAvatarRef.current : null;
+    let hostParts: CharacterMeshParts | null = null;
+    let hostPetParts: ReturnType<typeof buildPetMesh> | null = null;
+    let hostPetType = 'none';
+    if (currentHost) {
+      hostParts = buildCharacterMesh({
+        colorHex: currentHost.colorHex || '#F8FAFC',
+        accessory: 'none',
+        bandColor: currentHost.bandColor || '#FACC15',
+        bellyScale: 1,
+        muscleScale: 1,
+        species: currentHost.breed || currentHost.species || 'bunny',
+        equipHat: currentHost.equipHat || 'none',
+        equipFace: currentHost.equipFace || 'face_none',
+        equipArmor: currentHost.equipArmor || 'armor_none',
+        equipWeapon: currentHost.equipWeapon || 'weapon_none',
+        equipWings: currentHost.equipWings || 'wings_none',
+        equipAura: currentHost.equipAura || 'aura_none',
+        equipMount: 'mount_none',
+        propColors: currentHost.propColors,
+        animMode: 'spectator',
+      });
+      const hostSpawn = projectWalkTargetOutsideObstacles(
+        0,
+        -halfSpan + 1.55,
+        0.52,
+        {
+          minX: -halfSpan + 0.65,
+          maxX: halfSpan - 0.65,
+          minZ: -halfSpan + 0.65,
+          maxZ: halfSpan - 0.65,
+        },
+        obstaclesRef.current
+      );
+      hostParts.rootGroup.position.set(hostSpawn.x, 0.02, hostSpawn.z);
+      hostParts.rootGroup.rotation.y = -Math.PI * 0.5;
+      scene.add(hostParts.rootGroup);
+
+      hostPetType =
+        currentHost.equipPetGear && currentHost.equipPetGear !== 'pet_none'
+          ? currentHost.equipPetGear
+          : currentHost.petType && currentHost.petType !== 'none'
+            ? currentHost.petType
+            : 'none';
+      hostPetParts =
+        hostPetType !== 'none' ? buildPetMesh(hostPetType, currentHost.propColors?.pet) : null;
+      if (hostPetParts) {
+        hostParts.rootGroup.add(hostPetParts.petGroup);
+        if (hostPetParts.leashMesh) hostParts.rootGroup.add(hostPetParts.leashMesh);
+      }
+    }
+
+    // Raycast tap handler (Walk Mode = Tap-to-Walk; Owner Decorate Mode = Select/Place on Grid)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const onPointerDown = (ev: PointerEvent) => {
@@ -540,7 +703,7 @@ export function HouseInteriorModal({
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
-      if (modeRef.current === 'decorate') {
+      if (isOwner && modeRef.current === 'decorate') {
         const furnHits = raycaster.intersectObject(furnRoot, true);
         if (furnHits.length > 0 && selectedInvRef.current === null) {
           const hitIdx = furnHits[0].object.userData.placementIndex;
@@ -606,13 +769,14 @@ export function HouseInteriorModal({
       const delta = Math.min(0.05, clock.getDelta());
       elapsed += delta;
 
-      gridHelper.visible = modeRef.current === 'decorate';
+      const isDecorate = isOwner && modeRef.current === 'decorate';
+      gridHelper.visible = isDecorate;
 
       // Character walking with 2D sliding furniture collision
       let dx = 0;
       let dz = 0;
       let walking = false;
-      if (modeRef.current === 'walk') {
+      if (!isDecorate) {
         const k = keysRef.current;
         if (k['KeyW'] || k['ArrowUp']) dz -= 1;
         if (k['KeyS'] || k['ArrowDown']) dz += 1;
@@ -682,10 +846,36 @@ export function HouseInteriorModal({
         animatePetMotion(petParts, charParts, activePetType, false, elapsed, 0);
       }
 
+      if (hostParts) {
+        const toVisitorX = charParts.rootGroup.position.x - hostParts.rootGroup.position.x;
+        const toVisitorZ = charParts.rootGroup.position.z - hostParts.rootGroup.position.z;
+        if (Math.hypot(toVisitorX, toVisitorZ) > 0.2) {
+          hostParts.rootGroup.rotation.y = Math.atan2(-toVisitorZ, toVisitorX);
+        }
+        hostParts.mixer?.update(delta);
+        hostPetParts?.mixer?.update(delta);
+        animateCharacterMotion(
+          {
+            ...hostParts,
+            isSpectator: true,
+            workoutType: 'cheer',
+            charParts: hostParts,
+          },
+          elapsed,
+          1.3,
+          1
+        );
+        syncCharacterMountPose(hostParts, elapsed, 1.3, false, false);
+        if (hostPetParts) {
+          animatePetMotion(hostPetParts, hostParts, hostPetType, false, elapsed, 1.3);
+        }
+      }
+
       for (const fn of furnAnimators) fn(elapsed);
 
-      // Smooth camera transition between Walk Follow View and Isometric Decorator View
-      if (modeRef.current === 'decorate') {
+      // Smooth camera transition between Walk Follow View and Isometric Full-Room View
+      const useOverviewCam = isDecorate || (!isOwner && visitorOverviewCamRef.current);
+      if (useOverviewCam) {
         const dist = gSize * 1.38 + 3.0;
         camPosTarget.set(dist * 0.72, dist * 0.92, dist * 0.78);
         camLookTarget.set(0, 0.4, 0);
@@ -707,51 +897,87 @@ export function HouseInteriorModal({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       charParts.rootGroup.userData.disposed = true;
       if (petParts) petParts.petGroup.userData.disposed = true;
+      if (hostParts) hostParts.rootGroup.userData.disposed = true;
+      if (hostPetParts) hostPetParts.petGroup.userData.disposed = true;
       disposeObject3D(scene);
       renderer.dispose();
       container.innerHTML = '';
     };
   }, [
     isOpen,
+    isOwner,
+    detail?.house.userId,
     detail?.house.tier,
     detail?.house.interiorTheme,
-    owner,
+    walkerVisualKey,
+    hostVisualKey,
     qualityMode,
     placementsSig,
     selectedPlacementIdx,
     tryPlaceOnCell,
   ]);
 
-  if (!isOpen || !owner) return null;
+  if (!isOpen || !resolvedOwnerId) return null;
 
   const filteredShop = HOUSE_FURNITURE_CATALOG.filter((f) => f.category === shopCat);
+  const activeThemeDef = detail ? getHouseThemeDef(detail.house.interiorTheme) : HOUSE_THEMES[0];
+  const displayOwnerName = detail?.house.ownerName || houseOwner?.name || owner?.name || 'เพื่อน';
+  const displayOwnerEmoji = detail?.house.ownerEmoji || houseOwner?.emoji || owner?.emoji || '🏡';
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full max-w-6xl h-[92vh] max-h-[820px] rounded-3xl bg-slate-900 border-2 border-amber-400/80 shadow-2xl overflow-hidden flex flex-col">
+      <div
+        className={`w-full max-w-6xl h-[92vh] max-h-[820px] rounded-3xl bg-slate-900 border-2 shadow-2xl overflow-hidden flex flex-col ${
+          isVisiting ? 'border-sky-400/80' : 'border-amber-400/80'
+        }`}
+      >
         {/* Header */}
-        <div className="px-4 py-3 bg-gradient-to-r from-amber-950 via-slate-900 to-amber-950 border-b border-amber-500/40 flex flex-wrap items-center justify-between gap-2">
+        <div
+          className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+            isVisiting
+              ? 'bg-gradient-to-r from-sky-950 via-slate-900 to-indigo-950 border-sky-500/40'
+              : 'bg-gradient-to-r from-amber-950 via-slate-900 to-amber-950 border-amber-500/40'
+          }`}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="text-2xl">{detail ? tierDef.icon : '🏡'}</span>
             <div className="min-w-0">
-              <div className="font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base text-amber-200 truncate">
+              <div
+                className={`font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base truncate ${
+                  isVisiting ? 'text-sky-200' : 'text-amber-200'
+                }`}
+              >
                 {detail
-                  ? `${detail.house.houseName || `บ้านของ ${owner.name}`} • ${tierDef.shortName} (${tierDef.gridSize}×${tierDef.gridSize})`
-                  : '🏡 ตลาดอสังหาเกาะฮอกไกโด (บ้านส่วนตัวเฉพาะเจ้าของ)'}
+                  ? `${detail.house.houseName || `บ้านของ ${displayOwnerName}`} • ${tierDef.shortName} (${tierDef.gridSize}×${tierDef.gridSize})`
+                  : isVisiting
+                    ? `👀 เยี่ยมชมบ้านของ ${displayOwnerName}`
+                    : '🏡 ตลาดอสังหาเกาะฮอกไกโด (ซื้อและแต่งบ้าน 3D)'}
               </div>
               <div className="text-[11px] font-bold text-amber-100/75">
                 {detail
-                  ? `🔒 ห้องส่วนตัวเฉพาะ ${owner.emoji} ${owner.name} • วางแล้ว ${placements.length}/${tierDef.maxPlacements} ชิ้น`
-                  : 'สะสมแต้มซื้อบ้าน 3D ตกแต่งห้อง และพาน้องสัตว์เลี้ยงมาวิ่งเล่นในบ้าน!'}
+                  ? isVisiting
+                    ? `👀 กำลังเยี่ยมชมบ้านของ ${displayOwnerEmoji} ${displayOwnerName} (ดูได้อย่างเดียว) • เฟอร์นิเจอร์ ${placements.length} ชิ้น`
+                    : `🏡 บ้านของ ${displayOwnerEmoji} ${displayOwnerName} (เปิดต้อนรับเพื่อนชมได้) • วางแล้ว ${placements.length}/${tierDef.maxPlacements} ชิ้น`
+                  : isVisiting
+                    ? 'กำลังเปิดประตูเข้าชมภายในบ้าน...'
+                    : 'สะสมแต้มซื้อบ้าน 3D ตกแต่งห้อง และเปิดต้อนรับเพื่อนบนเกาะมาเดินชมบ้าน!'}
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-300/60 text-xs font-extrabold text-amber-200">
-              🪙 {userPoints.toLocaleString()}
-            </div>
-            {detail && (
+            {isOwner ? (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-300/60 text-xs font-extrabold text-amber-200">
+                <GoldCoinIcon size={14} />
+                <span>{userPoints.toLocaleString()}</span>
+              </div>
+            ) : (
+              <div className="px-3 py-1 rounded-full bg-sky-500/20 border border-sky-300/60 text-xs font-extrabold text-sky-200">
+                👀 โหมดเยี่ยมชม
+              </div>
+            )}
+
+            {detail && isOwner && (
               <button
                 type="button"
                 onClick={() => {
@@ -769,6 +995,21 @@ export function HouseInteriorModal({
                 {mode === 'decorate' ? '🚶 กลับไปเดินเล่น' : '🛋️ โหมดแต่งบ้าน'}
               </button>
             )}
+
+            {detail && isVisiting && (
+              <button
+                type="button"
+                onClick={() => setVisitorOverviewCam((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 cursor-pointer transition ${
+                  visitorOverviewCam
+                    ? 'bg-sky-400 text-slate-950 border-sky-200'
+                    : 'bg-slate-800 text-sky-200 border-sky-400/60 hover:bg-sky-900/60'
+                }`}
+              >
+                {visitorOverviewCam ? '🚶 มุมมองตามตัว' : '🔭 ดูภาพรวมห้อง'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onClose}
@@ -782,7 +1023,7 @@ export function HouseInteriorModal({
         {/* Error Banner */}
         {errorMsg && (
           <div className="px-4 py-2 bg-rose-700/95 text-white text-xs font-bold text-center border-b border-rose-400">
-            ⚠️ {errorMsg}
+            ⚠️ <CoinText text={errorMsg} size={13} />
           </div>
         )}
 
@@ -793,32 +1034,131 @@ export function HouseInteriorModal({
             <div className="text-sm font-extrabold">กำลังเปิดประตูบ้าน...</div>
           </div>
         ) : !detail ? (
-          /* Real-Estate Purchase View (No House Yet) */
+          isVisiting ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              <div className="text-4xl">🏡</div>
+              <div className="font-[family-name:var(--font-kanit)] text-lg font-extrabold text-sky-200">
+                ไม่สามารถเข้าชมบ้านหลังนี้ได้ในขณะนี้
+              </div>
+              <p className="text-xs text-slate-300 max-w-sm">
+                {errorMsg || 'บ้านหลังนี้อาจยังไม่มีเจ้าของหรือโหลดข้อมูลไม่สำเร็จ'}
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="mt-1 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-white cursor-pointer"
+              >
+                กลับไปที่เกาะ
+              </button>
+            </div>
+          ) : (
+          /* Direct House Purchase View (No House Yet) */
           (() => {
             const targetPlotMeta =
               targetPlotIndex !== null && targetPlotIndex !== undefined && targetPlotIndex >= 0
                 ? getVacantPlotMeta(targetPlotIndex)
                 : null;
+            const isLuxuryTarget = targetPlotMeta?.kind === 'south_luxury';
+            const luxuryTierDef = getHouseTierDef(targetPlotMeta?.tier ?? 3);
             return (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col items-center justify-center gap-5">
             <div className="text-center max-w-xl">
               <h2 className="font-[family-name:var(--font-kanit)] text-2xl sm:text-3xl font-black text-amber-300">
-                🏡 เป็นเจ้าของบ้าน 3D บนหมู่บ้านฝั่งเหนือ!
+                {isLuxuryTarget
+                  ? `${targetPlotMeta.icon} ${targetPlotMeta.label}`
+                  : '🏡 เป็นเจ้าของบ้าน 3D บนเกาะฮอกไกโด!'}
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 mt-1">
-                บ้านทุกหลังสร้างขึ้นจริงบนเกาะ 3D พร้อมป้ายชื่อเจ้าของ และเข้าภายในบ้านได้เฉพาะเจ้าของบ้านเท่านั้น
+                {isLuxuryTarget
+                  ? targetPlotMeta.desc
+                  : 'บ้านทุกหลังสร้างขึ้นจริงบนเกาะ 3D พร้อมป้ายชื่อเจ้าของ แต่งห้องได้ตามใจ และเปิดให้เพื่อนแวะเข้ามาเดินชมภายในบ้านได้ด้วย!'}
               </p>
               {targetPlotMeta && (
                 <div className="mt-2.5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-950/90 border-2 border-emerald-400 text-xs font-extrabold text-emerald-200 shadow">
-                  <span>{targetPlotMeta.kind === 'ready_built' ? '🏷️' : '🪵'}</span>
+                  <span>{targetPlotMeta.icon}</span>
                   <span>
                     กำลังเลือกซื้อ: {targetPlotMeta.label}
-                    {targetPlotMeta.kind === 'ready_built' ? ' (เข้าอยู่ได้ทันที!)' : ' (สร้างกระท่อมไม้ Lv.1)'}
+                    {isLuxuryTarget
+                      ? ' (วิลล่าพรีเมียม Lv.3 เข้าอยู่ได้ทันที!)'
+                      : targetPlotMeta.kind === 'ready_built'
+                        ? ' (เข้าอยู่ได้ทันที!)'
+                        : ' (สร้างกระท่อมไม้ Lv.1)'}
                   </span>
                 </div>
               )}
             </div>
 
+            {isLuxuryTarget && targetPlotMeta ? (
+              <div className="w-full max-w-lg rounded-3xl p-5 sm:p-6 border-2 border-amber-400 bg-gradient-to-b from-amber-950/75 via-slate-900/95 to-slate-950 shadow-[0_0_32px_rgba(250,204,21,0.25)] space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className="text-4xl">{targetPlotMeta.icon}</span>
+                    <div>
+                      <div className="text-[11px] font-extrabold text-amber-300 uppercase tracking-wide">
+                        ✨ บ้านหรูแลนด์มาร์ก • Lv.{luxuryTierDef.tier}
+                      </div>
+                      <h3 className="font-[family-name:var(--font-kanit)] text-xl font-black text-amber-100">
+                        {targetPlotMeta.label}
+                      </h3>
+                    </div>
+                  </div>
+                  <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-slate-950/85 text-amber-300 border border-amber-400/60 shrink-0">
+                    {luxuryTierDef.gridSize}×{luxuryTierDef.gridSize} ช่อง
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl bg-slate-950/75 border border-amber-500/30 p-2.5">
+                    <div className="text-[10px] text-slate-400 font-bold">ระดับบ้าน</div>
+                    <div className="text-sm font-black text-amber-300">Lv.3 สูงสุด</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-950/75 border border-amber-500/30 p-2.5">
+                    <div className="text-[10px] text-slate-400 font-bold">พื้นที่ภายใน</div>
+                    <div className="text-sm font-black text-emerald-300">{luxuryTierDef.gridSize}×{luxuryTierDef.gridSize} ช่อง</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-950/75 border border-amber-500/30 p-2.5">
+                    <div className="text-[10px] text-slate-400 font-bold">วางเฟอร์นิเจอร์</div>
+                    <div className="text-sm font-black text-sky-300">{luxuryTierDef.maxPlacements} ชิ้น</div>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-white/10 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-300">ราคาซื้อขาดพร้อมโฉนด &amp; ป้ายชื่อบนเกาะ</span>
+                    <span className="inline-flex items-center gap-1.5 text-lg font-black text-amber-300">
+                      <GoldCoinIcon size={18} />
+                      <span>{targetPlotMeta.price.toLocaleString()} แต้ม</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || userPoints < targetPlotMeta.price}
+                    onClick={() =>
+                      void callHousingAction(
+                        { action: 'buy_house', plotIndex: targetPlotMeta.plotIndex },
+                        {
+                          icon: targetPlotMeta.icon,
+                          title: `ซื้อ${targetPlotMeta.label} สำเร็จ!`,
+                          desc: 'บ้านหรู Lv.3 พร้อมป้ายชื่อของคุณบนเกาะและห้องขนาด 12×12 ช่องพร้อมแต่งแล้ว!',
+                        }
+                      )
+                    }
+                    className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 hover:brightness-110 disabled:opacity-50 text-slate-950 font-[family-name:var(--font-kanit)] font-black text-sm sm:text-base cursor-pointer shadow-lg transition"
+                  >
+                    {busy
+                      ? 'กำลังโอนกรรมสิทธิ์บ้าน...'
+                      : userPoints >= targetPlotMeta.price
+                        ? `${targetPlotMeta.icon} ซื้อ${targetPlotMeta.label} เลย!`
+                        : (
+                          <span className="inline-flex items-center justify-center gap-1">
+                            <span>ต้องการอีก {(targetPlotMeta.price - userPoints).toLocaleString()}</span>
+                            <GoldCoinIcon size={15} />
+                          </span>
+                        )}
+                  </button>
+                </div>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 w-full max-w-4xl">
               {HOUSE_TIERS.map((t) => (
                 <div
@@ -842,8 +1182,9 @@ export function HouseInteriorModal({
                     <p className="text-xs text-slate-300 mt-1 leading-relaxed">{t.desc}</p>
                   </div>
                   <div className="pt-2 border-t border-white/10">
-                    <div className="text-sm font-black text-amber-300 mb-2">
-                      🪙 {t.cost.toLocaleString()} แต้ม
+                    <div className="inline-flex items-center gap-1.5 text-sm font-black text-amber-300 mb-2">
+                      <GoldCoinIcon size={16} />
+                      <span>{t.cost.toLocaleString()} แต้ม</span>
                     </div>
                     {t.tier === 1 ? (
                       <button
@@ -873,7 +1214,12 @@ export function HouseInteriorModal({
                                 ? `🏡 ซื้อบ้านแปลง #${targetPlotMeta.plotNumber} เลย!`
                                 : `🪵 ซื้อที่ดินแปลง #${targetPlotMeta.plotNumber} สร้างบ้าน!`
                               : '🏡 ซื้อบ้านหลังแรกเลย!'
-                            : `ต้องการอีก ${(t.cost - userPoints).toLocaleString()} 🪙`}
+                            : (
+                              <span className="inline-flex items-center gap-1">
+                                <span>ต้องการอีก {(t.cost - userPoints).toLocaleString()}</span>
+                                <GoldCoinIcon size={14} />
+                              </span>
+                            )}
                       </button>
                     ) : (
                       <div className="text-[11px] font-bold text-slate-400 text-center py-1.5">
@@ -884,9 +1230,92 @@ export function HouseInteriorModal({
                 </div>
               ))}
             </div>
+            )}
           </div>
             );
           })()
+          )
+        ) : isVisiting ? (
+          /* Read-Only Visitor 3D House Tour + House Info Sidebar */
+          <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12">
+            {/* LEFT: Big Immersive 3D Room (Walkable Read-Only) */}
+            <div className="flex-1 lg:col-span-9 relative bg-slate-950 min-h-[300px] flex flex-col">
+              <div ref={canvasHostRef} className="flex-1 w-full h-full cursor-pointer" />
+
+              <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                <div className="pointer-events-auto rounded-xl bg-slate-950/88 border border-sky-400/50 px-3 py-1.5 text-[11px] font-bold text-sky-100">
+                  👀 กด WASD / ลูกศร หรือแตะพื้นเพื่อเดินชมบ้านของ {displayOwnerEmoji} {displayOwnerName}
+                </div>
+              </div>
+            </div>
+
+            {/* RIGHT: Read-Only House Tour Details */}
+            <div className="max-h-[210px] lg:max-h-none lg:col-span-3 bg-slate-900 border-t lg:border-t-0 lg:border-l border-sky-500/30 flex flex-col min-h-0">
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+                <div className="p-3 rounded-2xl bg-gradient-to-br from-sky-950/80 to-slate-800 border border-sky-400/40 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-2xl">{displayOwnerEmoji}</span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-sky-200 truncate">
+                        เจ้าของบ้าน: {displayOwnerName}
+                      </div>
+                      <div className="text-[11px] text-slate-300">
+                        {tierDef.icon} {tierDef.name} • แปลง #{detail.house.plotIndex + 1}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pt-1.5 border-t border-white/10 text-[11px] text-slate-200 flex items-center justify-between">
+                    <span>ธีมห้อง:</span>
+                    <span className="font-extrabold text-amber-200">
+                      {activeThemeDef.icon} {activeThemeDef.name}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-200 flex items-center justify-between">
+                    <span>ขนาดพื้นที่:</span>
+                    <span className="font-extrabold text-sky-200">
+                      {tierDef.gridSize}×{tierDef.gridSize} ช่อง
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold text-sky-200 flex items-center justify-between">
+                    <span>🛋️ เฟอร์นิเจอร์ภายในบ้าน</span>
+                    <span className="text-[10px] text-slate-400">{placements.length} ชิ้น</span>
+                  </div>
+
+                  {placedFurnitureSummary.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700 text-center text-[11px] text-slate-400">
+                      เจ้าของบ้านยังไม่ได้จัดวางเฟอร์นิเจอร์เพิ่มเติม
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 lg:grid-cols-1 gap-1.5">
+                      {placedFurnitureSummary.map((item) => (
+                        <div
+                          key={item.itemId}
+                          className="px-2.5 py-2 rounded-xl bg-slate-800/75 border border-slate-700/90 flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-base shrink-0">{item.icon}</span>
+                            <span className="text-[11px] font-bold text-amber-100 truncate">
+                              {item.name}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-slate-950/80 text-sky-300 shrink-0">
+                            ×{item.count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-700/80 text-[10.5px] font-bold text-slate-300 leading-relaxed">
+                  🔒 โหมดเยี่ยมชม — สามารถเดินดูและชมการตกแต่งได้เต็มที่ เฉพาะเจ้าของบ้านเท่านั้นที่แต่งหรือแก้ไขห้องได้ครับ
+                </div>
+              </div>
+            </div>
+          </div>
         ) : (
           /* Owned 3D Private House Interior + Decorator Panel */
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
@@ -1099,7 +1528,14 @@ export function HouseInteriorModal({
                               }
                               className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-extrabold text-[11px] shrink-0 cursor-pointer"
                             >
-                              {item.cost === 0 ? 'รับฟรี' : `${item.cost} 🪙`}
+                              {item.cost === 0 ? (
+                                'รับฟรี'
+                              ) : (
+                                <span className="inline-flex items-center gap-1">
+                                  <span>{item.cost}</span>
+                                  <GoldCoinIcon size={13} />
+                                </span>
+                              )}
                             </button>
                           </div>
                         );
@@ -1135,9 +1571,18 @@ export function HouseInteriorModal({
                             }
                             className="w-full py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 text-slate-950 font-extrabold text-xs cursor-pointer"
                           >
-                            {userPoints >= nextTierDef.cost
-                              ? `⬆️ อัปเกรดเป็น Lv.${nextTierDef.tier} (${nextTierDef.cost.toLocaleString()} 🪙)`
-                              : `ต้องสะสมอีก ${(nextTierDef.cost - userPoints).toLocaleString()} 🪙`}
+                            {userPoints >= nextTierDef.cost ? (
+                              <span className="inline-flex items-center gap-1">
+                                <span>⬆️ อัปเกรดเป็น Lv.{nextTierDef.tier} ({nextTierDef.cost.toLocaleString()}</span>
+                                <GoldCoinIcon size={13} />
+                                <span>)</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1">
+                                <span>ต้องสะสมอีก {(nextTierDef.cost - userPoints).toLocaleString()}</span>
+                                <GoldCoinIcon size={13} />
+                              </span>
+                            )}
                           </button>
                         </>
                       ) : (
@@ -1180,8 +1625,17 @@ export function HouseInteriorModal({
                                 </div>
                                 <div className="text-[10px] text-slate-400 truncate">{th.desc}</div>
                               </div>
-                              <span className="text-[11px] font-extrabold shrink-0 text-amber-300">
-                                {active ? '✅ ใช้อยู่' : unlocked ? 'ใช้ธีม' : `${th.cost} 🪙`}
+                              <span className="text-[11px] font-extrabold shrink-0 text-amber-300 inline-flex items-center gap-1">
+                                {active ? (
+                                  '✅ ใช้อยู่'
+                                ) : unlocked ? (
+                                  'ใช้ธีม'
+                                ) : (
+                                  <>
+                                    <span>{th.cost}</span>
+                                    <GoldCoinIcon size={13} />
+                                  </>
+                                )}
                               </span>
                             </button>
                           );

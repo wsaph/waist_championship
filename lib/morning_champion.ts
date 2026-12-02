@@ -1,5 +1,4 @@
-export const DAILY_CHECKIN_NORMAL_BONUS = 10;
-export const DAILY_CHECKIN_CHAMPION_BONUS = 15;
+export const DAILY_CHECKIN_STEPS_PER_POINT = 1000;
 
 export interface SeasonStepSnapshotInput {
   userId: number;
@@ -14,9 +13,34 @@ export interface MorningChampionsResult {
 
 export interface DailyCheckinRewardResult {
   earned: number;
+  stepsAt7Am: number;
   isMorningChampion: boolean;
   championStepsAt7Am: number;
   coChampionCount: number;
+}
+
+/**
+ * Reconstructs a participant's cumulative season step count at the 07:00 Bangkok
+ * (00:00 UTC) daily reset boundary by subtracting net steps logged at or after the cutoff.
+ */
+export function computeStepsAt7Am(
+  currentStepCount: number,
+  stepsAddedSinceCutoff: number
+): number {
+  const cur = Number.isFinite(currentStepCount) ? Math.round(currentStepCount) : 0;
+  const added = Number.isFinite(stepsAddedSinceCutoff)
+    ? Math.round(stepsAddedSinceCutoff)
+    : 0;
+  return Math.max(0, cur - added);
+}
+
+/**
+ * Converts cumulative steps at the 07:00 Bangkok cutoff into daily login points:
+ * `Math.floor(stepsAt7Am / 1000)` with no minimum floor and no daily cap.
+ */
+export function computeDailyCheckinPointsFromSteps(stepsAt7Am: number): number {
+  const safeSteps = Number.isFinite(stepsAt7Am) ? Math.max(0, Math.floor(stepsAt7Am)) : 0;
+  return Math.floor(safeSteps / DAILY_CHECKIN_STEPS_PER_POINT);
 }
 
 /**
@@ -33,11 +57,7 @@ export function computeMorningChampionsAt7Am(
   for (const raw of entries) {
     const uid = Number(raw.userId);
     if (!Number.isFinite(uid) || uid <= 0) continue;
-    const cur = Number.isFinite(raw.currentStepCount) ? Math.round(raw.currentStepCount) : 0;
-    const added = Number.isFinite(raw.stepsAddedSinceCutoff)
-      ? Math.round(raw.stepsAddedSinceCutoff)
-      : 0;
-    const stepsAt7Am = Math.max(0, cur - added);
+    const stepsAt7Am = computeStepsAt7Am(raw.currentStepCount, raw.stepsAddedSinceCutoff);
     computed.push({ userId: uid, stepsAt7Am });
     if (stepsAt7Am > maxStepsAt7Am) {
       maxStepsAt7Am = stepsAt7Am;
@@ -64,10 +84,23 @@ export function resolveDailyCheckinReward(
   userId: number,
   entries: readonly SeasonStepSnapshotInput[]
 ): DailyCheckinRewardResult {
+  const targetUid = Number(userId);
+  let userStepsAt7Am = 0;
+
+  for (const raw of entries) {
+    const uid = Number(raw.userId);
+    if (!Number.isFinite(uid) || uid !== targetUid) continue;
+    userStepsAt7Am = computeStepsAt7Am(raw.currentStepCount, raw.stepsAddedSinceCutoff);
+    break;
+  }
+
   const { maxStepsAt7Am, championUserIds } = computeMorningChampionsAt7Am(entries);
-  const isMorningChampion = championUserIds.includes(Number(userId));
+  const isMorningChampion = championUserIds.includes(targetUid);
+  const earned = computeDailyCheckinPointsFromSteps(userStepsAt7Am);
+
   return {
-    earned: isMorningChampion ? DAILY_CHECKIN_CHAMPION_BONUS : DAILY_CHECKIN_NORMAL_BONUS,
+    earned,
+    stepsAt7Am: userStepsAt7Am,
     isMorningChampion,
     championStepsAt7Am: isMorningChampion ? maxStepsAt7Am : 0,
     coChampionCount: isMorningChampion ? championUserIds.length : 0,

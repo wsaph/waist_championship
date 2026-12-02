@@ -20,6 +20,7 @@ import type { IslandObstacle } from '@/engine/physics/island_collision';
 import {
   CONTACT_SHADOW_DEFAULT_Y,
   convertGroupToStylizedToon,
+  createIslandCliffSkirtGeometry,
   createOrganicRock,
   createPaintedWoodTexture,
   createRoundedShoreFoamGeometry,
@@ -28,11 +29,19 @@ import {
   createSoftContactShadowMesh,
   createStylizedToonMaterial,
   getCachedToonMaterial,
+  ISLAND_CLIFF_ROCK_HEX,
+  ISLAND_SEA_LEVEL_Y,
   ISLAND_SNOW_GROUND_HEX,
   ROOF_SNOW_WHITE_HEX,
+  sampleOrganicIslandPerimeterPoints,
   setMaterialOutline,
 } from '@/engine/scene/toon_art_system';
 import { createRoundedBoxGeometry } from '@/engine/scene/procedural_art';
+import {
+  ACTIVE_ISLAND_MARKET_THEME,
+  buildSapporoChristmasMarketZone,
+  type ChristmasMarketAnimationHandle,
+} from '@/engine/entities/sapporo_christmas_market_mesh';
 
 export type CharacterAnimMode = 'idle' | 'run' | 'cheer' | 'spectator';
 
@@ -288,6 +297,7 @@ function getMajinBuckleTexture(): THREE.CanvasTexture | null {
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { ...(tex.userData || {}), isCachedSharedTexture: true };
   cachedMajinBuckleTex = tex;
   return tex;
 }
@@ -8986,6 +8996,7 @@ export function buildFantasyArenaDecor(
   otaruLamps: OtaruLampLightRef[];
   onsenSteamPuffs: OnsenSteamPuffRef[];
   decorObstacles: IslandObstacle[];
+  christmasMarketAnim: ChristmasMarketAnimationHandle | null;
 } {
   const decorGroup = new THREE.Group();
   const balloons: THREE.Group[] = [];
@@ -8995,6 +9006,7 @@ export function buildFantasyArenaDecor(
   const otaruLamps: OtaruLampLightRef[] = [];
   const onsenSteamPuffs: OnsenSteamPuffRef[] = [];
   const decorObstacles: IslandObstacle[] = [];
+  let christmasMarketAnim: ChristmasMarketAnimationHandle | null = null;
 
   const islandCenterX = arenaBounds?.islandCenterX ?? -4.0;
   const islandCenterZ = arenaBounds?.islandCenterZ ?? 0;
@@ -9035,7 +9047,10 @@ export function buildFantasyArenaDecor(
   const sharedRadialGlowTex = new THREE.CanvasTexture(fxGlowCanvas);
   sharedRadialGlowTex.colorSpace = THREE.SRGBColorSpace;
 
-  // 1. Hand-Painted Toon / Ni no Kuni Bright Winter Shoreline, White Wave Foam & Vivid Turquoise Sea (#4cb7e8)
+  // 1. Hand-Painted Toon / Ni no Kuni Bright Winter Shoreline, 2-Tier Sculpted Cliff Skirt, White Wave Foam & Vivid Turquoise Sea (#4cb7e8)
+  const seaLevelY = isRingRoad ? ISLAND_SEA_LEVEL_Y : -0.42;
+  const southBayBulge = isRingRoad ? 3.8 : 0;
+
   if (!isRingRoad) {
     const snowShoreShelf = new THREE.Mesh(
       new THREE.BoxGeometry(islandW + 3.4, 0.76, islandD + 3.4),
@@ -9058,10 +9073,58 @@ export function buildFantasyArenaDecor(
     );
     glacialShelf.position.set(islandCenterX, -0.72, islandCenterZ);
     decorGroup.add(glacialShelf);
+  } else {
+    // 2nd-Tier Sculpted Rocky Cliff Skirt rising ~2.4u above sea level (clearly readable depth from Overview & Street Walk!)
+    const cliffGeo = createIslandCliffSkirtGeometry(islandW, islandD, islandCornerR, {
+      topY: -0.52,
+      bottomY: seaLevelY - 0.85,
+      taperOut: 2.0,
+      southBayBulge,
+    });
+    const cliffMat = getCachedToonMaterial('island_coastal_cliff_rock', {
+      color: ISLAND_CLIFF_ROCK_HEX,
+      emissive: '#223149',
+      emissiveIntensity: 0.14,
+      outline: false,
+    });
+    const cliffMesh = new THREE.Mesh(cliffGeo, cliffMat);
+    cliffMesh.position.set(islandCenterX, 0, islandCenterZ);
+    cliffMesh.receiveShadow = true;
+    cliffMesh.userData.ignoreCameraCollision = true;
+    decorGroup.add(cliffMesh);
+
+    // Clustered organic snow-capped coastal rocks anchored along the cliff waterline (clear of piers & south terrace!)
+    const cliffFootPts = sampleOrganicIslandPerimeterPoints(
+      islandW + 4.0,
+      islandD + 4.0,
+      islandCornerR + 1.8,
+      1.35,
+      { southBayBulge: southBayBulge + 0.6, southEdgeSign: 1 }
+    );
+    const rockStep = Math.max(2, Math.floor(cliffFootPts.length / 26));
+    for (let ri = 0; ri < cliffFootPts.length; ri += rockStep) {
+      const pt = cliffFootPts[ri];
+      const wx = islandCenterX + pt.x;
+      const wz = islandCenterZ + pt.y;
+      // Leave clear ocean passages at West Pier (Z: 1..10), NE Pier (Z: -29..-19), and South Fountain Terrace (|x| < 11, z > 45)
+      if (wx < -74 && wz > 1 && wz < 10) continue;
+      if (wx > 74 && wz > -29 && wz < -19) continue;
+      if (Math.abs(wx) < 11.5 && wz > 45) continue;
+
+      const rSize = 1.45 + (ri % 3) * 0.42;
+      const coastalRock = createOrganicRock(rSize, 700 + ri * 5, {
+        rockColorHex: ri % 2 === 0 ? '#556782' : '#44556e',
+        snowCap: true,
+      });
+      coastalRock.position.set(wx, seaLevelY + 0.18 + (ri % 2) * 0.16, wz);
+      coastalRock.scale.set(1.25, 0.92, 1.15);
+      coastalRock.userData.ignoreCameraCollision = true;
+      decorGroup.add(coastalRock);
+    }
   }
 
-  // Soft white snow-foam shoreline wave rings (#f4f9ff) hugging the coast (organic curved contour in Ring-Road mode, no outline)
-  const foamExpands = isRingRoad ? [2.2, 5.2, 8.8] : [1.9, 4.4, 7.2];
+  // Soft white snow-foam shoreline wave rings (#f4f9ff) hugging the coast cliff base (no outline)
+  const foamExpands = isRingRoad ? [3.6, 6.8, 10.6] : [1.9, 4.4, 7.2];
   foamExpands.forEach((expand, fi) => {
     const foamMat = new THREE.MeshBasicMaterial({
       color: fi === 0 ? 0xffffff : fi === 1 ? 0xe8f7ff : 0xc4ecff,
@@ -9071,13 +9134,14 @@ export function buildFantasyArenaDecor(
     });
     setMaterialOutline(foamMat, false);
     const foamGeo = isRingRoad
-      ? createRoundedShoreFoamGeometry(islandW, islandD, islandCornerR, expand)
+      ? createRoundedShoreFoamGeometry(islandW, islandD, islandCornerR, expand, southBayBulge)
       : new THREE.PlaneGeometry(islandW + expand * 2, islandD + expand * 2);
     const foamPlane = new THREE.Mesh(foamGeo, foamMat);
     if (!isRingRoad) {
       foamPlane.rotation.x = -Math.PI / 2;
     }
-    foamPlane.position.set(islandCenterX, -0.34 - fi * 0.025, islandCenterZ);
+    foamPlane.position.set(islandCenterX, seaLevelY + 0.08 - fi * 0.025, islandCenterZ);
+    foamPlane.userData.ignoreCameraCollision = true;
     decorGroup.add(foamPlane);
     foamRings.push(foamPlane);
   });
@@ -9122,8 +9186,9 @@ export function buildFantasyArenaDecor(
   });
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.set(islandCenterX, -0.42, islandCenterZ);
+  oceanMesh.position.set(islandCenterX, seaLevelY, islandCenterZ);
   oceanMesh.receiveShadow = true;
+  oceanMesh.userData.ignoreCameraCollision = true;
   decorGroup.add(oceanMesh);
 
   // Helper: Organic Scalloped Snow Pine Tree (sin(angle * 7) wavy spruce tiers, pastel #4f8f7b / #62a38d, shared cached geometry)
@@ -9269,6 +9334,7 @@ export function buildFantasyArenaDecor(
 
     g.add(plinth, pole, collar, glassHousing, hood, snowHat, glowSprite);
     g.position.set(x, 0, z);
+    g.userData.ignoreCameraCollision = true;
     decorGroup.add(g);
     otaruLamps.push({ glowSprite, bulbMat });
   };
@@ -9304,6 +9370,7 @@ export function buildFantasyArenaDecor(
 
     domeGroup.add(igloo, innerFlame, glowSprite);
     domeGroup.position.set(x, 0.02, z);
+    domeGroup.userData.ignoreCameraCollision = true;
     decorGroup.add(domeGroup);
     otaruLamps.push({ glowSprite, bulbMat, isSnowCandle: true });
   };
@@ -9475,21 +9542,32 @@ export function buildFantasyArenaDecor(
     decorGroup.add(lhIsland);
   }
 
-  // Offshore NE Snow Pine Islet (+94, -52 in Ring-Road mode)
+  // Offshore NE Snow Pine Islet (+94, -52 in Ring-Road mode) + SW & SE Bay Framing Islets
   {
+    const cliffRockMat = getCachedToonMaterial('island_coastal_cliff_rock', {
+      color: ISLAND_CLIFF_ROCK_HEX,
+      emissive: '#223149',
+      emissiveIntensity: 0.14,
+      outline: false,
+    });
     const snowAtoll = new THREE.Group();
-    const atollBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(isRingRoad ? 7.8 : 4.8, isRingRoad ? 10.6 : 6.5, isRingRoad ? 1.85 : 1.25, 16),
-      lhHillSnowMat
-    );
-    atollBase.position.y = isRingRoad ? 0.45 : 0.25;
-    snowAtoll.add(atollBase);
-
     if (isRingRoad) {
+      const cliffSkirt = new THREE.Mesh(
+        new THREE.CylinderGeometry(8.6, 11.4, 2.35, 16),
+        cliffRockMat
+      );
+      cliffSkirt.position.y = 0.72;
+      const atollBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(7.9, 9.2, 0.92, 16),
+        lhHillSnowMat
+      );
+      atollBase.position.y = 2.18;
+      snowAtoll.add(cliffSkirt, atollBase);
+
       for (let ri = 0; ri < 7; ri++) {
         const a = (ri / 7) * Math.PI * 2;
-        const rRock = createOrganicRock(1.1 + (ri % 3) * 0.3, 510 + ri * 9, { snowCap: true });
-        rRock.position.set(Math.cos(a) * 8.6, 0.1, Math.sin(a) * 8.2);
+        const rRock = createOrganicRock(1.15 + (ri % 3) * 0.3, 510 + ri * 9, { snowCap: true });
+        rRock.position.set(Math.cos(a) * 9.8, 0.22, Math.sin(a) * 9.4);
         snowAtoll.add(rRock);
       }
       [
@@ -9499,32 +9577,87 @@ export function buildFantasyArenaDecor(
         [-0.4, 0.2, 8.4, 604],
       ].forEach(([px, pz, ph, pSeed]) => {
         const p = createScallopedSnowPine(ph, pSeed);
-        p.position.set(px, 1.25, pz);
+        p.position.set(px, 2.55, pz);
         const cr = p.userData.crown as THREE.Group | undefined;
         if (cr) palmCrowns.push(cr);
         snowAtoll.add(p);
       });
-      snowAtoll.position.set(94.0, -0.42, -52.0);
+      snowAtoll.position.set(94.0, seaLevelY, -52.0);
+      snowAtoll.userData.ignoreCameraCollision = true;
     } else {
+      const atollBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.8, 6.5, 1.25, 16),
+        lhHillSnowMat
+      );
+      atollBase.position.y = 0.25;
+      snowAtoll.add(atollBase);
       const p1 = buildHokkaidoPineTree(-0.2, 0.15, 0.95);
       p1.position.set(-1.5, 0.72, 0.4);
       const p2 = buildHokkaidoPineTree(0.25, -0.15, 0.8);
       p2.position.set(1.6, 0.72, -0.6);
       snowAtoll.add(p1, p2);
-      snowAtoll.position.set(islandCenterX + islandW / 2 + 12, -0.4, -(islandD / 2 + 17));
+      snowAtoll.position.set(islandCenterX + islandW / 2 + 12, seaLevelY, -(islandD / 2 + 17));
     }
     decorGroup.add(snowAtoll);
+
+    // SW & SE Offshore Framing Bay Islets (mirroring concept artwork framing corners with tiny cozy gazebos & pines)
+    if (isRingRoad) {
+      const bayWoodMat = getCachedToonMaterial('bay_islet_gazebo_wood', { color: '#78350f', outline: false });
+      const bayRoofMat = getCachedToonMaterial('bay_islet_gazebo_roof', { color: '#9a5b2d', outline: false });
+      const bayIsletSpecs: ReadonlyArray<{ x: number; z: number; seed: number; gazeboX: number; gazeboZ: number }> = [
+        { x: -102.0, z: 62.0, seed: 820, gazeboX: 5.2, gazeboZ: -3.8 },
+        { x: 102.0, z: 60.0, seed: 850, gazeboX: -5.2, gazeboZ: -3.6 },
+      ];
+      bayIsletSpecs.forEach((spec) => {
+        const bayGroup = new THREE.Group();
+        const skirt = new THREE.Mesh(new THREE.CylinderGeometry(11.5, 14.8, 2.4, 14), cliffRockMat);
+        skirt.position.y = 0.75;
+        const snowCap = new THREE.Mesh(new THREE.CylinderGeometry(10.8, 12.2, 0.95, 14), lhHillSnowMat);
+        snowCap.position.y = 2.22;
+        bayGroup.add(skirt, snowCap);
+
+        // 5 Snow Pines tucked behind the tiny gazebo
+        const sign = spec.x < 0 ? -1 : 1;
+        [
+          [sign * 4.2, 3.8, 11.2, 1],
+          [sign * 1.4, 5.4, 9.6, 2],
+          [sign * 6.5, -0.4, 10.4, 3],
+          [sign * -1.8, 4.6, 8.8, 4],
+          [sign * 4.8, -3.5, 8.2, 5],
+        ].forEach(([px, pz, ph, sOff]) => {
+          const p = createScallopedSnowPine(ph, spec.seed + sOff * 7);
+          p.position.set(px, 2.6, pz);
+          bayGroup.add(p);
+        });
+
+        // Tiny scenic winter gazebo perched near the bay edge
+        const miniGaz = new THREE.Group();
+        const gPost = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 2.6, 6), bayWoodMat);
+        gPost.position.y = 1.3;
+        const gRoof = new THREE.Mesh(new THREE.ConeGeometry(2.35, 1.15, 6), bayRoofMat);
+        gRoof.position.y = 2.85;
+        const gSnow = new THREE.Mesh(new THREE.ConeGeometry(2.2, 0.65, 6), snowCapMat);
+        gSnow.position.y = 3.16;
+        miniGaz.add(gPost, gRoof, gSnow);
+        miniGaz.position.set(spec.gazeboX, 2.65, spec.gazeboZ);
+        bayGroup.add(miniGaz);
+
+        bayGroup.position.set(spec.x, seaLevelY, spec.z);
+        bayGroup.userData.ignoreCameraCollision = true;
+        decorGroup.add(bayGroup);
+      });
+    }
   }
 
   // 2B. Okhotsk Floating Drift Ice (Ryuhyo แผ่นน้ำแข็งลอยทะเล) & Garinko-go Icebreaker Cruiser
-  const seaSideZ = islandD / 2 + 13;
+  const seaSideZ = islandD / 2 + 15;
   const driftIceSpecs: [number, number, number, number][] = [
-    [islandCenterX - islandW / 2 - 11, -seaSideZ * 0.35, 3.6, 0.2],
-    [islandCenterX - islandW / 2 - 15, seaSideZ * 0.48, 2.8, 1.1],
-    [islandCenterX + islandW / 2 + 11, -seaSideZ * 0.25, 3.4, 0.8],
-    [islandCenterX + islandW / 2 + 14.5, seaSideZ * 0.42, 4.1, -0.5],
-    [-halfLen * 0.35, seaSideZ + 3.5, 3.2, 0.4],
-    [halfLen * 0.42, -(seaSideZ + 3.5), 3.7, -0.9],
+    [islandCenterX - islandW / 2 - 14, -seaSideZ * 0.45, 3.6, 0.2],
+    [islandCenterX - islandW / 2 - 18, seaSideZ * 0.48, 2.8, 1.1],
+    [islandCenterX + islandW / 2 + 14, -seaSideZ * 0.08, 3.4, 0.8],
+    [islandCenterX + islandW / 2 + 17.5, seaSideZ * 0.42, 4.1, -0.5],
+    [-halfLen * 0.85, seaSideZ + 3.5, 3.2, 0.4],
+    [halfLen * 0.82, -(seaSideZ + 3.5), 3.7, -0.9],
   ];
   driftIceSpecs.forEach(([ix, iz, rad, rotY], idx) => {
     const floe = new THREE.Group();
@@ -9558,16 +9691,17 @@ export function buildFantasyArenaDecor(
       floe.add(seal);
     }
 
-    floe.position.set(ix, -0.35, iz);
+    floe.position.set(ix, seaLevelY + 0.06, iz);
     floe.rotation.y = rotY;
+    floe.userData.ignoreCameraCollision = true;
     decorGroup.add(floe);
     floatingIslands.push(floe);
   });
 
   // Iconic Red-and-White Hokkaido Drift-Ice Sightseeing Icebreaker Cruiser (เรือตัดน้ำแข็งฮอกไกโด)
   [
-    [islandCenterX - islandW / 2 - 14.5, -0.35, islandD * 0.22, 0.42],
-    [8, -0.35, -seaSideZ - 4.5, 0.12],
+    [islandCenterX - islandW / 2 - 18.5, seaLevelY + 0.06, islandD * 0.32, 0.42],
+    [8, seaLevelY + 0.06, -seaSideZ - 5.5, 0.12],
   ].forEach(([bx, by, bz, rotY]) => {
     const cruiser = new THREE.Group();
     const hull = new THREE.Mesh(
@@ -9594,6 +9728,7 @@ export function buildFantasyArenaDecor(
     cruiser.add(hull, cabin, bridgeWin, funnel);
     cruiser.position.set(bx, by, bz);
     cruiser.rotation.y = rotY;
+    cruiser.userData.ignoreCameraCollision = true;
     decorGroup.add(cruiser);
     floatingIslands.push(cruiser);
   });
@@ -9649,19 +9784,19 @@ export function buildFantasyArenaDecor(
   const spanHalfW = Math.max(18, islandW / 2 - 6.5);
 
   if (isRingRoad) {
-    // Dense 3-Size Hero Forest Clusters (9.0–14.5u tall snow pines) framing the village, Onsen, Market & island perimeter
+    // Dense 3-Size Hero Forest Clusters (9.0–14.5u tall snow pines) framing the village, Onsen, Market, NE Cliff Villas & island perimeter
+    // All trees keep clear of West Pier (Z: 2..9), NE Pier (Z: -28..-20), South Fountain Bay (|x|<16, z>26) & all landmarks!
     const ringPineGroves: ReadonlyArray<[number, number, number]> = [
-      // West backdrop forest wall behind Sapporo Food Market (-74..-78)
+      // West backdrop forest wall behind Sapporo Food Market (leaving clear lane to West Pier at Z = +5.5)
       [-74.5, -12.5, 13.8],
       [-77.5, -6.0, 11.4],
-      [-75.0, 0.5, 14.2],
-      [-77.2, 6.8, 10.6],
-      [-74.2, 12.2, 12.8],
+      [-75.5, -0.5, 14.0],
+      [-74.8, 12.2, 12.6],
       [-72.0, -16.5, 9.8],
       // NW forest cluster between Food Market & Lighthouse Hill
       [-67.0, -17.5, 11.8],
       [-73.5, -23.0, 13.6],
-      [-62.5, -16.0, 9.4],
+      [-62.5, -18.8, 9.8],
       [-68.5, -24.5, 10.8],
       [-58.0, -20.5, 12.2],
       // North-West dense woodland between Lighthouse Hill (-65.5,-39.5) & 2-Tier Onsen (-33,-37.5)
@@ -9677,7 +9812,7 @@ export function buildFantasyArenaDecor(
       [-26.5, -49.2, 14.0],
       [-21.5, -46.5, 10.6],
       [-23.0, -41.5, 9.2],
-      // Dynamic dense forest curtain directly behind the North Village row (hugging northEdgeZ)
+      // Dynamic dense forest curtain directly behind the staggered North Village row (hugging northEdgeZ)
       [-15.5, northEdgeZ, 13.6],
       [-11.0, northEdgeZ + 2.4, 10.4],
       [-5.5, northEdgeZ - 0.5, 14.4],
@@ -9689,40 +9824,39 @@ export function buildFantasyArenaDecor(
       [37.5, northEdgeZ - 0.5, 13.5],
       [44.5, northEdgeZ + 2.0, 10.2],
       [51.5, northEdgeZ - 0.4, 14.0],
-      [58.5, northEdgeZ + 2.2, 11.8],
-      // NE corner forest cluster wrapping behind NE Honey-Mustard Alpine Chalet (+69, -32.5)
-      [64.0, -43.5, 13.8],
-      [71.5, -42.0, 11.8],
-      [76.5, -35.5, 12.6],
-      [77.0, -27.5, 10.4],
-      [62.0, -24.0, 9.6],
-      // SW forest cluster wrapping behind Pet Café (-50.5, +30.5) & Food Market
-      [-64.0, 14.5, 13.2],
-      [-60.5, 22.5, 11.2],
-      [-66.0, 24.5, 14.0],
-      [-55.5, 41.5, 10.4],
-      [-47.5, 42.5, 12.2],
-      [-59.0, 44.5, 12.8],
-      // South coastal woodland backdrop behind Fortune, Quest, Fountain & 4 South Luxury Houses (+6.5..+47.0, +35.5)
-      [-41.5, 44.5, 13.4],
-      [-31.0, 45.8, 10.6],
-      [-21.0, 45.2, 11.8],
-      [-13.5, 47.8, 9.8],
-      [11.5, 45.8, 12.2],
-      [21.5, 47.2, 10.4],
-      [45.5, 45.2, 13.6],
-      [52.5, 45.2, 10.8],
-      // SE forest cluster east of 4 South Luxury Houses & SE edge behind Taekwondo
-      [56.5, 28.0, 12.4],
-      [41.0, 46.5, 11.4],
-      [54.5, 41.8, 10.2],
+      [57.5, northEdgeZ + 1.8, 11.8],
+      // NE Cliff Villa Quarter forest backdrop framing Nordic Tower (+65,-42.0) & Alpine Conservatory (+71.0,-28.4)
+      [58.0, -49.2, 13.6],
+      [66.5, -50.2, 12.4],
+      [73.8, -44.2, 13.4],
+      [77.5, -36.5, 11.4],
+      [57.8, -32.2, 9.6],
+      // SW forest cluster wrapping behind Pet Café (-46.5, +30.5) & expanded Christmas Market
+      [-59.5, 17.6, 12.6],
+      [-59.5, 23.0, 11.4],
+      [-66.5, 25.5, 13.8],
+      [-52.0, 42.5, 11.8],
+      [-44.5, 44.0, 13.0],
+      [-61.0, 44.0, 10.6],
+      // South coastal woodland flanking SW/SE wings (leaving South Semi-Circular Fountain Bay |x|<15 open!)
+      [-37.5, 45.2, 12.8],
+      [-31.5, 47.0, 10.6],
+      [-17.5, 47.2, 11.4],
+      [17.5, 47.2, 11.6],
+      [31.5, 46.8, 10.8],
+      [39.5, 45.8, 13.2],
+      [48.5, 44.8, 11.8],
+      // SE forest cluster framing Ryokan (+40, +34.5) & Taekwondo (+67.5, +15.5)
+      [52.5, 27.5, 11.8],
+      [53.0, 42.5, 10.4],
       [70.0, 29.0, 14.0],
-      [65.0, 33.5, 11.0],
-      [74.5, 24.5, 9.6],
+      [65.0, 34.0, 11.2],
+      [75.0, 24.5, 9.8],
     ];
     ringPineGroves.forEach(([px, pz, pHeight], pineIdx) => {
       const pine = createScallopedSnowPine(pHeight, 100 + pineIdx * 3);
       pine.position.set(px, 0, pz);
+      pine.userData.ignoreCameraCollision = true;
       const crown = pine.userData.crown as THREE.Group | undefined;
       if (crown) palmCrowns.push(crown);
       decorGroup.add(pine);
@@ -9736,7 +9870,7 @@ export function buildFantasyArenaDecor(
       });
     });
 
-    // Subtle low rolling snow-drift swells in open perimeter meadows for sculptural winter topography
+    // Subtle low rolling snow-drift swells in open perimeter meadows (zero overlap with houses/plazas!)
     const driftMoundMat = getCachedToonMaterial('island_snow_drift_mound', {
       color: ISLAND_SNOW_GROUND_HEX,
       emissive: '#f0f7ff',
@@ -9746,11 +9880,9 @@ export function buildFantasyArenaDecor(
     const driftSpecs: ReadonlyArray<[number, number, number, number, number]> = [
       [-60.0, -21.0, 7.5, 0.42, 5.2],
       [-49.0, -43.0, 6.8, 0.38, 5.0],
-      [-55.0, 24.0, 8.2, 0.42, 6.0],
-      [-26.0, 45.5, 7.4, 0.36, 4.5],
-      [15.0, 46.0, 8.0, 0.38, 4.6],
-      [44.0, 35.5, 7.2, 0.4, 5.4],
-      [68.0, -34.0, 7.0, 0.38, 5.2],
+      [-55.5, 22.0, 7.2, 0.4, 5.2],
+      [-32.0, 46.5, 6.8, 0.34, 4.2],
+      [33.0, 46.5, 6.8, 0.34, 4.2],
       [70.0, 28.5, 6.8, 0.36, 5.0],
     ];
     driftSpecs.forEach(([dx, dz, rx, ry, rz]) => {
@@ -9758,6 +9890,7 @@ export function buildFantasyArenaDecor(
       mound.scale.set(rx, ry, rz);
       mound.position.set(dx, -ry * 0.25, dz);
       mound.receiveShadow = true;
+      mound.userData.ignoreCameraCollision = true;
       decorGroup.add(mound);
     });
   } else {
@@ -9803,7 +9936,7 @@ export function buildFantasyArenaDecor(
     ? [
         [-27.5, -12.0, 0.45, 1.15],
         [27.0, -12.5, -0.35, 1.15],
-        [-3.5, 24.5, Math.PI, 1.05],
+        [-11.5, 22.8, 0.32, 1.05],
       ]
     : [
         [tStartX - (isPlazaLayout ? 1.4 : 2.6), -(trackWidth / 2 + (isPlazaLayout ? 2.2 : 2.8)), 0.45, 1.05],
@@ -9825,13 +9958,14 @@ export function buildFantasyArenaDecor(
     });
   });
 
-  // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม)
+  // Otaru Snow Light Path (ทางเดินตะเกียงก๊าซวินเทจคลองโอตารุ & โคมหิมะเทียนหอม — decluttered in Ring-Road mode!)
   const lampRowZ = isPlazaLayout
     ? trackWidth / 2 + 1.55
     : trackWidth / 2 + 3.8 + Math.max(0, specRows - 1) * 1.5;
   const lampSpan = tEndX - tStartX;
+  const lampRatios = isRingRoad ? [0.16, 0.84] : [0.14, 0.38, 0.64, 0.88];
   [-1, 1].forEach((zSide) => {
-    [0.14, 0.38, 0.64, 0.88].forEach((ratio, li) => {
+    lampRatios.forEach((ratio, li) => {
       const lx = tStartX + lampSpan * ratio;
       buildOtaruGasLamp(lx, zSide * lampRowZ, isPlazaLayout ? 0.94 : 0.96);
       buildSnowCandleDome(
@@ -9841,12 +9975,29 @@ export function buildFantasyArenaDecor(
     });
   });
 
-  // 5. ตลาดซัปโปโร & ตรอกราเม็งสายตบะแตก (Hero Scale 24.0 x 19.0, rotY: +0.12 ในโหมด Ring-Road)
-  const foodZoneGroup = new THREE.Group();
-  foodZoneGroup.position.set(foodCenter.x, 0, foodCenter.z);
-  foodZoneGroup.rotation.y = isRingRoad ? 0.12 : isPlazaLayout ? -0.26 : 0;
+  // 5. โซนตลาดซัปโปโรฝั่งตะวันตก (สลับธีมตามฤดูกาลได้ง่ายผ่าน ACTIVE_ISLAND_MARKET_THEME)
   const cedarDarkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.85 });
   const cedarWarmMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.78 });
+  const foodZoneRotY = isRingRoad ? 0.12 : isPlazaLayout ? -0.26 : 0;
+
+  if (ACTIVE_ISLAND_MARKET_THEME === 'sapporo_christmas_fusion') {
+    const christmasMarket = buildSapporoChristmasMarketZone({
+      foodCenter,
+      rotY: foodZoneRotY,
+      isRingRoad,
+      isPlazaLayout,
+      trackWidth,
+      sharedRadialGlowTex,
+    });
+    decorGroup.add(christmasMarket.group);
+    decorObstacles.push(...christmasMarket.obstacles);
+    otaruLamps.push(...christmasMarket.lamps);
+    onsenSteamPuffs.push(...christmasMarket.steamPuffs);
+    christmasMarketAnim = christmasMarket.animation;
+  } else {
+  const foodZoneGroup = new THREE.Group();
+  foodZoneGroup.position.set(foodCenter.x, 0, foodCenter.z);
+  foodZoneGroup.rotation.y = foodZoneRotY;
   const deckTrimMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.82 });
 
   const foodDeckW = isRingRoad ? 24.0 : isPlazaLayout ? 13.6 : 14.8;
@@ -10128,6 +10279,7 @@ export function buildFantasyArenaDecor(
   });
 
   decorGroup.add(foodZoneGroup);
+  }
 
   // Hokkaido Start Line Signpost
   const signPost = new THREE.Group();
@@ -10535,14 +10687,14 @@ export function buildFantasyArenaDecor(
   };
 
   if (isRingRoad) {
-    // 6 Coastal Rest Gazebos distributed along South & SW curved shore (clear of Hero Plazas & Forest Clusters)
+    // 6 Balanced Coastal Rest Gazebos distributed across SW, South Bay wings, SE, and East Ocean Outlook — all facing radially out toward the ocean!
     const coastalGazebos: ReadonlyArray<[number, number, number]> = [
-      [-69.0, 17.5, 1.15],
-      [-62.5, 35.0, 0.72],
-      [-38.0, 48.5, 0.24],
-      [-4.0, 49.5, 0.0],
-      [36.5, 48.5, -0.22],
-      [58.5, 37.5, -0.62],
+      [-66.5, 17.5, -1.25],
+      [-58.0, 37.5, -0.65],
+      [-24.0, 46.5, -0.18],
+      [24.0, 46.5, 0.18],
+      [58.0, 36.5, 0.62],
+      [76.5, 0.0, 1.57],
     ];
     coastalGazebos.forEach(([gx, gz, gRot], gi) => {
       const [colA, colB] = skiPalette[gi % skiPalette.length];
@@ -10943,6 +11095,7 @@ export function buildFantasyArenaDecor(
     otaruLamps,
     onsenSteamPuffs,
     decorObstacles,
+    christmasMarketAnim,
   };
 }
 

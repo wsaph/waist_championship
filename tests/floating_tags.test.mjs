@@ -13,6 +13,7 @@ import {
   shouldShowFullPlayerTag,
   shouldShowTrackTokenTag,
 } from '../src/engine/scene/floating_tag_utils.ts';
+import { createIslandTagLayoutManager } from '../src/engine/scene/tag_layout_manager.ts';
 
 function makeMockElement(tag = 'div') {
   const props = new Map();
@@ -302,4 +303,56 @@ test('Landmark, sports zone, and vacant house tags use short concise labels with
       globalThis.document = prevDoc;
     }
   }
+});
+
+test('TagLayoutManager Street-Level horizon culling hides far tags behind distant buildings while preserving near, me, and sports_live tags', () => {
+  const layout = createIslandTagLayoutManager();
+  const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.1, 300);
+  camera.position.set(0.4, 6.2, 10.5);
+  camera.lookAt(0.4, 1.55, 0);
+  camera.updateMatrixWorld();
+  camera.updateProjectionMatrix();
+
+  const walkerPos = new THREE.Vector3(0, 0, 0);
+
+  const makeTag = () => {
+    const el = makeMockElement('div');
+    el.classList = { toggle() {} };
+    return el;
+  };
+
+  const meTag = makeTag();
+  const nearPlayerTag = makeTag();
+  const farPlayerTag = makeTag();
+  const farVacantTag = makeTag();
+  const farLiveSportTag = makeTag();
+
+  layout.beginFrame({
+    camera,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    headerBottom: 56,
+    cameraMode: 'follow',
+    walkerPos,
+    isStreetLevel: true,
+  });
+
+  // Self tag right at walker -> visible
+  layout.submit({ el: meTag, worldX: 0, worldY: 2.4, worldZ: 0, category: 'me' });
+  // Nearby friend (16u from camera) -> visible
+  layout.submit({ el: nearPlayerTag, worldX: -2, worldY: 2.2, worldZ: -5, category: 'player' });
+  // Distant player across the island (~60u from camera > 44u cutoff) -> hidden
+  layout.submit({ el: farPlayerTag, worldX: 2, worldY: 2.2, worldZ: -50, category: 'player' });
+  // Distant vacant plot (~42u from camera > 32u cutoff) -> hidden
+  layout.submit({ el: farVacantTag, worldX: -3, worldY: 3.0, worldZ: -32, category: 'vacant_house' });
+  // Distant live sports match (~68u away) -> never culled
+  layout.submit({ el: farLiveSportTag, worldX: 4, worldY: 4.0, worldZ: -58, category: 'sports_live' });
+
+  layout.resolveAndApply();
+
+  assert.equal(meTag.style.opacity, '1.00');
+  assert.ok(parseFloat(nearPlayerTag.style.opacity) > 0.8, 'Nearby player tag must stay visible');
+  assert.equal(farPlayerTag.style.opacity, '0', 'Distant player tag > 44u must be hidden in street-level view');
+  assert.equal(farVacantTag.style.opacity, '0', 'Distant vacant house > 32u must be hidden in street-level view');
+  assert.ok(parseFloat(farLiveSportTag.style.opacity) > 0, 'Live sports tag must never be distance-culled');
 });

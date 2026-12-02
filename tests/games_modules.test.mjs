@@ -321,7 +321,7 @@ test('ensureGameSchemas migrates all 6 game tables and user columns idempotently
   assert.equal(bankRow.rows.length, 1);
 });
 
-test('createIslandGameZonesController mounts 4 3D Sports Plaza zones, renders live actors, and disposes cleanly', () => {
+test('createIslandGameZonesController mounts 4 3D Sports Plaza zones, updates live status tags without fake actor meshes, and disposes cleanly', () => {
   const scene = new THREE.Scene();
   const labelsContainer = makeMockElement('div');
   const liveLobbies = new Map();
@@ -403,7 +403,15 @@ test('createIslandGameZonesController mounts 4 3D Sports Plaza zones, renders li
   );
 
   assert.equal(proximities.soccer, true);
-  assert.equal(labelsContainer.children.length, 6); // 4 zone tags + 2 live soccer player tags!
+  assert.equal(labelsContainer.children.length, 4); // 4 zone tags only (no fake looping showcase actor tags)
+  const soccerLiveTag = labelsContainer.children.find((el) =>
+    String(el.innerHTML).includes('ฟุตบอล 2:1')
+  );
+  assert.ok(soccerLiveTag, 'Soccer zone tag should display live score 2:1 while started');
+  assert.ok(
+    !String(soccerLiveTag.innerHTML).includes('คลิกดู'),
+    'Soccer zone tag must not advertise click-to-watch'
+  );
 
   controller.disposeAll();
   assert.equal(labelsContainer.children.length, 0);

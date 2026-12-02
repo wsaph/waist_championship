@@ -7,12 +7,14 @@ import {
   CONTRACT_BOARD_SLUG,
   CONTRACT_MAX_STAKE,
   CONTRACT_MIN_STAKE,
+  computeSeesawTiltDeg,
+  formatCountdownTh,
   isContractPerformerName,
-  simulateContractBetPayout,
+  simulateContractBetPayoutFromPools,
   type BetSide,
   type ContractBoardView,
 } from '@/lib/contract_board';
-import { formatCountdownTh } from '@/lib/quest_board';
+import { CoinText, GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export interface ContractBoardModalUser {
   id: number;
@@ -25,6 +27,10 @@ export interface ContractBoardModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentUser: ContractBoardModalUser | null;
+  initialBoard?: ContractBoardView | null;
+  isDailyNotice?: boolean;
+  isMutedForever?: boolean;
+  onToggleMuteForever?: (muted: boolean) => void;
   syncVersion?: number;
   onPointsUpdated?: (nextPoints: number) => void;
   onBroadcastSync?: () => void;
@@ -38,6 +44,10 @@ export function ContractBoardModal({
   isOpen,
   onClose,
   currentUser,
+  initialBoard = null,
+  isDailyNotice = false,
+  isMutedForever = false,
+  onToggleMuteForever,
   syncVersion = 0,
   onPointsUpdated,
   onBroadcastSync,
@@ -45,7 +55,7 @@ export function ContractBoardModal({
 }: ContractBoardModalProps) {
   const [zoomIndex, setZoomIndex] = useState<number>(0);
   const [mobileTab, setMobileTab] = useState<'contract' | 'bet'>('contract');
-  const [board, setBoard] = useState<ContractBoardView | null>(null);
+  const [board, setBoard] = useState<ContractBoardView | null>(initialBoard);
   const [loading, setLoading] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -54,13 +64,22 @@ export function ContractBoardModal({
   const [proofText, setProofText] = useState<string>('');
   const [voteComment, setVoteComment] = useState<string>('');
 
+  useEffect(() => {
+    if (initialBoard) {
+      setBoard(initialBoard);
+    }
+  }, [initialBoard]);
+
   const fetchBoard = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/contract-board?slug=${encodeURIComponent(CONTRACT_BOARD_SLUG)}`,
-        { cache: 'no-store' }
-      );
+      const qs = new URLSearchParams({ slug: CONTRACT_BOARD_SLUG });
+      if (currentUser && currentUser.id > 0) {
+        qs.set('viewerId', String(currentUser.id));
+      }
+      const res = await sessionFetch(`/api/contract-board?${qs.toString()}`, {
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.board) {
@@ -72,7 +91,7 @@ export function ContractBoardModal({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -113,14 +132,18 @@ export function ContractBoardModal({
   const mySuccessBet = useMemo(
     () =>
       currentUser && board
-        ? board.bets.find((b) => b.userId === currentUser.id && b.side === 'success') ?? null
+        ? (board.myBets ?? board.bets).find(
+            (b) => b.userId === currentUser.id && b.side === 'success'
+          ) ?? null
         : null,
     [board, currentUser]
   );
   const myFailBet = useMemo(
     () =>
       currentUser && board
-        ? board.bets.find((b) => b.userId === currentUser.id && b.side === 'fail') ?? null
+        ? (board.myBets ?? board.bets).find(
+            (b) => b.userId === currentUser.id && b.side === 'fail'
+          ) ?? null
         : null,
     [board, currentUser]
   );
@@ -133,13 +156,15 @@ export function ContractBoardModal({
   const previewStake = Math.floor(Number(betAmt) || 0);
   const simResult = useMemo(() => {
     if (!board || !currentUser || previewStake <= 0) return null;
-    return simulateContractBetPayout(
-      board.bets.map((b) => ({ userId: b.userId, side: b.side, amount: b.amount })),
-      currentUser.id,
-      effectiveBetSide,
-      previewStake
-    );
-  }, [board, currentUser, effectiveBetSide, previewStake]);
+    return simulateContractBetPayoutFromPools({
+      successBetPool: board.successBetPool,
+      failBetPool: board.failBetPool,
+      myExistingSideAmount: myExistingOnSelectedSide?.amount ?? 0,
+      side: effectiveBetSide,
+      addAmount: previewStake,
+      userId: currentUser.id,
+    });
+  }, [board, currentUser, myExistingOnSelectedSide, effectiveBetSide, previewStake]);
 
   const myVote = useMemo(
     () =>
@@ -198,10 +223,14 @@ export function ContractBoardModal({
 
   const zoom = ZOOM_STEPS[zoomIndex] ?? 1;
   const isZoomed = zoom > 1;
-  const successPct =
-    board && board.totalBetPool > 0
-      ? Math.round((board.successBetPool / board.totalBetPool) * 100)
-      : 50;
+  const successPool = board?.successBetPool ?? 0;
+  const failPool = board?.failBetPool ?? 0;
+  const totalPool = board?.totalBetPool ?? 0;
+  const { tiltDeg, netDiff, heavierSide } = computeSeesawTiltDeg(successPool, failPool, 15);
+  const leftCoinStacks =
+    successPool <= 0 ? 0 : Math.min(5, Math.max(1, Math.ceil((successPool / Math.max(1, totalPool)) * 5)));
+  const rightCoinStacks =
+    failPool <= 0 ? 0 : Math.min(5, Math.max(1, Math.ceil((failPool / Math.max(1, totalPool)) * 5)));
   const totalVotes = (board?.passVoteCount ?? 0) + (board?.failVoteCount ?? 0);
   const canFriendResolvePass = Boolean(
     board &&
@@ -237,9 +266,16 @@ export function ContractBoardModal({
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-lg sm:text-xl shrink-0">📋</span>
             <div className="min-w-0">
-              <h2 className="font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base text-amber-100 truncate">
-                บอร์ดสัญญาพิเศษ • {board?.title || 'สัญญาตกลงให้รางวัลในการลดน้ำหนัก'}
-              </h2>
+              <div className="flex items-center gap-1.5 min-w-0">
+                {isDailyNotice && (
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-300 text-amber-950 text-[10px] font-black border border-amber-800">
+                    📢 ประกาศประจำวัน
+                  </span>
+                )}
+                <h2 className="font-[family-name:var(--font-kanit)] font-extrabold text-sm sm:text-base text-amber-100 truncate">
+                  บอร์ดสัญญาพิเศษ • {board?.title || 'สัญญาตกลงให้รางวัลในการลดน้ำหนัก'}
+                </h2>
+              </div>
               <p className="text-[10.5px] sm:text-xs text-amber-200/85 truncate">
                 ⚔️ ผู้รับเควส: <strong className="text-yellow-300">{board?.performerName || 'trevorleader'}</strong>
                 {' • '}
@@ -322,7 +358,7 @@ export function ContractBoardModal({
                 : 'bg-slate-900/60 text-amber-100/80'
             }`}
           >
-            🎲 เดิมพัน ({(board?.totalBetPool ?? 0).toLocaleString()} 💰)
+            🎲 เดิมพัน ({(board?.totalBetPool ?? 0).toLocaleString()} <GoldCoinIcon size={13} />)
           </button>
         </div>
 
@@ -440,7 +476,7 @@ export function ContractBoardModal({
 
             {errorMsg && (
               <div className="rounded-xl bg-rose-100 border-2 border-rose-500 text-rose-900 px-3 py-2 text-xs font-extrabold">
-                ⚠️ {errorMsg}
+                ⚠️ <CoinText text={errorMsg} size={14} />
               </div>
             )}
 
@@ -450,26 +486,206 @@ export function ContractBoardModal({
                 <h3 className="font-[family-name:var(--font-kanit)] font-extrabold text-sm text-[#5b320e]">
                   🎲 กองกลางเดิมพันเควสพิเศษ
                 </h3>
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 font-black text-xs border border-amber-700">
-                  รวม {(board?.totalBetPool ?? 0).toLocaleString()} 💰
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 font-black text-xs border border-amber-700">
+                  <span>รวม {(board?.totalBetPool ?? 0).toLocaleString()}</span>
+                  <GoldCoinIcon size={14} />
                 </span>
               </div>
 
-              {/* Pool Ratio Bar */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11.5px] font-extrabold">
-                  <span className="text-emerald-700">
-                    ✅ ทำสำเร็จ: {(board?.successBetPool ?? 0).toLocaleString()} 💰
+              {/* Net-Balance Seesaw (คานกระดกหักล้างน้ำหนัก 2 ฝั่ง) */}
+              <div className="rounded-xl bg-gradient-to-b from-[#fffaf0] to-[#f2dfb7] border border-[#cfa86d] px-3 pt-2.5 pb-2 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-extrabold">
+                  <span className="inline-flex items-center gap-1 text-emerald-800">
+                    <span>✅ ทำสำเร็จ: {successPool.toLocaleString()}</span>
+                    <GoldCoinIcon size={13} />
                   </span>
-                  <span className="text-rose-700">
-                    ❌ ไม่สำเร็จ: {(board?.failBetPool ?? 0).toLocaleString()} 💰
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                      heavierSide === 'success'
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                        : heavierSide === 'fail'
+                          ? 'bg-rose-100 text-rose-900 border-rose-400'
+                          : 'bg-amber-100 text-amber-900 border-amber-400'
+                    }`}
+                  >
+                    {heavierSide === 'even' ? (
+                      '⚖️ สมดุลเป๊ะ!'
+                    ) : (
+                      <>
+                        <span>
+                          {heavierSide === 'success' ? '✅' : '❌'} นำ +{Math.abs(netDiff).toLocaleString()}
+                        </span>
+                        <GoldCoinIcon size={12} />
+                      </>
+                    )}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-rose-800">
+                    <span>❌ ไม่สำเร็จ: {failPool.toLocaleString()}</span>
+                    <GoldCoinIcon size={13} />
                   </span>
                 </div>
-                <div className="h-3 rounded-full bg-rose-300 overflow-hidden border border-[#8e6739]">
-                  <div
-                    className="h-full bg-emerald-500 transition-all duration-300"
-                    style={{ width: `${successPct}%` }}
+
+                <svg
+                  viewBox="0 0 360 144"
+                  className="w-full max-w-[360px] mx-auto block overflow-visible"
+                  role="img"
+                  aria-label={`คานกระดกเดิมพัน ทำสำเร็จ ${successPool} เหรียญ เทียบกับ ไม่สำเร็จ ${failPool} เหรียญ`}
+                >
+                  <defs>
+                    <linearGradient id="cbSeesawCoinFace" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#fef9c3" />
+                      <stop offset="55%" stopColor="#facc15" />
+                      <stop offset="100%" stopColor="#d97706" />
+                    </linearGradient>
+                    <linearGradient id="cbSeesawCoinEdge" x1="0" y1="0" x2="1" y2="0">
+                      <stop offset="0%" stopColor="#b45309" />
+                      <stop offset="45%" stopColor="#f59e0b" />
+                      <stop offset="100%" stopColor="#92400e" />
+                    </linearGradient>
+                  </defs>
+
+                  {/* Soft shadow & ground line */}
+                  <ellipse cx="180" cy="134" rx="130" ry="5" fill="#c7a56e" opacity="0.35" />
+                  <line x1="28" y1="134" x2="332" y2="134" stroke="#b38c52" strokeWidth="2" strokeLinecap="round" />
+
+                  {/* Rotating Seesaw Beam + 3D Milled Gold Coin Stacks */}
+                  <g
+                    style={{
+                      transform: `rotate(${tiltDeg}deg)`,
+                      transformOrigin: '180px 100px',
+                      transition: 'transform 650ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+                    }}
+                  >
+                    {/* Wooden Seesaw Plank */}
+                    <rect
+                      x="30"
+                      y="94"
+                      width="300"
+                      height="12"
+                      rx="6"
+                      fill="#9a5b25"
+                      stroke="#5c3317"
+                      strokeWidth="2"
+                    />
+                    <rect x="38" y="96.5" width="284" height="3" rx="1.5" fill="#c47f3e" opacity="0.7" />
+                    {/* Left & Right Seat Trays */}
+                    <rect x="38" y="88" width="70" height="7" rx="3.5" fill="#10b981" stroke="#065f46" strokeWidth="1.6" />
+                    <rect x="252" y="88" width="70" height="7" rx="3.5" fill="#f43f5e" stroke="#9f1239" strokeWidth="1.6" />
+
+                    {/* Left Weight: Success 3D Gold Coin Stack */}
+                    {leftCoinStacks > 0 ? (
+                      <g>
+                        {Array.from({ length: leftCoinStacks }).map((_, idx) => {
+                          const isTop = idx === leftCoinStacks - 1;
+                          return (
+                            <g key={`l-coin-${idx}`} transform={`translate(73, ${80 - idx * 8.5})`}>
+                              <path
+                                d="M-22,0 L-22,5.5 A22,5.8 0 0,0 22,5.5 L22,0 Z"
+                                fill="url(#cbSeesawCoinEdge)"
+                                stroke="#78350f"
+                                strokeWidth="1.25"
+                              />
+                              <line x1="-11" y1="4.5" x2="-11" y2="9" stroke="#78350f" strokeWidth="1" opacity="0.6" />
+                              <line x1="0" y1="5.3" x2="0" y2="9.8" stroke="#78350f" strokeWidth="1" opacity="0.6" />
+                              <line x1="11" y1="4.5" x2="11" y2="9" stroke="#78350f" strokeWidth="1" opacity="0.6" />
+                              <ellipse cx="0" cy="0" rx="22" ry="5.8" fill="url(#cbSeesawCoinFace)" stroke="#78350f" strokeWidth="1.25" />
+                              {isTop && (
+                                <>
+                                  <ellipse cx="0" cy="0" rx="15" ry="3.5" fill="none" stroke="#b45309" strokeWidth="1" opacity="0.75" />
+                                  <ellipse cx="-6.5" cy="-1.4" rx="5" ry="1.2" fill="#ffffff" opacity="0.65" />
+                                </>
+                              )}
+                            </g>
+                          );
+                        })}
+                        <g transform={`translate(73, ${71 - leftCoinStacks * 8.5})`}>
+                          <rect x="-40" y="-12" width="80" height="20" rx="10" fill="#059669" stroke="#ecfdf5" strokeWidth="1.6" />
+                          {/* Mini Design-1 Star Gold Coin inside badge */}
+                          <g transform="translate(-28, -2)">
+                            <circle cx="0" cy="0" r="6" fill="url(#cbSeesawCoinFace)" stroke="#78350f" strokeWidth="1.2" />
+                            <path d="M0,-3.2 L1,-1 L3.2,0 L1,1 L0,3.2 L-1,1 L-3.2,0 L-1,-1 Z" fill="#fffbeb" />
+                          </g>
+                          <text x="6" y="1.5" textAnchor="middle" fill="#ffffff" fontSize="10.5" fontWeight="800">
+                            {successPool.toLocaleString()}
+                          </text>
+                        </g>
+                      </g>
+                    ) : (
+                      <g transform="translate(73, 76)">
+                        <circle cx="-14" cy="-3" r="5.5" fill="url(#cbSeesawCoinFace)" stroke="#78350f" strokeWidth="1.1" opacity="0.65" />
+                        <text x="6" y="1" textAnchor="middle" fill="#047857" fontSize="10.5" fontWeight="800" opacity="0.8">
+                          0
+                        </text>
+                      </g>
+                    )}
+
+                    {/* Right Weight: Fail 3D Gold Coin Stack */}
+                    {rightCoinStacks > 0 ? (
+                      <g>
+                        {Array.from({ length: rightCoinStacks }).map((_, idx) => {
+                          const isTop = idx === rightCoinStacks - 1;
+                          return (
+                            <g key={`r-coin-${idx}`} transform={`translate(287, ${80 - idx * 8.5})`}>
+                              <path
+                                d="M-22,0 L-22,5.5 A22,5.8 0 0,0 22,5.5 L22,0 Z"
+                                fill="url(#cbSeesawCoinEdge)"
+                                stroke="#78350f"
+                                strokeWidth="1.25"
+                              />
+                              <line x1="-11" y1="4.5" x2="-11" y2="9" stroke="#78350f" strokeWidth="1" opacity="0.6" />
+                              <line x1="0" y1="5.3" x2="0" y2="9.8" stroke="#78350f" strokeWidth="1" opacity="0.6" />
+                              <line x1="11" y1="4.5" x2="11" y2="9" stroke="#78350f" strokeWidth="1" opacity="0.6" />
+                              <ellipse cx="0" cy="0" rx="22" ry="5.8" fill="url(#cbSeesawCoinFace)" stroke="#78350f" strokeWidth="1.25" />
+                              {isTop && (
+                                <>
+                                  <ellipse cx="0" cy="0" rx="15" ry="3.5" fill="none" stroke="#b45309" strokeWidth="1" opacity="0.75" />
+                                  <ellipse cx="-6.5" cy="-1.4" rx="5" ry="1.2" fill="#ffffff" opacity="0.65" />
+                                </>
+                              )}
+                            </g>
+                          );
+                        })}
+                        <g transform={`translate(287, ${71 - rightCoinStacks * 8.5})`}>
+                          <rect x="-40" y="-12" width="80" height="20" rx="10" fill="#e11d48" stroke="#fff1f2" strokeWidth="1.6" />
+                          {/* Mini Design-1 Star Gold Coin inside badge */}
+                          <g transform="translate(-28, -2)">
+                            <circle cx="0" cy="0" r="6" fill="url(#cbSeesawCoinFace)" stroke="#78350f" strokeWidth="1.2" />
+                            <path d="M0,-3.2 L1,-1 L3.2,0 L1,1 L0,3.2 L-1,1 L-3.2,0 L-1,-1 Z" fill="#fffbeb" />
+                          </g>
+                          <text x="6" y="1.5" textAnchor="middle" fill="#ffffff" fontSize="10.5" fontWeight="800">
+                            {failPool.toLocaleString()}
+                          </text>
+                        </g>
+                      </g>
+                    ) : (
+                      <g transform="translate(287, 76)">
+                        <circle cx="-14" cy="-3" r="5.5" fill="url(#cbSeesawCoinFace)" stroke="#78350f" strokeWidth="1.1" opacity="0.65" />
+                        <text x="6" y="1" textAnchor="middle" fill="#be123c" fontSize="10.5" fontWeight="800" opacity="0.8">
+                          0
+                        </text>
+                      </g>
+                    )}
+                  </g>
+
+                  {/* Center Triangular Fulcrum Pivot */}
+                  <polygon
+                    points="180,98 158,134 202,134"
+                    fill="#7c4821"
+                    stroke="#45230b"
+                    strokeWidth="2"
+                    strokeLinejoin="round"
                   />
+                  <circle cx="180" cy="100" r="6.5" fill="#fbbf24" stroke="#78350f" strokeWidth="2" />
+                  <circle cx="180" cy="100" r="2.2" fill="#78350f" />
+                </svg>
+
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-bold text-[#744b23]">
+                  <span>👥 ผู้ร่วมทายทั้งหมด: {board?.bettorCount ?? 0} คน</span>
+                  <span>
+                    {board?.isRosterRevealed
+                      ? '🎉 ตัดสินผลแล้ว — เฉลยรายชื่อด้านล่าง!'
+                      : '🕵️ ซ่อนชื่อคนแทงเป็นความลับ (เฉลยตอนตัดสินผล)'}
+                  </span>
                 </div>
               </div>
 
@@ -479,28 +695,30 @@ export function ContractBoardModal({
                   <strong className="text-emerald-700">2 เท่า (2×)</strong>
                 </div>
                 <div>
-                  • กติกาพิเศษ: <strong>แทงได้ทั้ง 2 ฝั่งเผื่อเปลี่ยนใจ!</strong> ({CONTRACT_MIN_STAKE}–{CONTRACT_MAX_STAKE} 💰/ฝั่ง) เดิมพันได้ตลอดเวลา
+                  • กติกาพิเศษ: <strong>แทงได้ทั้ง 2 ฝั่งเผื่อเปลี่ยนใจ!</strong> ({CONTRACT_MIN_STAKE}–{CONTRACT_MAX_STAKE} <GoldCoinIcon size={13} />/ฝั่ง) เดิมพันได้ตลอดเวลา
                 </div>
               </div>
 
               {/* Current User's Wallet & Existing Stakes */}
               {currentUser ? (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11.5px] font-extrabold bg-[#efe0bf] border border-[#c69d63] rounded-lg px-2.5 py-1.5">
-                  <span>
-                    {currentUser.emoji} {currentUser.name} • คงเหลือ{' '}
-                    <strong className="text-amber-900">{currentUser.points.toLocaleString()} 💰</strong>
+                  <span className="inline-flex items-center gap-1 flex-wrap">
+                    <span>{currentUser.emoji} {currentUser.name} • คงเหลือ</span>
+                    <strong className="inline-flex items-center gap-1 text-amber-900">
+                      {currentUser.points.toLocaleString()} <GoldCoinIcon size={14} />
+                    </strong>
                   </span>
                   {(mySuccessBet || myFailBet) && (
                     <span className="inline-flex items-center gap-1.5">
                       ลงแล้ว:
                       {mySuccessBet && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-400">
-                          ✅ {mySuccessBet.amount}💰
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-400">
+                          ✅ {mySuccessBet.amount} <GoldCoinIcon size={12} />
                         </span>
                       )}
                       {myFailBet && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-400">
-                          ❌ {myFailBet.amount}💰
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-400">
+                          ❌ {myFailBet.amount} <GoldCoinIcon size={12} />
                         </span>
                       )}
                     </span>
@@ -525,27 +743,37 @@ export function ContractBoardModal({
                     <button
                       type="button"
                       onClick={() => setBetSide('success')}
-                      className={`py-2 px-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition ${
+                      className={`py-2 px-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition inline-flex items-center justify-center gap-1 ${
                         effectiveBetSide === 'success'
                           ? 'bg-emerald-600 text-white border-emerald-900 shadow'
                           : 'bg-[#efe0c0] text-emerald-900 border-[#c29b64] hover:bg-[#e5d2aa]'
                       }`}
                     >
-                      ✅ ทำสำเร็จแน่นอน!
-                      {mySuccessBet ? ` (${mySuccessBet.amount}💰)` : ''}
+                      <span>✅ ทำสำเร็จแน่นอน!</span>
+                      {mySuccessBet && (
+                        <span className="inline-flex items-center gap-0.5">
+                          ({mySuccessBet.amount}
+                          <GoldCoinIcon size={12} />)
+                        </span>
+                      )}
                     </button>
                     <button
                       type="button"
                       disabled={isMePerformer}
                       onClick={() => setBetSide('fail')}
-                      className={`py-2 px-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                      className={`py-2 px-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1 ${
                         effectiveBetSide === 'fail'
                           ? 'bg-rose-600 text-white border-rose-900 shadow'
                           : 'bg-[#efe0c0] text-rose-900 border-[#c29b64] hover:bg-[#e5d2aa]'
                       }`}
                     >
-                      ❌ น่าจะไม่รอด!
-                      {myFailBet ? ` (${myFailBet.amount}💰)` : ''}
+                      <span>❌ น่าจะไม่รอด!</span>
+                      {myFailBet && (
+                        <span className="inline-flex items-center gap-0.5">
+                          ({myFailBet.amount}
+                          <GoldCoinIcon size={12} />)
+                        </span>
+                      )}
                     </button>
                   </div>
 
@@ -559,18 +787,20 @@ export function ContractBoardModal({
                           type="button"
                           disabled={disabledPreset}
                           onClick={() => setBetAmt(String(preset))}
-                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer disabled:opacity-35 transition ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer disabled:opacity-35 transition ${
                             Number(betAmt) === preset
                               ? 'bg-amber-400 text-amber-950 border-amber-800'
                               : 'bg-white/85 text-[#5a3515] border-[#c29b64] hover:bg-amber-100'
                           }`}
                         >
-                          {preset} 💰
+                          <span>{preset}</span>
+                          <GoldCoinIcon size={13} />
                         </button>
                       );
                     })}
-                    <span className="ml-auto text-[10.5px] font-bold text-[#7a522a]">
-                      ลงฝั่งนี้ได้อีก {remainingOnSelectedSide} 💰
+                    <span className="ml-auto inline-flex items-center gap-1 text-[10.5px] font-bold text-[#7a522a]">
+                      <span>ลงฝั่งนี้ได้อีก {remainingOnSelectedSide}</span>
+                      <GoldCoinIcon size={12} />
                     </span>
                   </div>
 
@@ -593,11 +823,18 @@ export function ContractBoardModal({
                           amount: previewStake,
                         })
                       }
-                      className="flex-1 py-2 px-3 rounded-lg bg-gradient-to-b from-[#ffdf6b] via-[#f5a623] to-[#d97706] hover:brightness-105 text-[#3d1b06] border-2 border-[#6e3a10] shadow-[0_2px_0_#5c2d0c] text-xs font-[family-name:var(--font-kanit)] font-extrabold cursor-pointer disabled:opacity-50"
+                      className="flex-1 py-2 px-3 rounded-lg bg-gradient-to-b from-[#ffdf6b] via-[#f5a623] to-[#d97706] hover:brightness-105 text-[#3d1b06] border-2 border-[#6e3a10] shadow-[0_2px_0_#5c2d0c] text-xs font-[family-name:var(--font-kanit)] font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1"
                     >
-                      {busy
-                        ? '⏳ กำลังบันทึก...'
-                        : `🎲 วางเดิมพัน${effectiveBetSide === 'success' ? 'สำเร็จ ✅' : 'ไม่สำเร็จ ❌'} ${previewStake} 💰`}
+                      {busy ? (
+                        '⏳ กำลังบันทึก...'
+                      ) : (
+                        <>
+                          <span>
+                            🎲 วางเดิมพัน{effectiveBetSide === 'success' ? 'สำเร็จ ✅' : 'ไม่สำเร็จ ❌'} {previewStake}
+                          </span>
+                          <GoldCoinIcon size={14} />
+                        </>
+                      )}
                     </button>
                   </div>
 
@@ -606,45 +843,64 @@ export function ContractBoardModal({
                     previewStake <= remainingOnSelectedSide && (
                       <p className="text-[11px] font-bold text-emerald-800">
                         💡 ถ้าฝั่ง{effectiveBetSide === 'success' ? 'ทำสำเร็จ' : 'ไม่สำเร็จ'}ชนะ จะได้รับรวม{' '}
-                        <strong>{simResult.payout.toLocaleString()} 💰</strong>{' '}
+                        <strong className="inline-flex items-center gap-0.5">
+                          {simResult.payout.toLocaleString()} <GoldCoinIcon size={13} />
+                        </strong>{' '}
                         {simResult.usedMinGuarantee ? '(การันตีขั้นต่ำ 2 เท่า!)' : '(รวมส่วนแบ่งฝั่งแพ้)'}
                       </p>
                     )}
                 </div>
               )}
 
-              {/* Bet Roster */}
+              {/* Bet Roster: Secret until Resolved, Full Reveal on Completed/Failed */}
               {loading && !board ? (
                 <p className="text-xs font-bold text-[#7c5630]">กำลังโหลดข้อมูลเดิมพัน...</p>
-              ) : board && board.bets.length > 0 ? (
-                <div className="space-y-1.5 pt-1 border-t border-[#d8bd8e]">
-                  <div className="text-[11px] font-extrabold text-[#6b441e]">
-                    รายชื่อผู้วางเดิมพัน ({board.bets.length} รายการ):
+              ) : board?.isRosterRevealed ? (
+                board.bets.length > 0 ? (
+                  <div className="space-y-1.5 pt-1 border-t border-[#d8bd8e]">
+                    <div className="text-[11px] font-extrabold text-amber-900">
+                      🎉 เฉลยรายชื่อผู้แทงทั้งหมด ({board.bets.length} บิล จาก {board.bettorCount} คน):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                      {board.bets.map((b) => (
+                        <span
+                          key={b.id}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
+                            b.side === 'success'
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                              : 'bg-rose-50 border-rose-400 text-rose-900'
+                          }`}
+                        >
+                          <span>
+                            {b.userEmoji} {b.userName} ({b.side === 'success' ? '✅' : '❌'} {b.amount}
+                          </span>
+                          <GoldCoinIcon size={12} />
+                          <span>)</span>
+                          {b.payoutAmount !== null && (
+                            <strong
+                              className={`inline-flex items-center gap-0.5 ${
+                                b.payoutAmount > 0 ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              <span>→ {b.payoutAmount > 0 ? `+${b.payoutAmount}` : '0'}</span>
+                              <GoldCoinIcon size={12} />
+                            </strong>
+                          )}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                    {board.bets.map((b) => (
-                      <span
-                        key={b.id}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
-                          b.side === 'success'
-                            ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
-                            : 'bg-rose-50 border-rose-400 text-rose-900'
-                        }`}
-                      >
-                        {b.userEmoji} {b.userName} ({b.side === 'success' ? '✅' : '❌'} {b.amount}💰)
-                        {b.payoutAmount !== null && (
-                          <strong className={b.payoutAmount > 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                            → {b.payoutAmount > 0 ? `+${b.payoutAmount}💰` : '0💰'}
-                          </strong>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                ) : (
+                  <p className="text-[11px] italic text-[#8a6642]">
+                    ไม่มีรายการวางเดิมพันในสัญญานี้
+                  </p>
+                )
               ) : (
-                <p className="text-[11px] italic text-[#8a6642]">
-                  ยังไม่มีคนวางเดิมพัน เป็นคนแรกที่เปิดบิลได้เลย! 🎲
-                </p>
+                <div className="rounded-lg bg-[#efe0bf]/85 border border-dashed border-[#b98f55] px-3 py-2 text-[11px] font-bold text-[#68411b] flex items-center justify-between gap-2">
+                  <span>
+                    🕵️ รายชื่อผู้แทงถูกเก็บเป็นความลับ ({board?.bettorCount ?? 0} คนร่วมทาย) — เฉลยพร้อมกันตอนตัดสินผล!
+                  </span>
+                </div>
               )}
             </div>
 
@@ -829,6 +1085,34 @@ export function ContractBoardModal({
             )}
           </div>
         </div>
+
+        {/* Daily Post-Login Event Notice Footer */}
+        {isDailyNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 bg-[#2a190d] border-t-2 border-amber-300/45 shrink-0">
+            {onToggleMuteForever ? (
+              <label className="inline-flex items-center gap-2 text-[11px] sm:text-xs font-semibold text-amber-100/85 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={isMutedForever}
+                  onChange={(e) => onToggleMuteForever(e.target.checked)}
+                  className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
+                />
+                <span>ไม่ต้องเด้งอัตโนมัติอีก (ไปดูเองที่หลังกระดานเควส)</span>
+              </label>
+            ) : (
+              <span className="text-[11px] text-amber-200/75">
+                💡 เปิดดูกี่ครั้งก็ได้ที่ด้านหลังกระดานเควสบนเกาะ
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="ml-auto px-4 sm:px-5 py-2 rounded-xl bg-gradient-to-r from-amber-300 via-yellow-300 to-emerald-300 hover:brightness-105 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm shadow-[0_3px_0_#000] cursor-pointer whitespace-nowrap"
+            >
+              เข้าสู่สนามเลย →
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

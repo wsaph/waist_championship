@@ -2,15 +2,17 @@ import { turso } from '@/lib/turso_client';
 import {
   CONTRACT_BOARD_SLUG,
   computeContractBettingWindowState,
+  type BetSide,
   type ContractBetView,
   type ContractBoardStatus,
   type ContractBoardView,
   type ContractVoteView,
+  type VoteChoice,
 } from '@/lib/contract_board';
-import type { BetSide, VoteChoice } from '@/lib/quest_board';
 
 export async function fetchContractBoard(
-  slug: string = CONTRACT_BOARD_SLUG
+  slug: string = CONTRACT_BOARD_SLUG,
+  viewerUserId: number | null = null
 ): Promise<ContractBoardView | null> {
   const cleanSlug = (slug || CONTRACT_BOARD_SLUG).trim() || CONTRACT_BOARD_SLUG;
 
@@ -73,10 +75,20 @@ export async function fetchContractBoard(
 
   let successBetPool = 0;
   let failBetPool = 0;
+  const uniqueBettorIds = new Set<number>();
   for (const b of bets) {
     if (b.side === 'success') successBetPool += b.amount;
     else failBetPool += b.amount;
+    uniqueBettorIds.add(b.userId);
   }
+
+  const isRosterRevealed = status === 'completed' || status === 'failed';
+  const safeViewerId =
+    typeof viewerUserId === 'number' && Number.isFinite(viewerUserId) && viewerUserId > 0
+      ? Math.floor(viewerUserId)
+      : null;
+  const myBets = safeViewerId ? bets.filter((b) => b.userId === safeViewerId) : [];
+  const publicBets = isRosterRevealed ? bets : [];
 
   const votes: ContractVoteView[] = votesRes.rows.map((r) => ({
     id: Number(r.id),
@@ -116,7 +128,10 @@ export async function fetchContractBoard(
         ? null
         : Number(row.resolved_by),
     resolutionNote: String(row.resolution_note ?? ''),
-    bets,
+    isRosterRevealed,
+    bettorCount: uniqueBettorIds.size,
+    bets: publicBets,
+    myBets,
     successBetPool,
     failBetPool,
     totalBetPool: successBetPool + failBetPool,

@@ -31,15 +31,12 @@ export function SoccerModalHost({
   if (isLocked && externalLobbyInfo) {
     return (
       <LockedArenaShowcaseModal
-        gameId="soccer"
         gameTitleTh={
           externalLobbyInfo.mode === 'penalty'
             ? 'ศึกดวลจุดโทษ 3D'
             : 'ศึกฟุตบอลโกลหนู 3v3 (สูงสุด 6 คน)'
         }
         lobby={externalLobbyInfo}
-        players={players}
-        qualityMode={qualityMode}
         onClose={onClose}
       />
     );

@@ -8,11 +8,12 @@ import type { IslandGamesController } from '@/games/useIslandGames';
 import { FestivalShoreActions } from '@/src/components/hud/festival_hud';
 import { GameProximityActions } from '@/src/components/lobby/game_lobby_modal';
 import {
-  getHouseTierDef,
+  getVacantPlotMeta,
   type PublicIslandHouse,
   type VacantPlotKind,
 } from '@/lib/housing_catalog';
 import type { PlayerProfile } from '@/types/game_types';
+import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export interface IslandContextAction {
   id: string;
@@ -62,8 +63,6 @@ export interface BuildIslandContextActionsParams {
   isNearCafe: boolean;
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
-  isNearQuestBoardBack?: boolean;
-  isNearRealEstate: boolean;
   isNearOcean: boolean;
   nearbyHouse: NearbyVillageTarget | null;
   currentUserOwnsHouse: boolean;
@@ -74,9 +73,7 @@ export interface BuildIslandContextActionsParams {
   onOpenGuardPrankMenu: () => void;
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
-  onOpenQuestBoard: () => void;
   onOpenContractBoard?: () => void;
-  onOpenRealEstateBooth: () => void;
   onEnterOwnHouse: () => void;
   onVisitFriendHouse: (house: PublicIslandHouse) => void;
   onBuyVacantPlot: (plotIndex: number) => void;
@@ -100,8 +97,6 @@ export function buildIslandContextActions(
     isNearCafe,
     isNearFortune,
     isNearQuestBoard,
-    isNearQuestBoardBack = false,
-    isNearRealEstate,
     isNearOcean,
     nearbyHouse,
     currentUserOwnsHouse,
@@ -112,9 +107,7 @@ export function buildIslandContextActions(
     onOpenGuardPrankMenu,
     onOpenPetCafe,
     onOpenFortune,
-    onOpenQuestBoard,
     onOpenContractBoard,
-    onOpenRealEstateBooth,
     onEnterOwnHouse,
     onVisitFriendHouse,
     onBuyVacantPlot,
@@ -233,11 +226,15 @@ export function buildIslandContextActions(
         });
       }
     } else if (!currentUserOwnsHouse) {
+      const plotMeta = getVacantPlotMeta(nearbyHouse.plotIndex);
       actions.push({
         id: `house_buy_${nearbyHouse.plotIndex}`,
-        icon: nearbyHouse.vacantKind === 'ready_built' ? '🏡' : '🪵',
-        label: `ซื้อแปลง #${nearbyHouse.plotIndex + 1}`,
-        subLabel: `${getHouseTierDef(1).cost.toLocaleString()} 🪙`,
+        icon: plotMeta.icon,
+        label:
+          plotMeta.kind === 'south_luxury'
+            ? `ซื้อ${plotMeta.shortLabel}`
+            : `ซื้อแปลง #${plotMeta.plotNumber}`,
+        subLabel: `${plotMeta.price.toLocaleString()} 🪙`,
         accent: 'gold',
         pulse: true,
         onClick: () => onBuyVacantPlot(nearbyHouse.plotIndex),
@@ -245,18 +242,7 @@ export function buildIslandContextActions(
     }
   }
 
-  // 3. Landmark Booths (Real Estate, Pet Café, Fortune Teller, Quest Board)
-  if (!isPairMenuOpen && isNearRealEstate) {
-    actions.push({
-      id: 'real_estate',
-      icon: '🏡',
-      label: currentUserOwnsHouse ? 'แต่งบ้าน' : 'ซื้อบ้าน',
-      subLabel: 'นายหน้า',
-      accent: 'gold',
-      onClick: onOpenRealEstateBooth,
-    });
-  }
-
+  // 3. Landmark Booths (Pet Café, Fortune Teller, Quest Board)
   if (!isPairMenuOpen && isNearCafe) {
     actions.push({
       id: 'pet_cafe',
@@ -279,32 +265,16 @@ export function buildIslandContextActions(
     });
   }
 
-  if (!isPairMenuOpen && isNearQuestBoard) {
-    const viewContractAction: IslandContextAction | null = onOpenContractBoard
-      ? {
-          id: 'contract_board',
-          icon: '📋',
-          label: 'ดูบอร์ด',
-          subLabel: 'สัญญาประกาศ',
-          accent: 'sky',
-          pulse: isNearQuestBoardBack,
-          onClick: onOpenContractBoard,
-        }
-      : null;
-    const questAction: IslandContextAction = {
-      id: 'quest_board',
-      icon: '📜',
-      label: 'กระดานเควส',
-      subLabel: 'ภารกิจ',
+  if (!isPairMenuOpen && isNearQuestBoard && onOpenContractBoard) {
+    actions.push({
+      id: 'contract_board',
+      icon: '📋',
+      label: 'ดูบอร์ด',
+      subLabel: 'สัญญาพิเศษ',
       accent: 'gold',
-      onClick: onOpenQuestBoard,
-    };
-    if (isNearQuestBoardBack && viewContractAction) {
-      actions.push(viewContractAction, questAction);
-    } else {
-      actions.push(questAction);
-      if (viewContractAction) actions.push(viewContractAction);
-    }
+      pulse: true,
+      onClick: onOpenContractBoard,
+    });
   }
 
   // 4. Ocean Fishing & Seasonal Festival Shore Actions
@@ -382,8 +352,6 @@ export interface IslandProximityHudProps {
   isNearCafe: boolean;
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
-  isNearQuestBoardBack?: boolean;
-  isNearRealEstate?: boolean;
   isNearOcean: boolean;
   nearbyHouse?: NearbyVillageTarget | null;
   currentUserOwnsHouse?: boolean;
@@ -403,9 +371,7 @@ export interface IslandProximityHudProps {
   onOpenGuardPrankMenu: () => void;
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
-  onOpenQuestBoard: () => void;
   onOpenContractBoard?: () => void;
-  onOpenRealEstateBooth?: () => void;
   onEnterOwnHouse?: () => void;
   onVisitFriendHouse?: (house: PublicIslandHouse) => void;
   onBuyVacantPlot?: (plotIndex: number) => void;
@@ -431,8 +397,6 @@ export function IslandProximityHud({
   isNearCafe,
   isNearFortune,
   isNearQuestBoard,
-  isNearQuestBoardBack = false,
-  isNearRealEstate = false,
   isNearOcean,
   nearbyHouse,
   currentUserOwnsHouse = false,
@@ -451,9 +415,7 @@ export function IslandProximityHud({
   onOpenGuardPrankMenu,
   onOpenPetCafe,
   onOpenFortune,
-  onOpenQuestBoard,
   onOpenContractBoard,
-  onOpenRealEstateBooth,
   onEnterOwnHouse,
   onVisitFriendHouse,
   onBuyVacantPlot,
@@ -691,85 +653,76 @@ export function IslandProximityHud({
               </button>
             )}
 
-            {!isPairMenuOpen && isNearQuestBoard && isNearQuestBoardBack && onOpenContractBoard && (
+            {!isPairMenuOpen && isNearQuestBoard && onOpenContractBoard && (
               <button
                 type="button"
                 onClick={onOpenContractBoard}
                 className="neo-btn bg-gradient-to-r from-sky-200 via-white to-amber-200 text-slate-950 border-2 border-slate-900 font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
               >
-                📋 ดูบอร์ด<span className="hidden sm:inline"> • สัญญาประกาศ!</span>
+                📋 ดูบอร์ด<span className="hidden sm:inline"> • สัญญาพิเศษ!</span>
               </button>
             )}
 
-            {!isPairMenuOpen && isNearQuestBoard && (
-              <button
-                type="button"
-                onClick={onOpenQuestBoard}
-                className="neo-btn bg-gradient-to-b from-[#ffdf6b] via-[#f5a623] to-[#d97706] text-[#3d1b06] border-2 border-[#fff7d6] font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#5c2d0c] whitespace-nowrap"
-              >
-                📜 กระดานเควส<span className="hidden sm:inline"> • Mission Board!</span>
-              </button>
-            )}
-
-            {!isPairMenuOpen && isNearQuestBoard && !isNearQuestBoardBack && onOpenContractBoard && (
-              <button
-                type="button"
-                onClick={onOpenContractBoard}
-                className="neo-btn bg-gradient-to-r from-sky-200 via-white to-amber-200 text-slate-950 border-2 border-slate-900 font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-              >
-                📋 ดูบอร์ด<span className="hidden sm:inline"> • สัญญาประกาศ!</span>
-              </button>
-            )}
-
-            {!isPairMenuOpen && isNearRealEstate && onOpenRealEstateBooth && (
-              <button
-                type="button"
-                onClick={onOpenRealEstateBooth}
-                className="neo-btn bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-              >
-                🏡 ซุ้มนายหน้าขายบ้าน • {currentUserOwnsHouse ? 'อัปเกรด/แต่งบ้าน' : 'ซื้อบ้าน 3D!'}
-              </button>
-            )}
-
-            {!isPairMenuOpen && nearbyHouse && (
-              nearbyHouse.kind === 'owned' ? (
-                nearbyHouse.isOwner && onEnterOwnHouse ? (
-                  <button
-                    type="button"
-                    onClick={onEnterOwnHouse}
-                    className="neo-btn bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-                  >
-                    🚪 เข้าบ้านของ {nearbyHouse.house.ownerName}
-                  </button>
-                ) : onVisitFriendHouse ? (
-                  <button
-                    type="button"
-                    onClick={() => onVisitFriendHouse(nearbyHouse.house)}
-                    className="neo-btn bg-gradient-to-r from-sky-400 via-cyan-300 to-amber-200 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-                  >
-                    🚪 เข้าบ้านของ {nearbyHouse.house.ownerName}
-                  </button>
-                ) : (
+            {!isPairMenuOpen && nearbyHouse && (() => {
+              if (nearbyHouse.kind === 'owned') {
+                if (nearbyHouse.isOwner && onEnterOwnHouse) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={onEnterOwnHouse}
+                      className="neo-btn bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
+                    >
+                      🚪 เข้าบ้านของ {nearbyHouse.house.ownerName}
+                    </button>
+                  );
+                }
+                if (onVisitFriendHouse) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onVisitFriendHouse(nearbyHouse.house)}
+                      className="neo-btn bg-gradient-to-r from-sky-400 via-cyan-300 to-amber-200 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
+                    >
+                      👀 เข้าชมบ้านของ {nearbyHouse.house.ownerName}
+                    </button>
+                  );
+                }
+                return (
                   <div className="bg-slate-950/90 text-amber-200 border-2 border-amber-400/70 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] sm:text-xs px-3.5 py-1.5 rounded-full shadow-lg whitespace-nowrap">
                     🏡 {nearbyHouse.house.houseName || `บ้านของ ${nearbyHouse.house.ownerName}`}
                   </div>
-                )
-              ) : !currentUserOwnsHouse && onBuyVacantPlot ? (
-                <button
-                  type="button"
-                  onClick={() => onBuyVacantPlot(nearbyHouse.plotIndex)}
-                  className="neo-btn bg-gradient-to-r from-amber-300 via-yellow-300 to-emerald-400 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap animate-pulse"
-                >
-                  {nearbyHouse.vacantKind === 'ready_built'
-                    ? `🏡 ซื้อบ้านแปลง #${nearbyHouse.plotIndex + 1} (${getHouseTierDef(1).cost.toLocaleString()} 🪙)`
-                    : `🪵 ซื้อที่ดินแปลง #${nearbyHouse.plotIndex + 1} สร้างบ้าน (${getHouseTierDef(1).cost.toLocaleString()} 🪙)`}
-                </button>
-              ) : (
+                );
+              }
+              const plotMeta = getVacantPlotMeta(nearbyHouse.plotIndex);
+              if (!currentUserOwnsHouse && onBuyVacantPlot) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onBuyVacantPlot(nearbyHouse.plotIndex)}
+                    className="neo-btn bg-gradient-to-r from-amber-300 via-yellow-300 to-emerald-400 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap animate-pulse"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <span>
+                        {plotMeta.kind === 'south_luxury'
+                          ? `${plotMeta.icon} ซื้อ${plotMeta.label} (${plotMeta.price.toLocaleString()}`
+                          : plotMeta.kind === 'ready_built'
+                            ? `🏡 ซื้อบ้านแปลง #${plotMeta.plotNumber} (${plotMeta.price.toLocaleString()}`
+                            : `🪵 ซื้อที่ดินแปลง #${plotMeta.plotNumber} สร้างบ้าน (${plotMeta.price.toLocaleString()}`}
+                      </span>
+                      <GoldCoinIcon size={14} />
+                      <span>)</span>
+                    </span>
+                  </button>
+                );
+              }
+              return (
                 <div className="bg-slate-950/90 text-emerald-200 border-2 border-emerald-400/70 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] sm:text-xs px-3.5 py-1.5 rounded-full shadow-lg whitespace-nowrap">
-                  🏷️ แปลง #{nearbyHouse.plotIndex + 1} ว่างอยู่ • คุณมีบ้านของตัวเองแล้ว!
+                  {plotMeta.kind === 'south_luxury'
+                    ? `${plotMeta.icon} ${plotMeta.label} ว่างอยู่ • คุณมีบ้านของตัวเองแล้ว!`
+                    : `🏷️ แปลง #${plotMeta.plotNumber} ว่างอยู่ • คุณมีบ้านของตัวเองแล้ว!`}
                 </div>
-              )
-            )}
+              );
+            })()}
 
             {!isPairMenuOpen && isNearOcean && (
               <button
@@ -826,9 +779,12 @@ export function IslandProximityHud({
               <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-amber-500/25">
                 <div className="text-[11px] font-extrabold">
                   {fishingResult.coinsEarned > 0 ? (
-                    <span className="text-amber-300">
-                      +{fishingResult.coinsEarned} 💰 ({fishingResult.dailyRewardCount}/
-                      {fishingResult.dailyRewardLimit} วันนี้)
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <span>+{fishingResult.coinsEarned}</span>
+                      <GoldCoinIcon size={13} />
+                      <span>
+                        ({fishingResult.dailyRewardCount}/{fishingResult.dailyRewardLimit} วันนี้)
+                      </span>
                     </span>
                   ) : fishingResult.quotaReached ? (
                     <span className="text-rose-300">
