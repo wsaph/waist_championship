@@ -137,6 +137,10 @@ const QuestBoardModal = dynamic(
   () => import('@/components/QuestBoardModal').then((m) => m.QuestBoardModal),
   { ssr: false }
 );
+const ContractBoardModal = dynamic(
+  () => import('@/src/components/hud/contract_board_modal').then((m) => m.ContractBoardModal),
+  { ssr: false }
+);
 const FortuneTellerModal = dynamic(
   () => import('@/components/FortuneTellerModal').then((m) => m.FortuneTellerModal),
   { ssr: false }
@@ -549,9 +553,12 @@ export default function Arena3DPage() {
   const [isNearCafe, setIsNearCafe] = useState(false);
   const [isNearFoodStall, setIsNearFoodStall] = useState(false);
   const [isNearQuestBoard, setIsNearQuestBoard] = useState(false);
+  const [isNearQuestBoardBack, setIsNearQuestBoardBack] = useState(false);
   const [isNearFortune, setIsNearFortune] = useState(false);
   const [isPetCafeOpen, setIsPetCafeOpen] = useState(false);
   const [isQuestBoardOpen, setIsQuestBoardOpen] = useState(false);
+  const [isContractBoardOpen, setIsContractBoardOpen] = useState(false);
+  const [contractBoardSyncVersion, setContractBoardSyncVersion] = useState(0);
   const [isFortuneOpen, setIsFortuneOpen] = useState(false);
   const [questBoardFocusId, setQuestBoardFocusId] = useState<number | null>(null);
   const [quests, setQuests] = useState<QuestBoardItem[]>([]);
@@ -617,6 +624,7 @@ export default function Arena3DPage() {
   const isNearCafeRef = useRef<boolean>(false);
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
+  const isNearQuestBoardBackRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
   const isNearRealEstateRef = useRef<boolean>(false);
   const [islandHouses, setIslandHouses] = useState<PublicIslandHouse[]>([]);
@@ -1336,6 +1344,7 @@ export default function Arena3DPage() {
       games.isAnyGameOpen ||
       isPetCafeOpen ||
       isQuestBoardOpen ||
+      isContractBoardOpen ||
       isFortuneOpen ||
       isHouseModalOpen ||
       festival.isModalOpen ||
@@ -1357,6 +1366,7 @@ export default function Arena3DPage() {
     games.isAnyGameOpen,
     isPetCafeOpen,
     isQuestBoardOpen,
+    isContractBoardOpen,
     isFortuneOpen,
     isHouseModalOpen,
     festival.isModalOpen,
@@ -1409,13 +1419,15 @@ export default function Arena3DPage() {
         ? '☕ อยู่ในคาเฟ่สัตว์เลี้ยง...'
         : isFortuneOpen
           ? '🔮 กำลังดูดวงกับแม่หมอ...'
-          : isQuestBoardOpen
-            ? '📋 กำลังดูกระดานภารกิจ...'
-            : festival.busyModalLabel
-              ? festival.busyModalLabel
-              : isJoinOpen
-                ? '👗 กำลังแต่งตัว...'
-                : '';
+          : isContractBoardOpen
+            ? '📋 กำลังอ่านบอร์ดประกาศ...'
+            : isQuestBoardOpen
+              ? '📋 กำลังดูกระดานภารกิจ...'
+              : festival.busyModalLabel
+                ? festival.busyModalLabel
+                : isJoinOpen
+                  ? '👗 กำลังแต่งตัว...'
+                  : '';
     myBusyLabelRef.current = label;
     if (currentUserId && currentUserId > 0) {
       broadcastRealtimeEvent('busy_status', { userId: currentUserId, label });
@@ -1424,6 +1436,7 @@ export default function Arena3DPage() {
     games.activeBusyLabel,
     isPetCafeOpen,
     isFortuneOpen,
+    isContractBoardOpen,
     isQuestBoardOpen,
     festival.busyModalLabel,
     isJoinOpen,
@@ -1575,6 +1588,7 @@ export default function Arena3DPage() {
       games.closeAllGames();
       setIsPetCafeOpen(false);
       setIsQuestBoardOpen(false);
+      setIsContractBoardOpen(false);
       setIsFortuneOpen(false);
       setIsHouseModalOpen(false);
       festival.closeModal();
@@ -1901,6 +1915,8 @@ export default function Arena3DPage() {
       games.resetAllProximities();
       isNearQuestBoardRef.current = false;
       setIsNearQuestBoard(false);
+      isNearQuestBoardBackRef.current = false;
+      setIsNearQuestBoardBack(false);
       isNearFortuneRef.current = false;
       setIsNearFortune(false);
       isNearRealEstateRef.current = false;
@@ -2338,6 +2354,8 @@ export default function Arena3DPage() {
             fetchArenaDataRef.current({ force: true });
           }, 1150);
         }
+      } else if (event === 'contract_board_sync') {
+        setContractBoardSyncVersion((v) => v + 1);
       } else if (ALL_FESTIVAL_REALTIME_EVENTS.includes(event)) {
         handleFestivalRealtimeRef.current(event, payload);
       }
@@ -2368,6 +2386,7 @@ export default function Arena3DPage() {
         'belly_rub',
         'busy_status',
         'session_kick',
+        'contract_board_sync',
         ...ALL_FESTIVAL_REALTIME_EVENTS,
         ...ALL_GAME_REALTIME_EVENTS,
       ],
@@ -4359,6 +4378,78 @@ export default function Arena3DPage() {
       obj.userData.isQuestBoard = true;
     });
     convertGroupToStylizedToon(questBoardGroup, { outline: true });
+
+    // Back-side (-Z, track-facing) Official Weight-Loss Reward Contract Poster (mounted AFTER toon conversion to keep text crisp!)
+    const contractPosterGroup = new THREE.Group();
+    const contractScaleX = TYCOON_FEATURE_ENABLED ? 1 : 1.88;
+    const contractScaleY = TYCOON_FEATURE_ENABLED ? 1 : 1.82;
+    const posterLocalH = 1.24;
+    const posterLocalW = (posterLocalH * contractScaleY * (756 / 1024)) / contractScaleX;
+
+    const contractBackingMat = new THREE.MeshStandardMaterial({
+      color: 0xf4e3b8,
+      roughness: 0.72,
+    });
+    setMaterialOutline(contractBackingMat, false);
+    const contractBacking = new THREE.Mesh(
+      new THREE.BoxGeometry(posterLocalW + 0.08, posterLocalH + 0.08, 0.018),
+      contractBackingMat
+    );
+    contractBacking.position.set(0, 1.78, -0.123);
+    contractPosterGroup.add(contractBacking);
+
+    const contractTex = new THREE.TextureLoader().load('/images/weight_loss_contract.jpg');
+    contractTex.colorSpace = THREE.SRGBColorSpace;
+    contractTex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const contractMat = new THREE.MeshStandardMaterial({
+      map: contractTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: contractTex,
+      emissiveIntensity: 0.24,
+      roughness: 0.78,
+      metalness: 0.0,
+      side: THREE.FrontSide,
+    });
+    setMaterialOutline(contractMat, false);
+    const contractPosterMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(posterLocalW, posterLocalH),
+      contractMat
+    );
+    contractPosterMesh.position.set(0, 1.78, -0.136);
+    contractPosterMesh.rotation.y = Math.PI;
+    contractPosterGroup.add(contractPosterMesh);
+
+    const contractPinMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 });
+    setMaterialOutline(contractPinMat, false);
+    [-1, 1].forEach((sideSign) => {
+      const pin = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), contractPinMat);
+      pin.position.set(sideSign * posterLocalW * 0.41, 1.78 + posterLocalH * 0.44, -0.148);
+      contractPosterGroup.add(pin);
+    });
+
+    // Subtle decorative side sticky notes flanking the official contract on the back corkboard
+    const backSideNotes = [
+      { x: -0.82, y: 1.96, w: 0.36, h: 0.42, rot: -0.07, color: 0xfef08a, pin: 0xf97316 },
+      { x: 0.82, y: 1.56, w: 0.36, h: 0.4, rot: 0.08, color: 0xbae6fd, pin: 0xef4444 },
+    ];
+    backSideNotes.forEach((n) => {
+      const noteMat = new THREE.MeshStandardMaterial({ color: n.color, roughness: 0.75 });
+      setMaterialOutline(noteMat, false);
+      const note = new THREE.Mesh(new THREE.BoxGeometry(n.w, n.h, 0.02), noteMat);
+      note.position.set(n.x, n.y, -0.128);
+      note.rotation.z = n.rot;
+      const notePinMat = new THREE.MeshStandardMaterial({ color: n.pin, roughness: 0.35 });
+      setMaterialOutline(notePinMat, false);
+      const notePin = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), notePinMat);
+      notePin.position.set(n.x, n.y + n.h * 0.36, -0.144);
+      contractPosterGroup.add(note, notePin);
+    });
+
+    contractPosterGroup.traverse((obj) => {
+      obj.userData.isQuestBoard = true;
+      obj.userData.isContractPoster = true;
+    });
+    questBoardGroup.add(contractPosterGroup);
     scene.add(questBoardGroup);
 
     // Pluggable 3D Seasonal Festival World Controller (e.g., floating Krathongs around the island)
@@ -6306,6 +6397,11 @@ export default function Arena3DPage() {
               isNearQuestBoardRef.current = nearBoardNow;
               setIsNearQuestBoard(nearBoardNow);
             }
+            const nearBoardBackNow = nearBoardNow && c.rootGroup.position.z < questBoardPos.z + 0.4;
+            if (nearBoardBackNow !== isNearQuestBoardBackRef.current) {
+              isNearQuestBoardBackRef.current = nearBoardBackNow;
+              setIsNearQuestBoardBack(nearBoardBackNow);
+            }
 
             const distToFortune = Math.hypot(
               c.rootGroup.position.x - fortunePos.x,
@@ -7584,6 +7680,17 @@ export default function Arena3DPage() {
 
       if (fortuneBoothController.onPointerTap(raycaster)) {
         return;
+      }
+
+      {
+        const contractHits = raycaster.intersectObject(contractPosterGroup, true);
+        if (contractHits.length > 0) {
+          if (walkingSpectatorIdRef.current !== null) {
+            walkTargetRef.current = new THREE.Vector3(questBoardPos.x, 0.2, questBoardPos.z - 3.6);
+          }
+          setIsContractBoardOpen(true);
+          return;
+        }
       }
 
       if (realEstateBoothGroup && realEstatePos) {
@@ -11051,6 +11158,7 @@ export default function Arena3DPage() {
             !isLogOpen &&
             !isPetCafeOpen &&
             !isQuestBoardOpen &&
+            !isContractBoardOpen &&
             !isFortuneOpen &&
             !games.isAnyGameOpen &&
             !festival.isModalOpen
@@ -11194,6 +11302,7 @@ export default function Arena3DPage() {
               isNearCafe,
               isNearFortune,
               isNearQuestBoard,
+              isNearQuestBoardBack,
               isNearRealEstate,
               isNearOcean,
               nearbyHouse,
@@ -11207,6 +11316,7 @@ export default function Arena3DPage() {
               onOpenPetCafe: () => setIsPetCafeOpen(true),
               onOpenFortune: () => setIsFortuneOpen(true),
               onOpenQuestBoard: () => openQuestBoard(null),
+              onOpenContractBoard: () => setIsContractBoardOpen(true),
               onOpenRealEstateBooth: () => {
                 setSelectedHousePlotIndex(null);
                 setIsHouseModalOpen(true);
@@ -11242,6 +11352,7 @@ export default function Arena3DPage() {
           !isHouseModalOpen &&
           !isPetCafeOpen &&
           !isQuestBoardOpen &&
+          !isContractBoardOpen &&
           !isFortuneOpen &&
           !festival.isModalOpen;
 
@@ -11281,6 +11392,7 @@ export default function Arena3DPage() {
               isNearCafe={isNearCafe}
               isNearFortune={isNearFortune}
               isNearQuestBoard={isNearQuestBoard}
+              isNearQuestBoardBack={isNearQuestBoardBack}
               isNearRealEstate={isNearRealEstate}
               isNearOcean={isNearOcean}
               nearbyHouse={nearbyHouse}
@@ -11369,6 +11481,7 @@ export default function Arena3DPage() {
               onOpenPetCafe={() => setIsPetCafeOpen(true)}
               onOpenFortune={() => setIsFortuneOpen(true)}
               onOpenQuestBoard={() => openQuestBoard(null)}
+              onOpenContractBoard={() => setIsContractBoardOpen(true)}
               onOpenRealEstateBooth={() => {
                 setSelectedHousePlotIndex(null);
                 setIsHouseModalOpen(true);
@@ -11602,6 +11715,36 @@ export default function Arena3DPage() {
           quests={quests}
           initialQuestId={questBoardFocusId}
           onQuestsUpdated={handleQuestsUpdated}
+          onShowToast={(icon, title, desc) => showToast(icon, title, desc || '')}
+        />
+      )}
+
+      {isContractBoardOpen && (
+        <ContractBoardModal
+          isOpen={isContractBoardOpen}
+          onClose={() => setIsContractBoardOpen(false)}
+          currentUser={(() => {
+            const u = players.find((pl) => pl.id === currentUserId);
+            if (!u) return null;
+            return {
+              id: u.id,
+              name: u.name,
+              emoji: u.emoji,
+              points: u.points ?? 0,
+            };
+          })()}
+          syncVersion={contractBoardSyncVersion}
+          onPointsUpdated={(nextPoints) => {
+            if (currentUserId && currentUserId > 0) {
+              setPlayers((prev) =>
+                prev.map((pl) => (pl.id === currentUserId ? { ...pl, points: nextPoints } : pl))
+              );
+            }
+            void fetchArenaData({ force: true });
+          }}
+          onBroadcastSync={() => {
+            broadcastRealtimeEvent('contract_board_sync', { ts: Date.now() });
+          }}
           onShowToast={(icon, title, desc) => showToast(icon, title, desc || '')}
         />
       )}

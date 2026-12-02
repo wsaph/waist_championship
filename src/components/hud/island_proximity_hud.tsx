@@ -62,6 +62,7 @@ export interface BuildIslandContextActionsParams {
   isNearCafe: boolean;
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
+  isNearQuestBoardBack?: boolean;
   isNearRealEstate: boolean;
   isNearOcean: boolean;
   nearbyHouse: NearbyVillageTarget | null;
@@ -74,6 +75,7 @@ export interface BuildIslandContextActionsParams {
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
   onOpenQuestBoard: () => void;
+  onOpenContractBoard?: () => void;
   onOpenRealEstateBooth: () => void;
   onEnterOwnHouse: () => void;
   onVisitFriendHouse: (house: PublicIslandHouse) => void;
@@ -98,6 +100,7 @@ export function buildIslandContextActions(
     isNearCafe,
     isNearFortune,
     isNearQuestBoard,
+    isNearQuestBoardBack = false,
     isNearRealEstate,
     isNearOcean,
     nearbyHouse,
@@ -110,6 +113,7 @@ export function buildIslandContextActions(
     onOpenPetCafe,
     onOpenFortune,
     onOpenQuestBoard,
+    onOpenContractBoard,
     onOpenRealEstateBooth,
     onEnterOwnHouse,
     onVisitFriendHouse,
@@ -276,14 +280,31 @@ export function buildIslandContextActions(
   }
 
   if (!isPairMenuOpen && isNearQuestBoard) {
-    actions.push({
+    const viewContractAction: IslandContextAction | null = onOpenContractBoard
+      ? {
+          id: 'contract_board',
+          icon: '📋',
+          label: 'ดูบอร์ด',
+          subLabel: 'สัญญาประกาศ',
+          accent: 'sky',
+          pulse: isNearQuestBoardBack,
+          onClick: onOpenContractBoard,
+        }
+      : null;
+    const questAction: IslandContextAction = {
       id: 'quest_board',
       icon: '📜',
       label: 'กระดานเควส',
       subLabel: 'ภารกิจ',
       accent: 'gold',
       onClick: onOpenQuestBoard,
-    });
+    };
+    if (isNearQuestBoardBack && viewContractAction) {
+      actions.push(viewContractAction, questAction);
+    } else {
+      actions.push(questAction);
+      if (viewContractAction) actions.push(viewContractAction);
+    }
   }
 
   // 4. Ocean Fishing & Seasonal Festival Shore Actions
@@ -361,6 +382,7 @@ export interface IslandProximityHudProps {
   isNearCafe: boolean;
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
+  isNearQuestBoardBack?: boolean;
   isNearRealEstate?: boolean;
   isNearOcean: boolean;
   nearbyHouse?: NearbyVillageTarget | null;
@@ -382,6 +404,7 @@ export interface IslandProximityHudProps {
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
   onOpenQuestBoard: () => void;
+  onOpenContractBoard?: () => void;
   onOpenRealEstateBooth?: () => void;
   onEnterOwnHouse?: () => void;
   onVisitFriendHouse?: (house: PublicIslandHouse) => void;
@@ -408,6 +431,7 @@ export function IslandProximityHud({
   isNearCafe,
   isNearFortune,
   isNearQuestBoard,
+  isNearQuestBoardBack = false,
   isNearRealEstate = false,
   isNearOcean,
   nearbyHouse,
@@ -428,6 +452,7 @@ export function IslandProximityHud({
   onOpenPetCafe,
   onOpenFortune,
   onOpenQuestBoard,
+  onOpenContractBoard,
   onOpenRealEstateBooth,
   onEnterOwnHouse,
   onVisitFriendHouse,
@@ -666,6 +691,16 @@ export function IslandProximityHud({
               </button>
             )}
 
+            {!isPairMenuOpen && isNearQuestBoard && isNearQuestBoardBack && onOpenContractBoard && (
+              <button
+                type="button"
+                onClick={onOpenContractBoard}
+                className="neo-btn bg-gradient-to-r from-sky-200 via-white to-amber-200 text-slate-950 border-2 border-slate-900 font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
+              >
+                📋 ดูบอร์ด<span className="hidden sm:inline"> • สัญญาประกาศ!</span>
+              </button>
+            )}
+
             {!isPairMenuOpen && isNearQuestBoard && (
               <button
                 type="button"
@@ -673,6 +708,16 @@ export function IslandProximityHud({
                 className="neo-btn bg-gradient-to-b from-[#ffdf6b] via-[#f5a623] to-[#d97706] text-[#3d1b06] border-2 border-[#fff7d6] font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#5c2d0c] whitespace-nowrap"
               >
                 📜 กระดานเควส<span className="hidden sm:inline"> • Mission Board!</span>
+              </button>
+            )}
+
+            {!isPairMenuOpen && isNearQuestBoard && !isNearQuestBoardBack && onOpenContractBoard && (
+              <button
+                type="button"
+                onClick={onOpenContractBoard}
+                className="neo-btn bg-gradient-to-r from-sky-200 via-white to-amber-200 text-slate-950 border-2 border-slate-900 font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
+              >
+                📋 ดูบอร์ด<span className="hidden sm:inline"> • สัญญาประกาศ!</span>
               </button>
             )}
 
