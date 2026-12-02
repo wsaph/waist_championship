@@ -152,7 +152,6 @@ export interface GameDefinition {
   defaultRoomCode: string;
   defaultMode?: string;
   realtimeEvent: string;
-  pairActivityAnimType?: string;
   busyStatusLabel: string;
   singleSessionLock: boolean;
   proximitySource: 'own_zone' | 'guard' | 'food_stall';

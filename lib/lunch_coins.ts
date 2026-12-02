@@ -1,5 +1,4 @@
 import { turso } from '@/lib/turso_client';
-import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
 
 export const LUNCH_COIN_VALUE = 1;
 export const LUNCH_COIN_RESPAWN_MS = 15000;
@@ -31,12 +30,6 @@ export function getBangkokLunchRushStatus(nowMs = Date.now()): {
 }
 
 function randomSafeBeachPosition(): { x: number; z: number } {
-  if (TYCOON_FEATURE_ENABLED) {
-    const x = Number((-32 + Math.random() * 42).toFixed(2)); // [-32, +10] ลานเดินเล่นเปิดโล่งขนาบลู่วิ่งกลางเกาะ
-    const side = Math.random() < 0.5 ? -1 : 1;
-    const z = Number((side * (8.4 + Math.random() * 5.6)).toFixed(2)); // นอกลู่วิ่ง 7 เลน ไม่ชนบ่อออนเซ็นหรือซุ้มร้านค้า
-    return { x, z };
-  }
   const x = Number(((Math.random() - 0.5) * 44).toFixed(2)); // [-22, +22] ตามขอบลู่วิ่งหลัก & ถนนวงแหวน
   const side = Math.random() < 0.5 ? -1 : 1;
   const z = Number((side * (11.0 + Math.random() * 7.5)).toFixed(2)); // Z = ±(11.0..18.5)

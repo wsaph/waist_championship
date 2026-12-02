@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
 import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
 
 export const QUICK_SYNC_STORAGE_KEY = 'waist_quick_sync_key';
@@ -34,11 +33,6 @@ interface SyncSuccessSummary {
   points: number;
   roast: string;
   alreadySynced: boolean;
-}
-
-interface TycoonMiniStatus {
-  diceTotal: number;
-  claimableDiceNow: number;
 }
 
 const THAI_DIGITS = '๐๑๒๓๔๕๖๗๘๙';
@@ -106,33 +100,11 @@ export default function QuickStepsPage() {
   const [ocrPreviewUrl, setOcrPreviewUrl] = useState('');
   const [ocrMeta, setOcrMeta] = useState<{ steps: number; appName: string } | null>(null);
 
-  const [tycoonInfo, setTycoonInfo] = useState<TycoonMiniStatus | null>(null);
-  const [claimingDice, setClaimingDice] = useState(false);
-  const [diceToast, setDiceToast] = useState('');
   const [copiedQuickUrl, setCopiedQuickUrl] = useState(false);
   const [showPinShortcutGuide, setShowPinShortcutGuide] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stepInputRef = useRef<HTMLInputElement | null>(null);
-
-  const fetchTycoonMini = useCallback(async (uid: number) => {
-    if (!TYCOON_FEATURE_ENABLED || !uid || uid <= 0) return;
-    try {
-      const res = await fetch('/api/tycoon', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!Array.isArray(data.players)) return;
-      const me = data.players.find((p: { userId?: number }) => Number(p.userId) === uid);
-      if (me) {
-        setTycoonInfo({
-          diceTotal: Number(me.diceQuota ?? 0) + Number(me.bonusRolls ?? 0),
-          claimableDiceNow: Number(me.claimableDiceNow ?? 0),
-        });
-      }
-    } catch {
-      // ignore optional tycoon status error
-    }
-  }, []);
 
   const applyProfileFromApi = useCallback(
     (data: Record<string, unknown>, fallbackKey?: string) => {
@@ -168,11 +140,8 @@ export default function QuickStepsPage() {
           );
         }
       }
-      if (nextProfile.user.id > 0) {
-        void fetchTycoonMini(nextProfile.user.id);
-      }
     },
-    [fetchTycoonMini]
+    []
   );
 
   useEffect(() => {
@@ -347,7 +316,6 @@ export default function QuickStepsPage() {
 
     setSubmitting(true);
     setSubmitError('');
-    setDiceToast('');
     try {
       const isOcrSource = Boolean(ocrMeta && ocrMeta.steps === stepsNum);
       const res = await fetch('/api/health-sync', {
@@ -413,8 +381,6 @@ export default function QuickStepsPage() {
       } catch {
         // ignore if BroadcastChannel unsupported
       }
-
-      void fetchTycoonMini(profile.user.id);
     } catch {
       setSubmitError('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาลองอีกครั้ง');
     } finally {
@@ -473,40 +439,6 @@ export default function QuickStepsPage() {
       setSubmitError('เชื่อมต่อระบบ AI อ่านรูปภาพไม่สำเร็จ กรุณาพิมพ์ตัวเลขเองได้เลยครับ');
     } finally {
       setOcrScanning(false);
-    }
-  };
-
-  const handleClaimStepDice = async () => {
-    if (!profile || claimingDice) return;
-    setClaimingDice(true);
-    setDiceToast('');
-    try {
-      const res = await fetch('/api/tycoon', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'claim_step_dice',
-          userId: profile.user.id,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setDiceToast(data?.error || 'ยังไม่มีสิทธิ์รับลูกเต๋าเพิ่ม');
-        return;
-      }
-      setDiceToast(data?.message || '🎲 รับลูกเต๋าจากก้าวเดินเรียบร้อย!');
-      try {
-        const bc = new BroadcastChannel('waist-tycoon-local');
-        bc.postMessage({ ts: Date.now() });
-        bc.close();
-      } catch {
-        // ignore
-      }
-      await fetchTycoonMini(profile.user.id);
-    } catch {
-      setDiceToast('เชื่อมต่อกระดานเกมเศรษฐีไม่สำเร็จ');
-    } finally {
-      setClaimingDice(false);
     }
   };
 
@@ -705,7 +637,6 @@ export default function QuickStepsPage() {
                       <GoldCoinIcon size={14} />
                       <span>
                         {profile.user.points.toLocaleString()} เหรียญ
-                        {tycoonInfo ? ` • 🎲 ลูกเต๋า ${tycoonInfo.diceTotal}` : ''}
                       </span>
                     </div>
                   </div>
@@ -932,34 +863,6 @@ export default function QuickStepsPage() {
                   )}
                 </div>
                 <p className="text-xs text-amber-100/90 leading-relaxed">{lastResult.roast}</p>
-              </div>
-            )}
-
-            {/* Claimable Step-to-Dice Quick Action (Zero 3D!) */}
-            {tycoonInfo && tycoonInfo.claimableDiceNow > 0 && (
-              <div className="bg-gradient-to-r from-amber-500/20 via-orange-500/20 to-amber-500/20 border-2 border-amber-400 rounded-2xl p-3 flex items-center justify-between gap-2.5 shadow-[0_3px_0_#000]">
-                <div className="min-w-0">
-                  <div className="text-xs font-black text-amber-300">
-                    🎲 แลกลูกเต๋าเกมเศรษฐีได้ +{tycoonInfo.claimableDiceNow} ลูก!
-                  </div>
-                  <div className="text-[11px] text-amber-100/80">
-                    กดรับเก็บไว้ก่อนได้เลย แล้วค่อยเข้าเกาะไปทอยเมื่อว่าง
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={claimingDice}
-                  onClick={handleClaimStepDice}
-                  className="shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-black shadow-[0_2px_0_#000] rounded-xl px-3 py-2 text-xs font-black cursor-pointer disabled:opacity-60"
-                >
-                  {claimingDice ? 'กำลังรับ...' : `รับ +${tycoonInfo.claimableDiceNow} 🎲`}
-                </button>
-              </div>
-            )}
-
-            {diceToast && (
-              <div className="bg-amber-950/80 border border-amber-400/60 rounded-xl p-2 text-center text-xs font-extrabold text-amber-200">
-                {diceToast}
               </div>
             )}
 

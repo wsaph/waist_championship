@@ -168,25 +168,7 @@ import type {
   MinimapLandmarkMarker,
   MinimapWorldBounds,
 } from '@/engine/scene/minimap_renderer';
-import {
-  createIslandTycoonBoardController,
-  getIslandPawnBoardSlotPos,
-  type IslandTycoonBoardController,
-} from '@/engine/entities/tycoon_board_entity';
-import { TYCOON_FEATURE_ENABLED } from '@/lib/tycoon_config';
-import {
-  useIslandTycoon,
-  type IslandRoamMarkerRefItem,
-} from '@/lib/use_island_tycoon';
-import {
-  TYCOON_BOARD_TILES,
-  selectTopActiveStepChasers,
-  type TycoonCardId,
-} from '@/engine/physics/tycoon_rules';
-const IslandTycoonOverlay = dynamic(
-  () => import('@/src/components/hud/tycoon_overlay_hud').then((m) => m.IslandTycoonOverlay),
-  { ssr: false }
-);
+import { selectTopActiveStepChasers } from '@/engine/physics/step_track_rules';
 const HouseInteriorModal = dynamic(
   () => import('@/src/components/housing/house_interior_modal').then((m) => m.HouseInteriorModal),
   { ssr: false }
@@ -308,7 +290,6 @@ interface Player {
   sideGoalProgressPct?: number;
   progressPct?: number;
   diffLabel?: string;
-  isInFoodStall?: boolean;
   points?: number;
   checkedInToday?: boolean;
   beachCoinsToday?: number;
@@ -393,15 +374,6 @@ const PET_OPTIONS = [
   { id: 'cat', label: '🐱 น้องแมว' },
   { id: 'rabbit', label: '🐰 กระต่าย' },
   { id: 'pig', label: '🐷 น้องหมู' },
-];
-
-const GROUP_PAIR_ACTIVITIES = [
-  { animType: 'soccer_kick', label: '⚽ เตะบอลโกลหนูด้วยกัน' },
-  { animType: 'volleyball', label: '🏐 ตีวอลเลย์บอลด้วยกัน' },
-  { animType: 'picnic_shabu', label: '🍲 ตั้งวงชาบูด้วยกัน' },
-  { animType: 'play_cards', label: '🃏 ตั้งวงเล่นไพ่ด้วยกัน' },
-  { animType: 'boxing', label: '🥊 ซ้อมมวยคู่กัน' },
-  { animType: 'dumbbell', label: '🏋️ ยกดัมเบลด้วยกัน' },
 ];
 
 const FOOD_THOUGHTS = [
@@ -569,7 +541,6 @@ export default function Arena3DPage() {
   }, [giftTargetPlayer?.id]);
 
   const [walkingSpectatorId, setWalkingSpectatorId] = useState<number | null>(null);
-  const [nearbySpectator, setNearbySpectator] = useState<Player | null>(null);
   const [isNearGuard, setIsNearGuard] = useState(false);
   const [isNearCafe, setIsNearCafe] = useState(false);
   const [isNearFoodStall, setIsNearFoodStall] = useState(false);
@@ -600,7 +571,6 @@ export default function Arena3DPage() {
     guestMode?: boolean;
   } | null>(null);
   const [legendaryFlash, setLegendaryFlash] = useState(false);
-  const [isPairMenuOpen, setIsPairMenuOpen] = useState(false);
   const [radialMenu, setRadialMenu] = useState<{ x: number; y: number; options: SpectatorActivity[] } | null>(null);
   const [guardPrankMenu, setGuardPrankMenu] = useState<{ x: number; y: number; options: GuardPrank[] } | null>(null);
   const [prankingGuard, setPrankingGuard] = useState(false);
@@ -614,7 +584,6 @@ export default function Arena3DPage() {
   const [signInError, setSignInError] = useState('');
 
   const walkingSpectatorIdRef = useRef<number | null>(null);
-  const nearbySpectatorIdRef = useRef<number | null>(null);
   const isNearGuardRef = useRef<boolean>(false);
   const isNearCafeRef = useRef<boolean>(false);
   const isNearFoodStallRef = useRef<boolean>(false);
@@ -635,8 +604,6 @@ export default function Arena3DPage() {
     getObstacles: () => IslandObstacle[];
     sampleGroundY: (wx: number, wz: number) => number;
   } | null>(null);
-  const islandTycoonCtrlRef = useRef<IslandTycoonBoardController | null>(null);
-  const roamMarkersRef = useRef<IslandRoamMarkerRefItem[]>([]);
   const isNearOceanRef = useRef<boolean>(false);
   const oceanDirRef = useRef<{ dx: number; dz: number }>({ dx: 0, dz: 1 });
   const fishingPhaseRef = useRef<'idle' | 'waiting' | 'bite' | 'reeling'>('idle');
@@ -691,10 +658,8 @@ export default function Arena3DPage() {
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const cameraCtrlRef = useRef<CameraController | null>(null);
-  const defaultIslandCamMode: CameraMode = TYCOON_FEATURE_ENABLED ? 'overview' : 'follow';
-  const defaultIslandCamPreset: CameraStylePreset = TYCOON_FEATURE_ENABLED
-    ? 'over_shoulder'
-    : 'street_walk';
+  const defaultIslandCamMode: CameraMode = 'follow';
+  const defaultIslandCamPreset: CameraStylePreset = 'street_walk';
   const cameraModeRef = useRef<CameraMode>(defaultIslandCamMode);
   const cameraPresetRef = useRef<CameraStylePreset>(defaultIslandCamPreset);
   const [cameraModeUi, setCameraModeUi] = useState<CameraMode>(defaultIslandCamMode);
@@ -963,33 +928,6 @@ export default function Arena3DPage() {
 
     toastTimersRef.current.set(id, [fadeTimer, removeTimer]);
   }, []);
-
-  const {
-    tycoonPlayers,
-    tycoonTiles,
-    tycoonPlayersRef,
-    tycoonTilesRef,
-    tycoonRolling,
-    tycoonBusy,
-    tycoonInspectedTile,
-    setTycoonInspectedTile,
-    tycoonAdminUnlocked,
-    setTycoonAdminUnlocked,
-    fetchTycoonState,
-    handleIslandTycoonRoll,
-    handleIslandTycoonAction,
-  } = useIslandTycoon({
-    enabled: TYCOON_FEATURE_ENABLED,
-    currentUserId,
-    currentUserIdRef,
-    charMeshesRef,
-    roamMarkersRef,
-    islandTycoonCtrlRef,
-    showToast,
-    onDoubleRolled: () => {
-      cameraCtrlRef.current?.triggerActionZoom(1.25, 520);
-    },
-  });
 
   const fetchArenaData = useCallback(
     async (opts?: { force?: boolean; viewerId?: number | null }) => {
@@ -1855,9 +1793,6 @@ export default function Arena3DPage() {
   useEffect(() => {
     walkingSpectatorIdRef.current = walkingSpectatorId;
     if (walkingSpectatorId === null) {
-      setNearbySpectator(null);
-      nearbySpectatorIdRef.current = null;
-      setIsPairMenuOpen(false);
       walkTargetRef.current = null;
       isNearOceanRef.current = false;
       setIsNearOcean(false);
@@ -2404,10 +2339,14 @@ export default function Arena3DPage() {
     };
     window.addEventListener('storage', onStorageChange);
 
-    // 2. Smart Background Diff-Polling + Tab Focus Sync (ยืดรอบเป็น 25 วิเมื่อ Realtime ทำงานอยู่ เพื่อประหยัดแบตมือถือ)
+    // 2. Smart Background Diff-Polling + Tab Focus Sync (ยืดรอบเป็น 25 วิเมื่อ Realtime ทำงานอยู่ และพักขณะเล่นมินิเกมเพื่อไม่ให้กระตุก)
     let pollTick = 0;
     const pollInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !isAnyGameOpenRef.current
+      ) {
         pollTick++;
         if (realtimeSubscribedRef.current && pollTick % 5 !== 0) {
           return;
@@ -2562,7 +2501,6 @@ export default function Arena3DPage() {
             pct: p.sideGoalProgressPct ?? 0,
             diffLabel: p.diffLabel ?? '',
           };
-        const isInFoodStall = false;
 
         const stepCount = Math.max(0, Number(p.stepCount ?? 0));
         const stepTarget = Math.max(1000, Number(p.stepTarget ?? seasonStepTarget));
@@ -2581,15 +2519,13 @@ export default function Arena3DPage() {
         const hasBmiScale = typeof p.bmiBellyScale === 'number';
         if (gType === 'muscle_gain') {
           bellyScale = hasBmiScale
-            ? Math.max(0.88, Math.min(1.45, p.bmiBellyScale! * 0.94 + (isInFoodStall ? 0.1 : 0)))
-            : isInFoodStall
-              ? 1.18
-              : 1.04;
+            ? Math.max(0.88, Math.min(1.45, p.bmiBellyScale! * 0.94))
+            : 1.04;
           muscleScale = Math.max(0.92, 1.05 + sideRatio * 0.65 - negRatio * 0.12);
         } else if (hasBmiScale) {
           bellyScale = Math.max(
             0.75,
-            Math.min(1.55, p.bmiBellyScale! + (isInFoodStall ? 0.08 : 0))
+            Math.min(1.55, p.bmiBellyScale!)
           );
           if (gType === 'reps_accumulate' || gType === 'distance_accumulate') {
             muscleScale = 1.1 + sideRatio * 0.25;
@@ -2612,7 +2548,6 @@ export default function Arena3DPage() {
           sideGoalProgressPct: sidePct,
           progressPct: stepPct,
           diffLabel,
-          isInFoodStall,
           lostKg: hasOwnVals ? Number((sVal - cVal).toFixed(1)) : undefined,
           pctLost: sidePct,
           progressRatio,
@@ -2675,7 +2610,6 @@ export default function Arena3DPage() {
         p.sideGoalProgressPct,
         p.progressPct,
         p.bmiBellyScale,
-        p.isInFoodStall,
         p.species,
         p.breed,
         p.themeId,
@@ -2888,7 +2822,7 @@ export default function Arena3DPage() {
         animType: act.animType,
         label: act.label,
       });
-      showToast('🎡', 'เปลี่ยนกิจกรรมแล้ว!', act.label);
+      showToast('🕺', 'เปลี่ยนท่าทางแล้ว!', act.label);
     },
     [currentUserId, broadcastRealtimeEvent, showToast]
   );
@@ -2992,20 +2926,12 @@ export default function Arena3DPage() {
   );
 
   const getOverviewFocusCenterX = () => {
-    if (TYCOON_FEATURE_ENABLED) return 0;
     return islandBoundsRef.current.centerX;
   };
 
   const getOverviewCameraPos = (centerXOverride?: number) => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? Math.max(1, window.innerHeight) : 720;
-    const isPortrait = vw < vh;
-    if (TYCOON_FEATURE_ENABLED) {
-      const extra = Math.min(8, Math.max(0, players.length - 6) * 0.25);
-      return isPortrait
-        ? new THREE.Vector3(0, 82 + extra, 86 + extra * 0.9)
-        : new THREE.Vector3(0, 62 + extra, 66 + extra * 0.85);
-    }
     const cx = centerXOverride !== undefined ? centerXOverride : getOverviewFocusCenterX();
     // Centered Hokkaido Winter Ring-Road Island (164×112):
     // Default overview starts at azimuth = 0 (due South -> due North) at (0, 46, 68) looking at (0, 1.5, 0), with free 360° OrbitControls rotation.
@@ -3032,14 +2958,14 @@ export default function Arena3DPage() {
         clickedPlayerIdRef.current = null;
         const focusX = getOverviewFocusCenterX();
         const overviewPos = getOverviewCameraPos(focusX);
-        const overviewTarget = new THREE.Vector3(focusX, TYCOON_FEATURE_ENABLED ? 1.2 : 1.5, 0);
+        const overviewTarget = new THREE.Vector3(focusX, 1.5, 0);
         cameraLookAtRef.current.copy(overviewTarget);
         if (orbit) {
           orbit.enabled = true;
           orbit.target.copy(overviewTarget);
         }
         if (ctrl) {
-          ctrl.setOverviewPose(overviewPos, overviewTarget, TYCOON_FEATURE_ENABLED ? 38 : 45);
+          ctrl.setOverviewPose(overviewPos, overviewTarget, 45);
           ctrl.setMode('overview');
         } else {
           cameraTargetPosRef.current = overviewPos;
@@ -3175,30 +3101,24 @@ export default function Arena3DPage() {
 
     const roamingList = initialPlayers;
     const laneCount = 7;
-    const trackStartX = TYCOON_FEATURE_ENABLED ? -40.0 : -24.0;
-    const trackEndX = TYCOON_FEATURE_ENABLED ? 12.0 : 24.0;
+    const trackStartX = -24.0;
+    const trackEndX = 24.0;
     const trackCenterX = (trackStartX + trackEndX) / 2;
     const halfLen = (trackEndX - trackStartX) / 2;
     const sideTrackZ = 0;
-    const trackWidth = TYCOON_FEATURE_ENABLED ? 10.8 : 17.0;
+    const trackWidth = 17.0;
     const arenaClearWidth = trackWidth;
-    const foodZoneCenter = TYCOON_FEATURE_ENABLED
-      ? { x: -31.5, z: -20.5 }
-      : { x: -58.5, z: -1.0 };
-    const onsenCenter = TYCOON_FEATURE_ENABLED
-      ? { x: -15.5, z: -20.8 }
-      : { x: -33.0, z: -37.5 };
-    const lighthousePos = TYCOON_FEATURE_ENABLED
-      ? null
-      : new THREE.Vector3(-65.5, 0, -39.5);
+    const foodZoneCenter = { x: -58.5, z: -1.0 };
+    const onsenCenter = { x: -33.0, z: -37.5 };
+    const lighthousePos = new THREE.Vector3(-65.5, 0, -39.5);
     // โซนลานกีฬา 2×2 ฝั่งตะวันออก (วอลเลย์บอล / ฟุตบอล / ซูโม่ / เทควันโด / ประติมากรรมน้ำแข็งศูนย์กลาง)
-    const sportsPlazaX = TYCOON_FEATURE_ENABLED ? 27.5 : 50.0;
-    const sportsCourtyardX = TYCOON_FEATURE_ENABLED ? 34.8 : 58.5;
-    const sportsPlazaBackX = TYCOON_FEATURE_ENABLED ? 41.5 : 67.5;
+    const sportsPlazaX = 50.0;
+    const sportsCourtyardX = 58.5;
+    const sportsPlazaBackX = 67.5;
     const specPerSide = Math.max(1, Math.ceil(roamingList.length / 2));
     const specRows = Math.max(1, Math.ceil(specPerSide / 14));
     const islandCenterX = 0;
-    const islandW = TYCOON_FEATURE_ENABLED ? 142 : 164;
+    const islandW = 164;
     // Hokkaido Winter Ring-Road Island (164×112 ศูนย์กลาง (0,0), ขยายขอบเหนือ -Z อัตโนมัติทีละ +16 เมื่อหมู่บ้านมีมากกว่า 1 แถว)
     const villagePreviewSlots = computeNorthVillageSlotLayouts({
       houses: initialHouses,
@@ -3208,14 +3128,10 @@ export default function Arena3DPage() {
     });
     const baseSouthHalfD = 56;
     const northMetrics = computeDynamicNorthEdgeMetrics(villagePreviewSlots, baseSouthHalfD);
-    const islandD = TYCOON_FEATURE_ENABLED
-      ? 108
-      : northMetrics.northHalfD + baseSouthHalfD;
-    const islandCenterZ = TYCOON_FEATURE_ENABLED
-      ? 0
-      : (baseSouthHalfD - northMetrics.northHalfD) / 2;
-    const islandCornerRadius = TYCOON_FEATURE_ENABLED ? 0 : 24;
-    const walkInset = TYCOON_FEATURE_ENABLED ? 1.8 : 2.6;
+    const islandD = northMetrics.northHalfD + baseSouthHalfD;
+    const islandCenterZ = (baseSouthHalfD - northMetrics.northHalfD) / 2;
+    const islandCornerRadius = 24;
+    const walkInset = 2.6;
     const outerIslandBounds: WalkBounds = {
       minX: islandCenterX - islandW / 2,
       maxX: islandCenterX + islandW / 2,
@@ -3229,9 +3145,9 @@ export default function Arena3DPage() {
       minZ: outerIslandBounds.minZ + walkInset,
       maxZ: outerIslandBounds.maxZ - walkInset,
       cornerRadius: Math.max(0, islandCornerRadius - walkInset),
-      extensions: TYCOON_FEATURE_ENABLED ? undefined : ISLAND_PIER_WALK_SPECS,
+      extensions: ISLAND_PIER_WALK_SPECS,
     };
-    const islandSeaLevelY = TYCOON_FEATURE_ENABLED ? -0.42 : ISLAND_SEA_LEVEL_Y;
+    const islandSeaLevelY = ISLAND_SEA_LEVEL_Y;
     // Smooth ground height sampler so players can walk up the broad 11-step wooden snow stairs onto the NW Lighthouse Cape Hill (Y=+3.2)
     const sampleIslandGroundY = (wx: number, wz: number): number => {
       if (!lighthousePos) return 0.2;
@@ -3385,7 +3301,7 @@ export default function Arena3DPage() {
 
     // Dynamic Shader Gradient Sky Dome (smooth 1.5s lerp across day / golden / cozy_night)
     const pastelSkyDome = buildPastelSkyDome(
-      TYCOON_FEATURE_ENABLED ? 420 : 460,
+      460,
       initLightingTarget.skyTopColor,
       initLightingTarget.skyHorizonColor,
       initLightingTarget.fogColor
@@ -3395,18 +3311,14 @@ export default function Arena3DPage() {
     scene.add(pastelSkyDome);
 
     // 2-Draw-Call Distant Hokkaido Snow Mountain Ring surrounding the winter ocean horizon
-    const horizonMountains = !TYCOON_FEATURE_ENABLED
-      ? buildDistantMountainRing({
-        islandCenterX,
-        islandCenterZ,
-        islandW,
-        islandD,
-        baseY: islandSeaLevelY - 0.6,
-      })
-      : null;
-    if (horizonMountains) {
-      scene.add(horizonMountains.group);
-    }
+    const horizonMountains = buildDistantMountainRing({
+      islandCenterX,
+      islandCenterZ,
+      islandW,
+      islandD,
+      baseY: islandSeaLevelY - 0.6,
+    });
+    scene.add(horizonMountains.group);
 
     // Night & Seasonal Festival Sky Controller (pluggable via @/festivals)
     const nightSkyController = createIslandNightSkyController(festival.moduleRef.current, {
@@ -3420,13 +3332,13 @@ export default function Arena3DPage() {
     });
 
     const camera = new THREE.PerspectiveCamera(
-      TYCOON_FEATURE_ENABLED ? 38 : 45,
+      45,
       window.innerWidth / window.innerHeight,
       0.1,
-      TYCOON_FEATURE_ENABLED ? 560 : 720
+      720
     );
-    const overviewCenterX = TYCOON_FEATURE_ENABLED ? 0 : islandCenterX;
-    const overviewTargetY = TYCOON_FEATURE_ENABLED ? 1.2 : 1.5;
+    const overviewCenterX = islandCenterX;
+    const overviewTargetY = 1.5;
     if (savedCameraPosRef.current) {
       camera.position.copy(savedCameraPosRef.current);
     } else {
@@ -3476,7 +3388,7 @@ export default function Arena3DPage() {
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
     controls.minDistance = 4.5;
-    controls.maxDistance = TYCOON_FEATURE_ENABLED ? 310 : 280;
+    controls.maxDistance = 280;
     controls.target.copy(cameraLookAtRef.current);
     controls.enabled = cameraModeRef.current === 'overview';
     controls.update();
@@ -3485,18 +3397,14 @@ export default function Arena3DPage() {
     const cameraController = new CameraController(camera, renderer.domElement, {
       initialMode: cameraModeRef.current,
       initialPreset: cameraPresetRef.current,
-      overviewFov: TYCOON_FEATURE_ENABLED ? 38 : 45,
+      overviewFov: 45,
       overviewPosition: getOverviewCameraPos(overviewCenterX),
       overviewLookAt: new THREE.Vector3(overviewCenterX, overviewTargetY, 0),
-      ...(!TYCOON_FEATURE_ENABLED
-        ? {
-          minDistance: 2.8,
-          maxDistance: 22.0,
-          autoAlignYaw: true,
-          autoAlignSpeed: 1.85,
-          autoAlignPauseSec: 2.0,
-        }
-        : {}),
+      minDistance: 2.8,
+      maxDistance: 22.0,
+      autoAlignYaw: true,
+      autoAlignSpeed: 1.85,
+      autoAlignPauseSec: 2.0,
       onModeChange: (nextMode) => {
         cameraModeRef.current = nextMode;
         setCameraModeUi(nextMode);
@@ -3566,9 +3474,7 @@ export default function Arena3DPage() {
     // Hand-Painted Pale-Blue Winter Snow Ground (#e8f2fa) so pure-white (#ffffff) roof snow pops softly on its own
     const snowGroundTex = createHandPaintedSnowGroundTexture();
 
-    const islandGeo = TYCOON_FEATURE_ENABLED
-      ? new THREE.BoxGeometry(islandW, 1.1, islandD)
-      : createOrganicRoundedIslandGeometry(islandW, islandD, islandCornerRadius, 0.78, 3.8);
+    const islandGeo = createOrganicRoundedIslandGeometry(islandW, islandD, islandCornerRadius, 0.78, 3.8);
     const island = new THREE.Mesh(
       islandGeo,
       createStylizedToonMaterial({
@@ -3577,24 +3483,22 @@ export default function Arena3DPage() {
         outline: false,
       })
     );
-    island.position.set(islandCenterX, TYCOON_FEATURE_ENABLED ? -0.55 : 0, islandCenterZ);
+    island.position.set(islandCenterX, 0, islandCenterZ);
     island.receiveShadow = true;
     scene.add(island);
 
-    // Central Boulevard 7-Lane Step-Progress Track (ลู่วิ่งก้าวเดินกลางลานกิจกรรม — ทรงแคปซูลโค้งมนใน Ring-Road mode!)
+    // Central Boulevard 7-Lane Step-Progress Track (ลู่วิ่งก้าวเดินกลางลานกิจกรรม — ทรงแคปซูลโค้งมน!)
     const trackCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(trackStartX, 0.14, sideTrackZ),
       new THREE.Vector3(trackCenterX, 0.14, sideTrackZ),
       new THREE.Vector3(trackEndX, 0.14, sideTrackZ),
     ]);
 
-    const segments = 120;
     const trackCapsuleHalfX = halfLen + 3.0;
     const trackCapsuleHalfZ = trackWidth / 2;
     const trackCapsuleR = Math.min(5.4, trackCapsuleHalfZ - 0.5);
-    let trackGeo: THREE.BufferGeometry;
-    if (!TYCOON_FEATURE_ENABLED) {
-      // Rounded-capsule stadium track surface with planar UVs preserving all 7 lanes & center snowflake rune
+    // Rounded-capsule stadium track surface with planar UVs preserving all 7 lanes & center snowflake rune
+    const trackGeo = (() => {
       const hw = trackCapsuleHalfX;
       const hd = trackCapsuleHalfZ;
       const r = trackCapsuleR;
@@ -3624,31 +3528,8 @@ export default function Arena3DPage() {
       }
       uvAttr.needsUpdate = true;
       capGeo.computeVertexNormals();
-      trackGeo = capGeo;
-    } else {
-      const positions: number[] = [];
-      const uvs: number[] = [];
-      const indices: number[] = [];
-      for (let i = 0; i <= segments; i++) {
-        const t = i / segments;
-        const pt = trackCurve.getPointAt(t);
-        const tan = trackCurve.getTangentAt(t);
-        const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-        const left = pt.clone().addScaledVector(normal, -trackWidth / 2);
-        const right = pt.clone().addScaledVector(normal, trackWidth / 2);
-        positions.push(left.x, left.y, left.z, right.x, right.y, right.z);
-        uvs.push(t, 0, t, 1);
-        if (i < segments) {
-          const base = i * 2;
-          indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
-        }
-      }
-      trackGeo = new THREE.BufferGeometry();
-      trackGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      trackGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      trackGeo.setIndex(indices);
-      trackGeo.computeVertexNormals();
-    }
+      return capGeo;
+    })();
 
     // Bright Azure Snow Racing Track (#4d82bd alternating #6296cf, soft white #f4f9ff lanes, no outline)
     const trackCanvas = document.createElement('canvas');
@@ -3715,8 +3596,8 @@ export default function Arena3DPage() {
       emissiveIntensity: 0.08,
       outline: false,
     });
-    if (!TYCOON_FEATURE_ENABLED) {
-      // Closed rounded-capsule snowbank curb wrapping cleanly around the stadium track ends
+    // Closed rounded-capsule snowbank curb wrapping cleanly around the stadium track ends
+    {
       const hw = trackCapsuleHalfX;
       const hd = trackCapsuleHalfZ;
       const r = trackCapsuleR;
@@ -3746,30 +3627,13 @@ export default function Arena3DPage() {
       const curbLoopCurve = new THREE.CatmullRomCurve3(curbPts, true);
       const curbLoopTube = new THREE.Mesh(new THREE.TubeGeometry(curbLoopCurve, 140, 0.24, 8, true), curbMat);
       scene.add(curbLoopTube);
-    } else {
-      [
-        { offset: -trackWidth / 2, radius: 0.24, mat: curbMat },
-        { offset: trackWidth / 2, radius: 0.24, mat: curbMat },
-      ].forEach(({ offset, radius, mat }) => {
-        const pts: THREE.Vector3[] = [];
-        for (let i = 0; i <= segments; i++) {
-          const t = i / segments;
-          const pt = trackCurve.getPointAt(t);
-          const tan = trackCurve.getTangentAt(t);
-          const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-          pts.push(pt.clone().addScaledVector(normal, offset).setY(0.2));
-        }
-        const lineCurve = new THREE.CatmullRomCurve3(pts);
-        const lineTube = new THREE.Mesh(new THREE.TubeGeometry(lineCurve, 120, radius, 8, false), mat);
-        scene.add(lineTube);
-      });
     }
 
     const startPt = trackCurve.getPointAt(0.01);
     const startTan = trackCurve.getTangentAt(0.01);
     const startAngle = Math.atan2(-startTan.z, startTan.x);
     const startLine = new THREE.Mesh(
-      new THREE.BoxGeometry(0.35, 0.05, TYCOON_FEATURE_ENABLED ? trackWidth - 0.2 : trackWidth - 1.0),
+      new THREE.BoxGeometry(0.35, 0.05, trackWidth - 1.0),
       lineMat
     );
     startLine.position.set(startPt.x, 0.19, startPt.z);
@@ -3823,10 +3687,10 @@ export default function Arena3DPage() {
         islandW,
         islandD,
         islandCornerRadius,
-        ringRoadLayout: !TYCOON_FEATURE_ENABLED,
-        lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
-        northPineZ: TYCOON_FEATURE_ENABLED ? undefined : northMetrics.northPineZ,
-        northGazeboZ: TYCOON_FEATURE_ENABLED ? undefined : northMetrics.northGazeboZ,
+        ringRoadLayout: true,
+        lighthousePos: { x: lighthousePos.x, z: lighthousePos.z },
+        northPineZ: northMetrics.northPineZ,
+        northGazeboZ: northMetrics.northGazeboZ,
         specRows,
         oceanSegments: qCfg.oceanSegments,
         trackStartX,
@@ -3838,84 +3702,67 @@ export default function Arena3DPage() {
     );
     scene.add(decorGroup);
 
-    // Clean Landmark Tags for West Food Market (seasonal theme-aware), North Onsen, and NW Lighthouse Cape (Ring-Road mode)
+    // Clean Landmark Tags for West Food Market (seasonal theme-aware), North Onsen, and NW Lighthouse Cape
     const activeMarketMeta = getActiveIslandMarketMeta();
-    let foodMarketTagEl: HTMLElement | null = null;
-    let onsenTagEl: HTMLElement | null = null;
-    let lighthouseTagEl: HTMLElement | null = null;
-    if (!TYCOON_FEATURE_ENABLED) {
-      foodMarketTagEl = document.createElement('div');
-      foodMarketTagEl.className = 'player-tag cursor-pointer';
-      foodMarketTagEl.onclick = () => {
-        if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = new THREE.Vector3(
-            foodZoneCenter.x + activeMarketMeta.focusWalkOffset.x,
-            0.2,
-            foodZoneCenter.z + activeMarketMeta.focusWalkOffset.z
-          );
-        }
-        cameraLookAtRef.current.set(
-          foodZoneCenter.x + activeMarketMeta.focusLookAtOffset.x,
-          activeMarketMeta.focusLookAtOffset.y,
-          foodZoneCenter.z + activeMarketMeta.focusLookAtOffset.z
+    const foodMarketTagEl = document.createElement('div');
+    foodMarketTagEl.className = 'player-tag cursor-pointer';
+    foodMarketTagEl.onclick = () => {
+      if (walkingSpectatorIdRef.current !== null) {
+        walkTargetRef.current = new THREE.Vector3(
+          foodZoneCenter.x + activeMarketMeta.focusWalkOffset.x,
+          0.2,
+          foodZoneCenter.z + activeMarketMeta.focusWalkOffset.z
         );
-        cameraTargetPosRef.current = new THREE.Vector3(
-          foodZoneCenter.x + activeMarketMeta.focusCameraOffset.x,
-          activeMarketMeta.focusCameraOffset.y,
-          foodZoneCenter.z + activeMarketMeta.focusCameraOffset.z
-        );
-      };
-      foodMarketTagEl.innerHTML = `
-        <div class="player-tag-pill">
-          ${activeMarketMeta.tagEmoji} ${activeMarketMeta.tagTitleTh}<span class="tag-detail"> • ${activeMarketMeta.tagDetailTh}</span>
-        </div>
-      `;
-      labelsContainer.appendChild(foodMarketTagEl);
-
-      onsenTagEl = document.createElement('div');
-      onsenTagEl.className = 'player-tag cursor-pointer';
-      onsenTagEl.onclick = () => {
-        if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 10.6);
-        }
-        cameraLookAtRef.current.set(onsenCenter.x, 2.2, onsenCenter.z);
-        cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 12.5, onsenCenter.z + 18.5);
-      };
-      onsenTagEl.innerHTML = `
-        <div class="player-tag-pill">
-          ♨️ ออนเซ็น<span class="tag-detail"> • บ่อน้ำพุร้อน 2 ชั้น</span>
-        </div>
-      `;
-      labelsContainer.appendChild(onsenTagEl);
-
-      if (lighthousePos) {
-        lighthouseTagEl = document.createElement('div');
-        lighthouseTagEl.className = 'player-tag cursor-pointer';
-        lighthouseTagEl.onclick = () => {
-          if (walkingSpectatorIdRef.current !== null) {
-            walkTargetRef.current = new THREE.Vector3(lighthousePos.x + 11.2, 0.2, lighthousePos.z + 9.2);
-          }
-          cameraLookAtRef.current.set(lighthousePos.x, 6.5, lighthousePos.z);
-          cameraTargetPosRef.current = new THREE.Vector3(lighthousePos.x, 18.0, lighthousePos.z + 24.0);
-        };
-        lighthouseTagEl.innerHTML = `
-          <div class="player-tag-pill">
-            🚨 ประภาคาร<span class="tag-detail"> • จุดชมวิวแหลมเหนือ</span>
-          </div>
-        `;
-        labelsContainer.appendChild(lighthouseTagEl);
       }
-    }
+      cameraLookAtRef.current.set(
+        foodZoneCenter.x + activeMarketMeta.focusLookAtOffset.x,
+        activeMarketMeta.focusLookAtOffset.y,
+        foodZoneCenter.z + activeMarketMeta.focusLookAtOffset.z
+      );
+      cameraTargetPosRef.current = new THREE.Vector3(
+        foodZoneCenter.x + activeMarketMeta.focusCameraOffset.x,
+        activeMarketMeta.focusCameraOffset.y,
+        foodZoneCenter.z + activeMarketMeta.focusCameraOffset.z
+      );
+    };
+    foodMarketTagEl.innerHTML = `
+      <div class="player-tag-pill">
+        ${activeMarketMeta.tagEmoji} ${activeMarketMeta.tagTitleTh}<span class="tag-detail"> • ${activeMarketMeta.tagDetailTh}</span>
+      </div>
+    `;
+    labelsContainer.appendChild(foodMarketTagEl);
 
-    // Outer Island Ring: Grand 40-Tile 3D Tycoon Boardwalk (สร้างเฉพาะเมื่อเปิด TYCOON_FEATURE_ENABLED)
-    const islandTycoonBoard = TYCOON_FEATURE_ENABLED
-      ? createIslandTycoonBoardController({
-        scene,
-        onSelectTile: (idx) => setTycoonInspectedTile(idx),
-      })
-      : null;
-    islandTycoonBoard?.syncTiles(tycoonTilesRef.current, tycoonPlayersRef.current);
-    islandTycoonCtrlRef.current = islandTycoonBoard;
+    const onsenTagEl = document.createElement('div');
+    onsenTagEl.className = 'player-tag cursor-pointer';
+    onsenTagEl.onclick = () => {
+      if (walkingSpectatorIdRef.current !== null) {
+        walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 10.6);
+      }
+      cameraLookAtRef.current.set(onsenCenter.x, 2.2, onsenCenter.z);
+      cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 12.5, onsenCenter.z + 18.5);
+    };
+    onsenTagEl.innerHTML = `
+      <div class="player-tag-pill">
+        ♨️ ออนเซ็น<span class="tag-detail"> • บ่อน้ำพุร้อน 2 ชั้น</span>
+      </div>
+    `;
+    labelsContainer.appendChild(onsenTagEl);
+
+    const lighthouseTagEl = document.createElement('div');
+    lighthouseTagEl.className = 'player-tag cursor-pointer';
+    lighthouseTagEl.onclick = () => {
+      if (walkingSpectatorIdRef.current !== null) {
+        walkTargetRef.current = new THREE.Vector3(lighthousePos.x + 11.2, 0.2, lighthousePos.z + 9.2);
+      }
+      cameraLookAtRef.current.set(lighthousePos.x, 6.5, lighthousePos.z);
+      cameraTargetPosRef.current = new THREE.Vector3(lighthousePos.x, 18.0, lighthousePos.z + 24.0);
+    };
+    lighthouseTagEl.innerHTML = `
+      <div class="player-tag-pill">
+        🚨 ประภาคาร<span class="tag-detail"> • จุดชมวิวแหลมเหนือ</span>
+      </div>
+    `;
+    labelsContainer.appendChild(lighthouseTagEl);
 
     const stepTrackBannerTagEl = document.createElement('div');
     stepTrackBannerTagEl.className = 'player-tag pointer-events-none';
@@ -3927,19 +3774,13 @@ export default function Arena3DPage() {
     labelsContainer.appendChild(stepTrackBannerTagEl);
 
     // 3D Golden Finishers 100% Hall-of-Fame Podium right past the Finish Arch!
-    const finishersPodiumPos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? trackEndX + 5.2 : 30.0,
-      0.12,
-      sideTrackZ
-    );
+    const finishersPodiumPos = new THREE.Vector3(30.0, 0.12, sideTrackZ);
     const finishersPodiumGroup = new THREE.Group();
     finishersPodiumGroup.position.copy(finishersPodiumPos);
-    if (!TYCOON_FEATURE_ENABLED) {
-      finishersPodiumGroup.scale.set(1.4, 1.38, 1.26);
-    }
+    finishersPodiumGroup.scale.set(1.4, 1.38, 1.26);
     finishersPodiumGroup.add(
       createSoftContactShadowMesh(2.25, 2.55, {
-        y: (CONTACT_SHADOW_DEFAULT_Y - finishersPodiumPos.y) / (TYCOON_FEATURE_ENABLED ? 1 : 1.38),
+        y: (CONTACT_SHADOW_DEFAULT_Y - finishersPodiumPos.y) / 1.38,
         opacity: 0.32,
       })
     );
@@ -3992,7 +3833,7 @@ export default function Arena3DPage() {
     const crosswalkGroup = new THREE.Group();
     crosswalkGroup.position.set(crosswalkPt.x, 0.2, crosswalkPt.z);
     crosswalkGroup.rotation.y = crosswalkAngle;
-    const crosswalkStripeW = TYCOON_FEATURE_ENABLED ? 2.6 : 3.4;
+    const crosswalkStripeW = 3.4;
     const stripeCount = Math.floor((trackWidth - 0.6) / 0.85);
     for (let s = 0; s < stripeCount; s++) {
       const zOff = (s - (stripeCount - 1) / 2) * 0.85;
@@ -4039,14 +3880,14 @@ export default function Arena3DPage() {
       const dxC = pos.x - crosswalkPt.x;
       const dzC = pos.z - crosswalkPt.z;
       const alongCrosswalk = Math.abs(dxC * crosswalkTan.x + dzC * crosswalkTan.z);
-      const onCrosswalk = alongCrosswalk < (TYCOON_FEATURE_ENABLED ? 1.85 : 2.1);
+      const onCrosswalk = alongCrosswalk < 2.1;
       return { onTrack, onCrosswalk, t, pt: trackSamples[nearestIdx] };
     };
 
     // 3D Real-Person Full-Body Arena Guard (พี่ยามคุมลู่สายกิน) หันเฉียง 3/4 มองทางม้าลายและกล้องหลักพร้อมกัน!
     const guardPostPos = crosswalkPt
       .clone()
-      .addScaledVector(crosswalkNorm, trackWidth / 2 + (TYCOON_FEATURE_ENABLED ? 1.9 : 2.5));
+      .addScaledVector(crosswalkNorm, trackWidth / 2 + 2.5);
     guardPostPos.y = 0.2;
     const guardIdleRotY = -Math.PI * 0.34;
     const guardParts = buildCustomGuardCharacter('/images/guard_face_tex.jpg');
@@ -4073,27 +3914,17 @@ export default function Arena3DPage() {
     let lastGuardWarnAt = 0;
 
     // 3D Pet Café Building (Hero Scale 9.8×8.2, rotY: +0.78 หันเฉียง 3/4 SE เข้าลานน้ำพุและกล้องหลักสมมาตรกับฝั่ง SE (-46.5, +30.5))
-    const cafeRotY = TYCOON_FEATURE_ENABLED ? 0.28 : 0.78;
-    const cafePos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? -31.5 : -46.5,
-      TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
-      TYCOON_FEATURE_ENABLED ? 20.5 : 30.5
-    );
+    const cafeRotY = 0.78;
+    const cafePos = new THREE.Vector3(-46.5, 0.0, 30.5);
     const petCafeGroup = new THREE.Group();
     petCafeGroup.position.copy(cafePos);
     petCafeGroup.rotation.y = cafeRotY;
-    if (!TYCOON_FEATURE_ENABLED) {
-      petCafeGroup.scale.set(1.44, 1.42, 1.42);
-    }
+    petCafeGroup.scale.set(1.44, 1.42, 1.42);
     petCafeGroup.add(
-      createSoftContactShadowMesh(
-        TYCOON_FEATURE_ENABLED ? 3.2 : 4.25,
-        TYCOON_FEATURE_ENABLED ? 2.85 : 3.65,
-        {
-          y: (CONTACT_SHADOW_DEFAULT_Y - cafePos.y) / (TYCOON_FEATURE_ENABLED ? 1 : 1.42),
-          opacity: 0.34,
-        }
-      )
+      createSoftContactShadowMesh(4.25, 3.65, {
+        y: (CONTACT_SHADOW_DEFAULT_Y - cafePos.y) / 1.42,
+        opacity: 0.34,
+      })
     );
 
     const roofSnowMat = new THREE.MeshStandardMaterial({
@@ -4103,80 +3934,7 @@ export default function Arena3DPage() {
       roughness: 0.72,
     });
 
-    if (TYCOON_FEATURE_ENABLED) {
-      // Legacy Tycoon-mode Pet Café proportions
-      const cafeDeck = new THREE.Mesh(
-        new THREE.BoxGeometry(5.2, 0.22, 4.6),
-        new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.85 })
-      );
-      cafeDeck.position.y = 0.11;
-      cafeDeck.receiveShadow = true;
-      petCafeGroup.add(cafeDeck);
-
-      const cafeBody = new THREE.Mesh(
-        new THREE.BoxGeometry(4.2, 2.7, 3.3),
-        new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.7 })
-      );
-      cafeBody.position.set(0, 1.55, -0.35);
-      cafeBody.castShadow = true;
-      cafeBody.receiveShadow = true;
-      petCafeGroup.add(cafeBody);
-
-      const cafeRoof = new THREE.Mesh(
-        new THREE.ConeGeometry(3.45, 1.65, 4),
-        new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.65 })
-      );
-      cafeRoof.rotation.y = Math.PI / 4;
-      cafeRoof.position.set(0, 3.65, -0.35);
-      cafeRoof.castShadow = true;
-      const cafeRoofSnow = new THREE.Mesh(new THREE.ConeGeometry(3.32, 0.85, 4), roofSnowMat);
-      cafeRoofSnow.rotation.y = Math.PI / 4;
-      cafeRoofSnow.position.set(0, 4.08, -0.35);
-      petCafeGroup.add(cafeRoof, cafeRoofSnow);
-
-      for (let i = 0; i < 6; i++) {
-        const stripe = new THREE.Mesh(
-          new THREE.BoxGeometry(0.68, 0.12, 1.05),
-          new THREE.MeshStandardMaterial({
-            color: i % 2 === 0 ? 0xf472b6 : 0xffffff,
-            roughness: 0.5,
-          })
-        );
-        stripe.position.set(-1.7 + i * 0.68, 2.32, 1.65);
-        stripe.rotation.x = 0.28;
-        petCafeGroup.add(stripe);
-      }
-
-      const cafeDoor = new THREE.Mesh(
-        new THREE.BoxGeometry(1.1, 1.85, 0.12),
-        new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.6 })
-      );
-      cafeDoor.position.set(-0.9, 1.12, 1.32);
-      const cafeWindow = new THREE.Mesh(
-        new THREE.BoxGeometry(1.55, 1.15, 0.12),
-        new THREE.MeshStandardMaterial({
-          color: 0xfef08a,
-          emissive: 0xf59e0b,
-          emissiveIntensity: 0.55,
-          roughness: 0.2,
-        })
-      );
-      cafeWindow.position.set(0.85, 1.45, 1.32);
-      petCafeGroup.add(cafeDoor, cafeWindow);
-
-      const pawSign = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.55, 0.55, 0.16, 16),
-        new THREE.MeshStandardMaterial({
-          color: 0xfbcfe8,
-          emissive: 0xf472b6,
-          emissiveIntensity: 0.35,
-        })
-      );
-      pawSign.rotation.x = Math.PI / 2;
-      pawSign.position.set(0, 3.25, 1.2);
-      petCafeGroup.add(pawSign);
-      convertGroupToStylizedToon(petCafeGroup, { outline: true });
-    } else {
+    {
       // Character-Proportional Hand-Painted Toon Pet Café (6.8×5.8 deck, doorway 2.28w×3.25h)
       const cafeWoodTex = createPaintedWoodTexture();
       const cafeWinTex = createGlowingWindowTexture();
@@ -4289,9 +4047,7 @@ export default function Arena3DPage() {
     cafeTagEl.className = 'player-tag cursor-pointer';
     cafeTagEl.onclick = () => {
       cameraLookAtRef.current.set(cafePos.x, 3.0, cafePos.z);
-      cameraTargetPosRef.current = TYCOON_FEATURE_ENABLED
-        ? new THREE.Vector3(cafePos.x, 9.5, cafePos.z + 15.0)
-        : new THREE.Vector3(cafePos.x + 11.5, 9.2, cafePos.z + 9.5);
+      cameraTargetPosRef.current = new THREE.Vector3(cafePos.x + 11.5, 9.2, cafePos.z + 9.5);
       if (isNearCafeRef.current) {
         setIsPetCafeOpen(true);
       }
@@ -4304,23 +4060,17 @@ export default function Arena3DPage() {
     labelsContainer.appendChild(cafeTagEl);
 
     // 3D Fortune Teller Pavilion (Hero Scale r = 4.9 บนปีกซ้ายจัตุรัสครึ่งวงกลมฝั่งใต้ (-32.5, +32.0) rotY: +0.48 หันเฉียง 3/4 SSE รับลานน้ำพุและกล้องหลัก, scale 1.85)
-    const fortuneRotY = TYCOON_FEATURE_ENABLED ? 0.2 : 0.48;
-    const fortunePos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? -17.5 : -32.5,
-      TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
-      TYCOON_FEATURE_ENABLED ? 20.5 : 32.0
-    );
+    const fortuneRotY = 0.48;
+    const fortunePos = new THREE.Vector3(-32.5, 0.0, 32.0);
     const fortuneBoothController = createFortuneBoothController({
       scene,
       labelsContainer,
       position: fortunePos,
       rotationY: fortuneRotY,
-      scale: TYCOON_FEATURE_ENABLED ? 1 : 1.85,
+      scale: 1.85,
       onSelectBooth: () => {
         cameraLookAtRef.current.set(fortunePos.x, 2.8, fortunePos.z);
-        cameraTargetPosRef.current = TYCOON_FEATURE_ENABLED
-          ? new THREE.Vector3(fortunePos.x, 9.5, fortunePos.z + 14.5)
-          : new THREE.Vector3(fortunePos.x + 10.5, 9.2, fortunePos.z + 9.5);
+        cameraTargetPosRef.current = new THREE.Vector3(fortunePos.x + 10.5, 9.2, fortunePos.z + 9.5);
         setIsFortuneOpen(true);
       },
     });
@@ -4335,53 +4085,49 @@ export default function Arena3DPage() {
       islandD,
       sportsPlazaX,
       sportsPlazaBackX,
-      zoneOverrides: TYCOON_FEATURE_ENABLED
-        ? undefined
-        : {
-          volleyball: {
-            x: 50.0,
-            z: -15.5,
-            proximityRadius: 8.5,
-            scaleX: 15.4 / 13.6,
-            scaleY: 1.24,
-            scaleZ: 10.0 / 8.6,
-          },
-          soccer: {
-            x: 67.5,
-            z: -15.5,
-            proximityRadius: 8.5,
-            scaleX: 16.0 / 14.1,
-            scaleY: 1.24,
-            scaleZ: 10.4 / 9.1,
-          },
-          sumo: {
-            x: 50.0,
-            z: 15.5,
-            rotY: -0.52,
-            proximityRadius: 7.5,
-            scaleX: 1.64,
-            scaleY: 1.48,
-            scaleZ: 1.64,
-          },
-          taekwondo: {
-            x: 67.5,
-            z: 15.5,
-            rotY: -0.35,
-            proximityRadius: 7.5,
-            scaleX: 1.84,
-            scaleY: 1.56,
-            scaleZ: 1.86,
-          },
+      zoneOverrides: {
+        volleyball: {
+          x: 50.0,
+          z: -15.5,
+          proximityRadius: 8.5,
+          scaleX: 15.4 / 13.6,
+          scaleY: 1.24,
+          scaleZ: 10.0 / 8.6,
         },
+        soccer: {
+          x: 67.5,
+          z: -15.5,
+          proximityRadius: 8.5,
+          scaleX: 16.0 / 14.1,
+          scaleY: 1.24,
+          scaleZ: 10.4 / 9.1,
+        },
+        sumo: {
+          x: 50.0,
+          z: 15.5,
+          rotY: -0.52,
+          proximityRadius: 7.5,
+          scaleX: 1.64,
+          scaleY: 1.48,
+          scaleZ: 1.64,
+        },
+        taekwondo: {
+          x: 67.5,
+          z: 15.5,
+          rotY: -0.35,
+          proximityRadius: 7.5,
+          scaleX: 1.84,
+          scaleY: 1.56,
+          scaleZ: 1.86,
+        },
+      },
       getPlayers: () => playersRef.current,
       getLiveLobby: (gameId) => getLiveGameLobbyRef.current(gameId),
       getWalkingSpectatorId: () => walkingSpectatorIdRef.current,
       isNearZone: (gameId) => isNearGameZoneRef.current(gameId),
       focusCamera: (lookAt, camPos) => {
         cameraLookAtRef.current.copy(lookAt);
-        cameraTargetPosRef.current = TYCOON_FEATURE_ENABLED
-          ? camPos
-          : new THREE.Vector3(lookAt.x, camPos.y, camPos.z);
+        cameraTargetPosRef.current = new THREE.Vector3(lookAt.x, camPos.y, camPos.z);
       },
       walkSpectatorTo: (target) => {
         walkTargetRef.current = target;
@@ -4390,21 +4136,15 @@ export default function Arena3DPage() {
     });
 
     // 3D Ragnarok Mobile Style Hero Wooden Quest Board (Hero Scale 6.4×2.8 บนปีกซ้ายจัตุรัสครึ่งวงกลมฝั่งใต้ (-19.0, +28.5) rotY: +0.24)
-    const questBoardRotY = TYCOON_FEATURE_ENABLED ? 0.14 : 0.24;
-    const questBoardPos = new THREE.Vector3(
-      TYCOON_FEATURE_ENABLED ? -4.5 : -19.0,
-      TYCOON_FEATURE_ENABLED ? 0.2 : 0.0,
-      TYCOON_FEATURE_ENABLED ? 18.2 : 28.5
-    );
+    const questBoardRotY = 0.24;
+    const questBoardPos = new THREE.Vector3(-19.0, 0.0, 28.5);
     const questBoardGroup = new THREE.Group();
     questBoardGroup.position.copy(questBoardPos);
     questBoardGroup.rotation.y = questBoardRotY;
-    if (!TYCOON_FEATURE_ENABLED) {
-      questBoardGroup.scale.set(1.88, 1.82, 2.08);
-    }
+    questBoardGroup.scale.set(1.88, 1.82, 2.08);
     questBoardGroup.add(
       createSoftContactShadowMesh(2.15, 1.05, {
-        y: (CONTACT_SHADOW_DEFAULT_Y - questBoardPos.y) / (TYCOON_FEATURE_ENABLED ? 1 : 1.82),
+        y: (CONTACT_SHADOW_DEFAULT_Y - questBoardPos.y) / 1.82,
         opacity: 0.32,
       })
     );
@@ -4496,8 +4236,8 @@ export default function Arena3DPage() {
 
     // Back-side (-Z, track-facing) Official Weight-Loss Reward Contract Poster (mounted AFTER toon conversion to keep text crisp!)
     const contractPosterGroup = new THREE.Group();
-    const contractScaleX = TYCOON_FEATURE_ENABLED ? 1 : 1.88;
-    const contractScaleY = TYCOON_FEATURE_ENABLED ? 1 : 1.82;
+    const contractScaleX = 1.88;
+    const contractScaleY = 1.82;
     const posterLocalH = 1.24;
     const posterLocalW = (posterLocalH * contractScaleY * (756 / 1024)) / contractScaleX;
 
@@ -5150,43 +4890,16 @@ export default function Arena3DPage() {
         targetPos = preservePose.pos.clone();
         facingY = preservePose.rotY;
       } else {
-        const localSpecPerSide = Math.max(1, Math.ceil(totalRoamers / 2));
-        const side = specSlot % 2 === 0 ? 1 : -1;
-        const sideIdx = Math.floor(specSlot / 2);
-        const maxPerRow = 10;
-        const row = Math.floor(sideIdx / maxPerRow);
-        const idxInRow = sideIdx % maxPerRow;
-        const rowTotal = Math.min(maxPerRow, Math.max(1, localSpecPerSide - row * maxPerRow));
-        const staggerT = (row % 2) * 0.03;
-        const defaultT = Math.min(
-          0.94,
-          0.06 + staggerT + (rowTotal > 1 ? idxInRow / (rowTotal - 1) : 0.5) * 0.86
-        );
-        let ptX = trackStartX + 2.0 + defaultT * (trackEndX - trackStartX - 2.0);
-        let targetZ: number;
-        facingY = side > 0 ? -Math.PI * 0.36 : -Math.PI * 0.56;
-        if (TYCOON_FEATURE_ENABLED) {
-          const dist = trackWidth / 2 + 3.4 + row * 2.6;
-          targetZ = side * dist;
-        } else {
-          const townSpot = townSpawnMap?.get(p.id);
-          if (townSpot) {
-            ptX = townSpot.x;
-            targetZ = townSpot.z;
-            facingY = townSpot.facingY;
-          } else {
-            ptX = -8.0;
-            targetZ = 19.5;
-            facingY = 1.57;
-          }
-        }
+        const townSpot = townSpawnMap?.get(p.id);
+        const ptX = townSpot ? townSpot.x : -8.0;
+        const targetZ = townSpot ? townSpot.z : 19.5;
+        facingY = townSpot ? townSpot.facingY : 1.57;
         targetPos = new THREE.Vector3(ptX, sampleIslandGroundY(ptX, targetZ), targetZ);
 
         // Restore saved walked position ONLY for the active player or friends who moved live in this session;
         // all other characters always use the wide distributed Hokkaido Living Town positions (zero stale clumping!).
         const liveRemoteMoved = Boolean(islandInterpolatorRef.current.getSample(p.id));
         const allowSavedRestore =
-          TYCOON_FEATURE_ENABLED ||
           (activeCurrentUserId !== null && p.id === activeCurrentUserId) ||
           liveRemoteMoved;
         const savedPos = allowSavedRestore ? savedSpectatorPosRef.current[p.id] : undefined;
@@ -5302,7 +5015,6 @@ export default function Arena3DPage() {
         modelKey: computePlayerModelKey(p, activePropType, netPower, isPetRacingOnTrack),
         rankScale,
         isSpectator: isBeachWalker,
-        isInFoodStall: false,
         cheerCount: p.cheerCount ?? 0,
         temptCount: p.temptCount ?? 0,
         isCloseToFinish: !isLegacySpectator && (rankedInfo?.progressRatio ?? 0) >= 0.6,
@@ -5344,25 +5056,23 @@ export default function Arena3DPage() {
     const initialCurrentUserId = currentUserIdRef.current;
     const initialTokens = rebuildStepChaserTokens(initialRanked, false);
 
-    // Distribute characters naturally across all 7 Hokkaido Living Town districts when not in Tycoon mode
+    // Distribute characters naturally across all 7 Hokkaido Living Town districts
     const houseOwnerIdSet = new Set(initialHouses.map((h) => h.userId));
-    const initialTownSpawnMap = !TYCOON_FEATURE_ENABLED
-      ? computeIslandTownSpawnPositions({
-        players: initialPlayers.map((pl, idxR) => {
-          const act =
-            initialPaired[pl.id] ||
-            getDailySpectatorActivity(pl.id, pl.workoutType, Math.max(1, initialPlayers.length), idxR);
-          return {
-            id: pl.id,
-            activityType: act?.animType,
-            isFoodActivity: isEatPath(pl.workoutType),
-            ownsHouse: houseOwnerIdSet.has(pl.id),
-          };
-        }),
-        currentUserId: initialCurrentUserId,
-        bounds: islandWalkBounds,
-      })
-      : null;
+    const initialTownSpawnMap = computeIslandTownSpawnPositions({
+      players: initialPlayers.map((pl, idxR) => {
+        const act =
+          initialPaired[pl.id] ||
+          getDailySpectatorActivity(pl.id, pl.workoutType, Math.max(1, initialPlayers.length), idxR);
+        return {
+          id: pl.id,
+          activityType: act?.animType,
+          isFoodActivity: isEatPath(pl.workoutType),
+          ownsHouse: houseOwnerIdSet.has(pl.id),
+        };
+      }),
+      currentUserId: initialCurrentUserId,
+      bounds: islandWalkBounds,
+    });
 
     let specIdx = 0;
     initialPlayers.forEach((p, idx) => {
@@ -5397,19 +5107,13 @@ export default function Arena3DPage() {
     });
 
     charMeshesRef.current = meshes;
-    roamMarkersRef.current = trackMarkers;
 
-    // Immediately focus camera on the signed-in player once their 3D character mesh spawns (azimuth = 0 straight South in Ring-Road mode!)
+    // Immediately focus camera on the signed-in player once their 3D character mesh spawns
     const curUid = currentUserIdRef.current;
     if (curUid && curUid > 0 && autoFocusedUserIdRef.current !== curUid) {
       const meMesh = meshMap.get(curUid);
       if (meMesh) {
         autoFocusedUserIdRef.current = curUid;
-        if (TYCOON_FEATURE_ENABLED) {
-          const pos = meMesh.rootGroup.position;
-          cameraLookAtRef.current.set(pos.x, 1.6, pos.z);
-          cameraTargetPosRef.current = new THREE.Vector3(pos.x + 2.5, 5.2, pos.z + 7.5);
-        }
       }
     }
 
@@ -5529,72 +5233,63 @@ export default function Arena3DPage() {
     }
 
     // 3D Grand Winter Fountain Plaza (r = 6.2 กลางจัตุรัสครึ่งวงกลมฝั่งใต้แกน X = 0 (0.0, +37.5) รับทางม้าลายและจุด Spawn)
-    const fountainPos = TYCOON_FEATURE_ENABLED ? null : new THREE.Vector3(0.0, 0.0, 37.5);
-    let winterFountainRig: WinterFountainPlazaRig | null = null;
-    let fountainTagEl: HTMLElement | null = null;
-    if (fountainPos) {
-      winterFountainRig = buildWinterFountainPlazaMesh();
-      winterFountainRig.group.position.copy(fountainPos);
-      winterFountainRig.group.rotation.y = 0;
-      scene.add(winterFountainRig.group);
+    const fountainPos = new THREE.Vector3(0.0, 0.0, 37.5);
+    const winterFountainRig: WinterFountainPlazaRig = buildWinterFountainPlazaMesh();
+    winterFountainRig.group.position.copy(fountainPos);
+    winterFountainRig.group.rotation.y = 0;
+    scene.add(winterFountainRig.group);
 
-      fountainTagEl = document.createElement('div');
-      fountainTagEl.className = 'player-tag cursor-pointer';
-      fountainTagEl.onclick = () => {
-        if (walkingSpectatorIdRef.current !== null) {
-          walkTargetRef.current = new THREE.Vector3(fountainPos.x, 0.2, fountainPos.z - 7.8);
-        }
-        cameraLookAtRef.current.set(fountainPos.x, 2.5, fountainPos.z);
-        cameraTargetPosRef.current = new THREE.Vector3(fountainPos.x, 10.5, fountainPos.z + 15.5);
-      };
-      fountainTagEl.innerHTML = `
-        <div class="player-tag-pill">
-          ⛲ ลานน้ำพุ<span class="tag-detail"> • หิมะฮอกไกโด</span>
-        </div>
-      `;
-      labelsContainer.appendChild(fountainTagEl);
-    }
+    const fountainTagEl = document.createElement('div');
+    fountainTagEl.className = 'player-tag cursor-pointer';
+    fountainTagEl.onclick = () => {
+      if (walkingSpectatorIdRef.current !== null) {
+        walkTargetRef.current = new THREE.Vector3(fountainPos.x, 0.2, fountainPos.z - 7.8);
+      }
+      cameraLookAtRef.current.set(fountainPos.x, 2.5, fountainPos.z);
+      cameraTargetPosRef.current = new THREE.Vector3(fountainPos.x, 10.5, fountainPos.z + 15.5);
+    };
+    fountainTagEl.innerHTML = `
+      <div class="player-tag-pill">
+        ⛲ ลานน้ำพุ<span class="tag-detail"> • หิมะฮอกไกโด</span>
+      </div>
+    `;
+    labelsContainer.appendChild(fountainTagEl);
 
     // Visual Pathways + 4 Unified Paved Town Plazas + South Ocean Terrace + West/NE Wooden Fishing Piers + Street Dressing
     const streetDressingObstacles: ReturnType<typeof buildDefaultIslandObstacles> = [];
-    let pathwaysGroupRef: THREE.Group | null = null;
-    let fishingPiersGroup: THREE.Group | null = null;
-    if (!TYCOON_FEATURE_ENABLED && fountainPos) {
-      const villageEndX = VILLAGE_ROW_START_X + VILLAGE_COL_SPACING_X * 4;
-      const pathwaysGroup = buildIslandPathwaysMesh({
-        trackStartX,
-        trackEndX,
-        trackWidth,
-        foodZoneCenter,
-        onsenCenter,
-        villageStartX: VILLAGE_ROW_START_X,
-        villageEndX,
-        villageRowZ: VILLAGE_ROW_BASE_Z,
-        cafePos,
-        fortunePos,
-        questBoardPos,
-        fountainPos,
-        sportsPlazaX,
-        sportsCourtyardX,
-        lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
-      });
-      pathwaysGroupRef = pathwaysGroup;
-      scene.add(pathwaysGroup);
+    const villageEndX = VILLAGE_ROW_START_X + VILLAGE_COL_SPACING_X * 4;
+    const pathwaysGroupRef = buildIslandPathwaysMesh({
+      trackStartX,
+      trackEndX,
+      trackWidth,
+      foodZoneCenter,
+      onsenCenter,
+      villageStartX: VILLAGE_ROW_START_X,
+      villageEndX,
+      villageRowZ: VILLAGE_ROW_BASE_Z,
+      cafePos,
+      fortunePos,
+      questBoardPos,
+      fountainPos,
+      sportsPlazaX,
+      sportsCourtyardX,
+      lighthousePos: { x: lighthousePos.x, z: lighthousePos.z },
+    });
+    scene.add(pathwaysGroupRef);
 
-      const fishingPiersRig = buildIslandFishingPiersMesh(islandSeaLevelY);
-      fishingPiersGroup = fishingPiersRig.group;
-      scene.add(fishingPiersGroup);
-      fishingPiersRig.lamps.forEach((l) => {
-        otaruLamps.push(l);
-      });
+    const fishingPiersRig = buildIslandFishingPiersMesh(islandSeaLevelY);
+    const fishingPiersGroup = fishingPiersRig.group;
+    scene.add(fishingPiersGroup);
+    fishingPiersRig.lamps.forEach((l) => {
+      otaruLamps.push(l);
+    });
 
-      const streetDressing = buildTownStreetDressingMesh();
-      scene.add(streetDressing.group);
-      streetDressing.lamps.forEach((l) => {
-        otaruLamps.push(l);
-      });
-      streetDressingObstacles.push(...streetDressing.obstacles);
-    }
+    const streetDressing = buildTownStreetDressingMesh();
+    scene.add(streetDressing.group);
+    streetDressing.lamps.forEach((l) => {
+      otaruLamps.push(l);
+    });
+    streetDressingObstacles.push(...streetDressing.obstacles);
 
     // 3D North Village Row + 4 Scenic Luxury Villas (เดินไปที่บ้านหลังใดก็ได้เพื่อกดซื้อ/เข้าบ้าน/เยี่ยมชมได้โดยตรง!)
     const buildVillageController = (housesList: PublicIslandHouse[]) =>
@@ -5605,7 +5300,7 @@ export default function Arena3DPage() {
         onsenCenter,
         sportsPlazaX,
         trackStartX,
-        includeSouthLuxury: !TYCOON_FEATURE_ENABLED,
+        includeSouthLuxury: true,
         onSelectHouse: (house, doorPos) => {
           if (walkingSpectatorIdRef.current !== null) {
             walkTargetRef.current = doorPos.clone();
@@ -5652,46 +5347,44 @@ export default function Arena3DPage() {
 
     let villageController = buildVillageController(initialHouses);
 
-    // 2D Solid Obstacle Colliders สำหรับเดินชนและไถลเลียบตึกบนเกาะทุกหลัง (Hero Scale Ring-Road vs Tycoon)
+    // 2D Solid Obstacle Colliders สำหรับเดินชนและไถลเลียบตึกบนเกาะทุกหลัง (Hero Scale Ring-Road)
     const buildObstaclesWithVillage = (vc: ReturnType<typeof createIslandVillageController>) =>
       buildDefaultIslandObstacles({
         cafePos,
         cafeRotY,
-        cafeHalfW: TYCOON_FEATURE_ENABLED ? 2.65 : 4.95,
-        cafeHalfD: TYCOON_FEATURE_ENABLED ? 2.35 : 4.15,
+        cafeHalfW: 4.95,
+        cafeHalfD: 4.15,
         fortunePos,
         fortuneRotY,
-        fortuneRadius: TYCOON_FEATURE_ENABLED ? undefined : 4.9,
+        fortuneRadius: 4.9,
         onsenCenter,
-        onsenRadius: TYCOON_FEATURE_ENABLED ? 4.15 : 9.2,
+        onsenRadius: 9.2,
         foodZoneCenter,
-        foodZoneRotY: TYCOON_FEATURE_ENABLED ? 0 : 0.12,
-        foodHalfW: TYCOON_FEATURE_ENABLED ? 3.1 : 4.5,
-        foodHalfD: TYCOON_FEATURE_ENABLED ? 3.4 : 8.2,
-        foodBackOffset: TYCOON_FEATURE_ENABLED ? 1.2 : 5.2,
+        foodZoneRotY: 0.12,
+        foodHalfW: 4.5,
+        foodHalfD: 8.2,
+        foodBackOffset: 5.2,
         questBoardPos,
         questBoardRotY,
-        questHalfW: TYCOON_FEATURE_ENABLED ? 1.75 : 3.2,
-        questHalfD: TYCOON_FEATURE_ENABLED ? 0.72 : 1.45,
+        questHalfW: 3.2,
+        questHalfD: 1.45,
         finishersPodiumPos,
-        podiumHalfW: TYCOON_FEATURE_ENABLED ? 1.55 : 2.1,
-        podiumHalfD: TYCOON_FEATURE_ENABLED ? 1.95 : 2.4,
+        podiumHalfW: 2.1,
+        podiumHalfD: 2.4,
         sportsCourtyardX,
-        iceMonumentRadius: TYCOON_FEATURE_ENABLED ? 3.65 : 5.0,
-        fountainPos: fountainPos ?? undefined,
+        iceMonumentRadius: 5.0,
+        fountainPos,
         fountainRadius: 6.0,
-        lighthousePos: lighthousePos ? { x: lighthousePos.x, z: lighthousePos.z } : undefined,
+        lighthousePos: { x: lighthousePos.x, z: lighthousePos.z },
         lighthouseRadius: 4.2,
         extraObstacles: [
           ...vc.getObstacles(),
           ...decorObstacles,
           ...streetDressingObstacles,
-          ...(!TYCOON_FEATURE_ENABLED
-            ? buildSportsZoneStructureObstacles({
-              sumo: { x: 50.0, z: 15.5, rotY: -0.52, scaleX: 1.64, scaleZ: 1.64 },
-              taekwondo: { x: 67.5, z: 15.5, rotY: -0.35, scaleX: 1.84, scaleZ: 1.86 },
-            })
-            : []),
+          ...buildSportsZoneStructureObstacles({
+            sumo: { x: 50.0, z: 15.5, rotY: -0.52, scaleX: 1.64, scaleZ: 1.64 },
+            taekwondo: { x: 67.5, z: 15.5, rotY: -0.35, scaleX: 1.84, scaleZ: 1.86 },
+          }),
         ],
       });
 
@@ -5777,8 +5470,8 @@ export default function Arena3DPage() {
     const minimapLandmarks: MinimapLandmarkMarker[] = [
       {
         id: 'food_market',
-        x: foodZoneCenter.x + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.x),
-        z: foodZoneCenter.z + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.z),
+        x: foodZoneCenter.x + activeMarketMeta.proximityCenterOffset.x,
+        z: foodZoneCenter.z + activeMarketMeta.proximityCenterOffset.z,
         color: activeMarketMeta.minimapColorHex,
         icon: activeMarketMeta.minimapIcon,
         label: activeMarketMeta.minimapLabelTh,
@@ -5793,19 +5486,15 @@ export default function Arena3DPage() {
         label: 'ออนเซ็น',
         kind: 'landmark',
       },
-      ...(lighthousePos
-        ? [
-          {
-            id: 'lighthouse',
-            x: lighthousePos.x,
-            z: lighthousePos.z,
-            color: '#a78bfa',
-            icon: '🗼',
-            label: 'ประภาคาร',
-            kind: 'landmark' as const,
-          },
-        ]
-        : []),
+      {
+        id: 'lighthouse',
+        x: lighthousePos.x,
+        z: lighthousePos.z,
+        color: '#a78bfa',
+        icon: '🗼',
+        label: 'ประภาคาร',
+        kind: 'landmark',
+      },
       {
         id: 'cafe',
         x: cafePos.x,
@@ -5835,8 +5524,8 @@ export default function Arena3DPage() {
       },
       {
         id: 'volleyball',
-        x: TYCOON_FEATURE_ENABLED ? sportsPlazaX : 50.0,
-        z: TYCOON_FEATURE_ENABLED ? -10.5 : -15.5,
+        x: 50.0,
+        z: -15.5,
         color: '#22c55e',
         icon: '🏐',
         label: 'วอลเลย์บอล',
@@ -5844,8 +5533,8 @@ export default function Arena3DPage() {
       },
       {
         id: 'soccer',
-        x: TYCOON_FEATURE_ENABLED ? sportsPlazaBackX : 67.5,
-        z: TYCOON_FEATURE_ENABLED ? -10.5 : -15.5,
+        x: 67.5,
+        z: -15.5,
         color: '#10b981',
         icon: '⚽',
         label: 'ฟุตบอล',
@@ -5853,8 +5542,8 @@ export default function Arena3DPage() {
       },
       {
         id: 'sumo',
-        x: TYCOON_FEATURE_ENABLED ? sportsPlazaX : 50.0,
-        z: TYCOON_FEATURE_ENABLED ? 10.5 : 15.5,
+        x: 50.0,
+        z: 15.5,
         color: '#ef4444',
         icon: '🏯',
         label: 'ซูโม่',
@@ -5862,8 +5551,8 @@ export default function Arena3DPage() {
       },
       {
         id: 'taekwondo',
-        x: TYCOON_FEATURE_ENABLED ? sportsPlazaBackX : 67.5,
-        z: TYCOON_FEATURE_ENABLED ? 10.5 : 15.5,
+        x: 67.5,
+        z: 15.5,
         color: '#3b82f6',
         icon: '🥋',
         label: 'เทควันโด',
@@ -6015,9 +5704,8 @@ export default function Arena3DPage() {
 
         const hasNewPlayers = nextPlayers.some((p) => !meshMap.has(p.id));
         const nextHouseOwnerIdSet = new Set(islandHousesRef.current.map((h) => h.userId));
-        const nextTownSpawnMap =
-          hasNewPlayers && !TYCOON_FEATURE_ENABLED
-            ? computeIslandTownSpawnPositions({
+        const nextTownSpawnMap = hasNewPlayers
+          ? computeIslandTownSpawnPositions({
                 players: nextPlayers.map((pl, idxR) => {
                   const act =
                     nextPaired[pl.id] ||
@@ -6595,25 +6283,6 @@ export default function Arena3DPage() {
               controls.target.lerp(scratchFollowTarget, 0.08);
             }
 
-            // Find nearest other spectator within 4.2 units
-            let closest: Player | null = null;
-            let minDist = 4.2;
-            meshes.forEach((other) => {
-              if (other.id !== c.id && other.isSpectator) {
-                const dist = c.rootGroup.position.distanceTo(other.rootGroup.position);
-                if (dist < minDist) {
-                  minDist = dist;
-                  closest = other.player;
-                }
-              }
-            });
-            const nextNearId = closest ? (closest as Player).id : null;
-            if (nextNearId !== nearbySpectatorIdRef.current) {
-              nearbySpectatorIdRef.current = nextNearId;
-              setNearbySpectator(closest);
-              if (!closest) setIsPairMenuOpen(false);
-            }
-
             const distToGuard = c.rootGroup.position.distanceTo(guardParts.rootGroup.position);
             const nearGuardNow = distToGuard < 5.2;
             if (nearGuardNow !== isNearGuardRef.current) {
@@ -6626,18 +6295,17 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - cafePos.x,
               c.rootGroup.position.z - cafePos.z
             );
-            const nearCafeNow = distToCafe < (TYCOON_FEATURE_ENABLED ? 5.8 : 8.2);
+            const nearCafeNow = distToCafe < 8.2;
             if (nearCafeNow !== isNearCafeRef.current) {
               isNearCafeRef.current = nearCafeNow;
               setIsNearCafe(nearCafeNow);
             }
 
             const distToFoodStall = Math.hypot(
-              c.rootGroup.position.x - (foodZoneCenter.x + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.x)),
-              c.rootGroup.position.z - (foodZoneCenter.z + (TYCOON_FEATURE_ENABLED ? 0 : activeMarketMeta.proximityCenterOffset.z))
+              c.rootGroup.position.x - (foodZoneCenter.x + activeMarketMeta.proximityCenterOffset.x),
+              c.rootGroup.position.z - (foodZoneCenter.z + activeMarketMeta.proximityCenterOffset.z)
             );
-            const nearFoodStallNow =
-              distToFoodStall < (TYCOON_FEATURE_ENABLED ? 8.2 : activeMarketMeta.proximityRadiusRingRoad);
+            const nearFoodStallNow = distToFoodStall < activeMarketMeta.proximityRadiusRingRoad;
             if (nearFoodStallNow !== isNearFoodStallRef.current) {
               isNearFoodStallRef.current = nearFoodStallNow;
               setIsNearFoodStall(nearFoodStallNow);
@@ -6647,7 +6315,7 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - questBoardPos.x,
               c.rootGroup.position.z - questBoardPos.z
             );
-            const nearBoardNow = distToBoard < (TYCOON_FEATURE_ENABLED ? 5.0 : 6.8);
+            const nearBoardNow = distToBoard < 6.8;
             if (nearBoardNow !== isNearQuestBoardRef.current) {
               isNearQuestBoardRef.current = nearBoardNow;
               setIsNearQuestBoard(nearBoardNow);
@@ -6657,43 +6325,23 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - fortunePos.x,
               c.rootGroup.position.z - fortunePos.z
             );
-            const nearFortuneNow = distToFortune < (TYCOON_FEATURE_ENABLED ? 5.6 : 7.8);
+            const nearFortuneNow = distToFortune < 7.8;
             if (nearFortuneNow !== isNearFortuneRef.current) {
               isNearFortuneRef.current = nearFortuneNow;
               setIsNearFortune(nearFortuneNow);
             }
 
-            // ตรวจระยะใกล้ขอบทะเลโค้งรอบเกาะ (<= 3.8 หน่วยจากขอบเกาะโค้งใน Ring-Road mode) เพื่อเปิดกิจกรรมตกปลา 🎣
-            let nearOceanNow = false;
-            if (TYCOON_FEATURE_ENABLED) {
-              const edgeMinX = islandCenterX - islandW / 2 + 1.8;
-              const edgeMaxX = islandCenterX + islandW / 2 - 1.8;
-              const edgeMinZ = islandCenterZ - islandD / 2 + 1.8;
-              const edgeMaxZ = islandCenterZ + islandD / 2 - 1.8;
-              const dLeft = c.rootGroup.position.x - edgeMinX;
-              const dRight = edgeMaxX - c.rootGroup.position.x;
-              const dTop = c.rootGroup.position.z - edgeMinZ;
-              const dBottom = edgeMaxZ - c.rootGroup.position.z;
-              const minOceanDist = Math.min(dLeft, dRight, dTop, dBottom);
-              nearOceanNow = minOceanDist < 2.8;
-              if (nearOceanNow) {
-                if (minOceanDist === dLeft) oceanDirRef.current = { dx: -1, dz: 0 };
-                else if (minOceanDist === dRight) oceanDirRef.current = { dx: 1, dz: 0 };
-                else if (minOceanDist === dTop) oceanDirRef.current = { dx: 0, dz: -1 };
-                else oceanDirRef.current = { dx: 0, dz: 1 };
-              }
-            } else {
-              const shoreHit = evaluateIslandShoreAndPierFishing(
-                c.rootGroup.position.x,
-                c.rootGroup.position.z,
-                outerIslandBounds,
-                ISLAND_PIER_WALK_SPECS,
-                3.8
-              );
-              nearOceanNow = shoreHit.nearOcean;
-              if (nearOceanNow) {
-                oceanDirRef.current = { dx: shoreHit.normalX, dz: shoreHit.normalZ };
-              }
+            // ตรวจระยะใกล้ขอบทะเลโค้งรอบเกาะ (<= 3.8 หน่วยจากขอบเกาะโค้งและสะพานปลา) เพื่อเปิดกิจกรรมตกปลา 🎣
+            const shoreHit = evaluateIslandShoreAndPierFishing(
+              c.rootGroup.position.x,
+              c.rootGroup.position.z,
+              outerIslandBounds,
+              ISLAND_PIER_WALK_SPECS,
+              3.8
+            );
+            const nearOceanNow = shoreHit.nearOcean;
+            if (nearOceanNow) {
+              oceanDirRef.current = { dx: shoreHit.normalX, dz: shoreHit.normalZ };
             }
             if (nearOceanNow !== isNearOceanRef.current) {
               isNearOceanRef.current = nearOceanNow;
@@ -6880,7 +6528,7 @@ export default function Arena3DPage() {
               c.targetPos.set(remotePose.x, groundY, remotePose.z);
               c.rootGroup.position.set(remotePose.x, groundY, remotePose.z);
               c.rootGroup.rotation.y = remotePose.rotY;
-            } else if (!c.rootGroup.userData.tycoonHopping) {
+            } else {
               c.rootGroup.position.lerp(c.targetPos, 1 - Math.exp(-6 * Math.min(0.05, delta)));
             }
             c.currentBellyScale += (c.targetBellyScale - c.currentBellyScale) * 0.08;
@@ -6920,7 +6568,7 @@ export default function Arena3DPage() {
               }
               if (c.charParts?.playClip && c.charParts.mixer) {
                 c.charParts.playClip(
-                  c.isSpectator || c.isInFoodStall
+                  c.isSpectator
                     ? resolveRpgAnimPatterns('spectator', c.workoutType)
                     : resolveRpgAnimPatterns('run'),
                   idx * 0.37
@@ -7542,7 +7190,7 @@ export default function Arena3DPage() {
         tagLayout.submit({
           el: finishersPodiumTagEl,
           worldX: finishersPodiumPos.x,
-          worldY: finishersPodiumPos.y + (TYCOON_FEATURE_ENABLED ? 2.35 : 3.6),
+          worldY: finishersPodiumPos.y + 3.6,
           worldZ: finishersPodiumPos.z,
           category: 'landmark',
           fullWidth: 162,
@@ -7567,7 +7215,7 @@ export default function Arena3DPage() {
         tagLayout.submit({
           el: cafeTagEl,
           worldX: cafePos.x,
-          worldY: cafePos.y + (TYCOON_FEATURE_ENABLED ? 4.65 : 9.4),
+          worldY: cafePos.y + 9.4,
           worldZ: cafePos.z,
           category: 'landmark',
           fullWidth: 168,
@@ -7625,9 +7273,7 @@ export default function Arena3DPage() {
           tagLayout,
         });
 
-        islandTycoonBoard?.update(elapsed, now);
-
-        winterFountainRig?.animate(elapsed);
+        winterFountainRig.animate(elapsed);
         if (fountainPos && fountainTagEl) {
           tagLayout.submit({
             el: fountainTagEl,
@@ -7713,7 +7359,7 @@ export default function Arena3DPage() {
         tagLayout.submit({
           el: questBoardTagEl,
           worldX: questBoardPos.x,
-          worldY: questBoardPos.y + (TYCOON_FEATURE_ENABLED ? 3.85 : 7.1),
+          worldY: questBoardPos.y + 7.1,
           worldZ: questBoardPos.z,
           category: 'landmark',
           fullWidth: 164,
@@ -7928,10 +7574,6 @@ export default function Arena3DPage() {
         return;
       }
 
-      if (islandTycoonBoard?.onPointerTap(raycaster)) {
-        return;
-      }
-
       if (festivalSceneController?.onPointerTap?.(raycaster)) {
         return;
       }
@@ -8056,9 +7698,6 @@ export default function Arena3DPage() {
         if (tk.markerParts) tk.markerParts.group.userData.disposed = true;
         tk.tagEl.remove();
       });
-      roamMarkersRef.current = [];
-      islandTycoonBoard?.dispose();
-      islandTycoonCtrlRef.current = null;
       villageController.dispose();
       gameZonesController.disposeAll();
       festivalSceneController?.dispose();
@@ -8933,7 +8572,6 @@ export default function Arena3DPage() {
         setStepInput('');
         setPinInput('');
         await fetchArenaData({ force: true });
-        void fetchTycoonState();
         const actor = playersRef.current.find((pl) => pl.id === activeUserId);
         broadcastArenaSync('weight_logged', {
           actorId: activeUserId,
@@ -9061,11 +8699,7 @@ export default function Arena3DPage() {
           `ยินดีต้อนรับ ${data.user.emoji} ${data.user.name} — เดินเล่นรอบเกาะได้เลย!`
         );
         setTimeout(() => {
-          if (!TYCOON_FEATURE_ENABLED) {
-            handleSwitchCameraMode('follow', data.user.id);
-          } else {
-            focusOnCharacter(data.user.id);
-          }
+          handleSwitchCameraMode('follow', data.user.id);
         }, 250);
       } else {
         openCreateModal();
@@ -9489,7 +9123,7 @@ export default function Arena3DPage() {
           />
           <div className="sm:hidden flex items-start justify-end pointer-events-none">
             <IslandMinimapHud
-              visible={!isJoinOpen && !games.isAnyGameOpen && !isHouseModalOpen && !TYCOON_FEATURE_ENABLED}
+              visible={!isJoinOpen && !games.isAnyGameOpen && !isHouseModalOpen}
               isDrawerOpen={isDrawerOpen}
               readFrameData={readMinimapFrameData}
               onNavigateWorld={handleMinimapNavigateWorld}
@@ -9510,7 +9144,7 @@ export default function Arena3DPage() {
         {/* Right Column (sm+): Interactive Island Minimap (auto-shifts left when Leaderboard Drawer opens on xl+) */}
         <div className="hidden sm:flex items-start justify-end pointer-events-none min-w-0">
           <IslandMinimapHud
-            visible={!isJoinOpen && !games.isAnyGameOpen && !isHouseModalOpen && !TYCOON_FEATURE_ENABLED}
+            visible={!isJoinOpen && !games.isAnyGameOpen && !isHouseModalOpen}
             isDrawerOpen={isDrawerOpen}
             readFrameData={readMinimapFrameData}
             onNavigateWorld={handleMinimapNavigateWorld}
@@ -11340,58 +10974,6 @@ export default function Arena3DPage() {
         onOpenCreate={() => openCreateModal()}
       />
 
-      {/* Island Tycoon Board Overlay (Dice Roller + Title Deeds + Sabotage Cards — ซ่อนเมื่อปิด TYCOON_FEATURE_ENABLED) */}
-      {TYCOON_FEATURE_ENABLED && (
-        <IslandTycoonOverlay
-          visible={
-            Boolean(currentUserId && currentUserId > 0) &&
-            !isJoinOpen &&
-            !isLogOpen &&
-            !isPetCafeOpen &&
-            !isContractBoardOpen &&
-            !isFortuneOpen &&
-            !games.isAnyGameOpen &&
-            !festival.isModalOpen
-          }
-          isRoaming={walkingSpectatorId !== null}
-          players={tycoonPlayers}
-          tiles={tycoonTiles}
-          currentPlayer={tycoonPlayers.find((tp) => tp.userId === currentUserId) || null}
-          inspectedTileIndex={tycoonInspectedTile}
-          rolling={tycoonRolling}
-          busy={tycoonBusy}
-          adminUnlocked={tycoonAdminUnlocked}
-          onCloseInspectTile={() => setTycoonInspectedTile(null)}
-          onRoll={(chargePower) => void handleIslandTycoonRoll({ chargePower })}
-          onClaimStepDice={() => void handleIslandTycoonAction({ action: 'claim_step_dice' }, true)}
-          onAdminTestRoll={(forcedTotal) =>
-            void handleIslandTycoonRoll({ chargePower: 0.85, isTestRoll: true, forcedTotal })
-          }
-          onUnlockAdminPin={(pin) => {
-            if (pin === '9999') {
-              setTycoonAdminUnlocked(true);
-              showToast('🧪', 'เปิดโหมดทดลองทอยเต๋าแล้ว!', 'กดปุ่ม Test Roll ทอยเดินรอบกระดานได้เลย');
-              return true;
-            }
-            return false;
-          }}
-          onBuyOrUpgrade={() => void handleIslandTycoonAction({ action: 'buy_or_upgrade' }, true)}
-          onPayBail={() => void handleIslandTycoonAction({ action: 'pay_bail' })}
-          onPlayMiniGame={(sportKind) =>
-            void handleIslandTycoonAction({ action: 'play_minigame', sportKind }, true)
-          }
-          onSkyWarp={(targetTileIndex) =>
-            void handleIslandTycoonAction({ action: 'sky_warp', targetTileIndex }, true)
-          }
-          onUseCard={(cardId: TycoonCardId) =>
-            void handleIslandTycoonAction({ action: 'use_card', cardId }, true)
-          }
-          onToggleRoam={handleToggleRoam}
-          togglingRoam={togglingRoam}
-          onFocusBoard25D={() => setCameraView('overview')}
-        />
-      )}
-
       {/* Mobile (< md) Thumb-Friendly Bottom Action Bar */}
       {walkingSpectatorId === null && !isJoinOpen && (() => {
         const currentUser = players.find((pl) => pl.id === currentUserId);
@@ -11486,8 +11068,6 @@ export default function Arena3DPage() {
         const contextActions =
           walkingSpectatorId !== null
             ? buildIslandContextActions({
-              nearbySpectator,
-              isPairMenuOpen,
               isNearGuard,
               isNearFoodStall,
               isNearCafe,
@@ -11499,7 +11079,6 @@ export default function Arena3DPage() {
               fishingPhase,
               games,
               festival,
-              onTogglePairMenu: () => setIsPairMenuOpen((v) => !v),
               onOpenGuardPrankMenu: () =>
                 openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2),
               onOpenPetCafe: () => setIsPetCafeOpen(true),
@@ -11564,15 +11143,6 @@ export default function Arena3DPage() {
               walkingSpectatorId={walkingSpectatorId}
               currentUserId={currentUserId}
               players={players}
-              nearbySpectator={nearbySpectator}
-              nearbyMeshWorkout={(() => {
-                if (!nearbySpectator) return null;
-                const nearMesh = charMeshMapRef.current.get(nearbySpectator.id);
-                return nearMesh
-                  ? { animType: nearMesh.workoutType, label: nearMesh.activityLabel }
-                  : null;
-              })()}
-              isPairMenuOpen={isPairMenuOpen}
               isNearGuard={isNearGuard}
               isNearFoodStall={isNearFoodStall}
               isNearCafe={isNearCafe}
@@ -11590,75 +11160,6 @@ export default function Arena3DPage() {
               useTouchGamepadLayout={isIslandGamepadVisible}
               games={games}
               festival={festival}
-              onTogglePairMenu={() => setIsPairMenuOpen((v) => !v)}
-              onCopyNearbyActivity={(animType, label) => {
-                if (walkingSpectatorId === null || !nearbySpectator) return;
-                const walker = players.find((pl) => pl.id === walkingSpectatorId);
-                setPairedActivities((prev) => {
-                  const next = {
-                    ...prev,
-                    [walkingSpectatorId]: { animType, label },
-                  };
-                  try {
-                    localStorage.setItem(
-                      `waist_paired_activities_${getBangkok7AmDayKey()}`,
-                      JSON.stringify(next)
-                    );
-                  } catch {
-                    // ignore
-                  }
-                  return next;
-                });
-                setIsPairMenuOpen(false);
-                broadcastRealtimeEvent('activity', {
-                  userId: walkingSpectatorId,
-                  animType,
-                  label,
-                });
-                confetti({ particleCount: 40, spread: 55, origin: { y: 0.7 } });
-                showToast(
-                  '👯',
-                  'ก๊อปปี้ท่าเพื่อนสำเร็จ!',
-                  `${walker?.name || ''} ทำ ${label} ตาม ${nearbySpectator.name} แล้ว!`
-                );
-              }}
-              onSelectGroupPairActivity={(animType, label) => {
-                if (walkingSpectatorId === null || !nearbySpectator) return;
-                if (games.handlePairActivityClick(animType, nearbySpectator.name)) {
-                  setIsPairMenuOpen(false);
-                  return;
-                }
-                const walker = players.find((pl) => pl.id === walkingSpectatorId);
-                setPairedActivities((prev) => {
-                  const next = {
-                    ...prev,
-                    [walkingSpectatorId]: { animType, label },
-                    [nearbySpectator.id]: { animType, label },
-                  };
-                  try {
-                    localStorage.setItem(
-                      `waist_paired_activities_${getBangkok7AmDayKey()}`,
-                      JSON.stringify(next)
-                    );
-                  } catch {
-                    // ignore
-                  }
-                  return next;
-                });
-                setIsPairMenuOpen(false);
-                broadcastRealtimeEvent('activity', {
-                  updates: {
-                    [walkingSpectatorId]: { animType, label },
-                    [nearbySpectator.id]: { animType, label },
-                  },
-                });
-                confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
-                showToast(
-                  '🤝',
-                  'ตั้งวงทำกิจกรรมคู่!',
-                  `${walker?.name || ''} ชวน ${nearbySpectator.name} มา${label}`
-                );
-              }}
               onOpenGuardPrankMenu={() =>
                 openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2)
               }

@@ -228,7 +228,6 @@ export interface FestivalClientAdapter<TItem = unknown, TInput = unknown> {
 export interface FestivalShoreActionsProps {
   isNearOcean: boolean;
   fishingPhase: 'idle' | 'waiting' | 'bite' | 'reeling';
-  isPairMenuOpen: boolean;
   myItemsCount: number;
   onOpenModal: () => void;
   onCycleMyItems: () => void;

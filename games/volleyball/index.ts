@@ -16,7 +16,6 @@ export const volleyballGameModule: GameModule = {
     defaultRoomCode: '7777',
     defaultMode: '2v2',
     realtimeEvent: 'vb_lobby',
-    pairActivityAnimType: 'volleyball',
     busyStatusLabel: '🏐 กำลังตีวอลเลย์บอล...',
     singleSessionLock: true,
     proximitySource: 'own_zone',

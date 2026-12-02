@@ -356,7 +356,7 @@ export function VirtualGamepad({
                   onPointerUp={() => inputManager.setActionButton('emote', false)}
                   onPointerCancel={() => inputManager.setActionButton('emote', false)}
                   className="absolute left-0 bottom-1 w-12 h-12 rounded-full flex flex-col items-center justify-center cursor-pointer active:scale-95 transition"
-                  title="เปลี่ยนท่าทางริมหาด"
+                  title="เปลี่ยนท่าทางตัวละคร"
                 >
                   <svg viewBox="0 0 52 52" className="w-12 h-12 pointer-events-none">
                     <circle

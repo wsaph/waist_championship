@@ -14,7 +14,6 @@ export const shabuGameModule: GameModule = {
     emoji: '🍲',
     defaultRoomCode: '5555',
     realtimeEvent: 'shabu_lobby',
-    pairActivityAnimType: 'picnic_shabu',
     busyStatusLabel: '🍲 กำลังช่วยกันลวกชาบู...',
     singleSessionLock: true,
     proximitySource: 'food_stall',

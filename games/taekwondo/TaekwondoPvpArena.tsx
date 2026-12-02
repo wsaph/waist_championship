@@ -27,6 +27,7 @@ import {
   InputHistoryBuffer,
   SnapshotRingBuffer,
   compareHostCandidates,
+  stepWithFixedSubsteps,
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
@@ -356,7 +357,7 @@ export function TaekwondoPvpArena({
   const [timeLeft, setTimeLeft] = useState<number>(PVP_ROUND_SECONDS);
   const [banner, setBanner] = useState<string | null>(null);
   const [winnerSide, setWinnerSide] = useState<'p1' | 'p2' | 'draw' | null>(null);
-  const [shake, setShake] = useState<boolean>(false);
+  const cameraShakeRef = useRef<number>(0);
   const [sparks, setSparks] = useState<PvpSpark[]>([]);
   const [hpHud, setHpHud] = useState<{ p1: number; p2: number }>({ p1: MAX_HP, p2: MAX_HP });
   const [activeMoveBanner, setActiveMoveBanner] = useState<{ side: 'p1' | 'p2'; text: string } | null>(null);
@@ -410,6 +411,8 @@ export function TaekwondoPvpArena({
 
   interface TkdNetSnap {
     seq: number;
+    hid?: string;
+    st?: number;
     p1x: number;
     p1y: number;
     p1vx: number;
@@ -559,8 +562,8 @@ export function TaekwondoPvpArena({
           count: 2,
           max: 2,
           status: 'started',
-          scoreLeft: Math.round(hpHud.p1),
-          scoreRight: Math.round(hpHud.p2),
+          scoreLeft: Math.round(kinRef.current.p1.hp),
+          scoreRight: Math.round(kinRef.current.p2.hp),
           roster: [
             {
               slotId: 'p1',
@@ -609,8 +612,6 @@ export function TaekwondoPvpArena({
     playerEmoji,
     p1Profile,
     p2Profile,
-    hpHud.p1,
-    hpHud.p2,
   ]);
   const moveBasic = loadout.basic;
   const moveMid = loadout.mid || FALLBACK_PVP_MID;
@@ -706,6 +707,7 @@ export function TaekwondoPvpArena({
     tkdRingRef.current.reset();
     tkdInputHistoryRef.current.clear();
     tkdAckSeqRef.current = 0;
+    cameraShakeRef.current = 0;
     setHpHud({ p1: MAX_HP, p2: MAX_HP });
   }, []);
 
@@ -884,8 +886,7 @@ export function TaekwondoPvpArena({
         blocked ? '#38bdf8' : trailHex
       );
       if (!blocked) {
-        setShake(true);
-        setTimeout(() => setShake(false), 150);
+        cameraShakeRef.current = Math.max(cameraShakeRef.current, isUlt ? 0.24 : 0.14);
       }
 
       if (broadcastConfirm) {
@@ -1090,8 +1091,15 @@ export function TaekwondoPvpArena({
           } else if (event === 'tkd_state' && mySideRef.current === 'p2') {
             if (connStatusRef.current !== 'fighting') return;
             const seq = Number(payload.seq || 0);
+            const hid = typeof payload.hid === 'string' ? payload.hid : undefined;
+            const st =
+              typeof payload.st === 'number' && Number.isFinite(payload.st)
+                ? payload.st
+                : undefined;
             const snap: TkdNetSnap = {
               seq,
+              hid,
+              st,
               p1x: Number(payload.p1x ?? -2.3),
               p1y: Number(payload.p1y ?? 0),
               p1vx: Number(payload.p1vx ?? 0),
@@ -1109,7 +1117,7 @@ export function TaekwondoPvpArena({
                   ? (payload.ackSeq as Record<string, number>)
                   : undefined,
             };
-            tkdRingRef.current.push(snap, seq, performance.now());
+            tkdRingRef.current.push(snap, seq, performance.now(), hid, st);
           } else if (event === 'kin_sync') {
             if (connStatusRef.current !== 'fighting') return;
             const side: 'p1' | 'p2' = payload.side === 'p1' ? 'p1' : 'p2';
@@ -1175,8 +1183,7 @@ export function TaekwondoPvpArena({
             if (!blocked) {
               def.hurtTimer = 0.32;
               def.wobbleVel = (def.vx >= 0 ? -1 : 1) * 14;
-              setShake(true);
-              setTimeout(() => setShake(false), 140);
+              cameraShakeRef.current = Math.max(cameraShakeRef.current, 0.14);
             }
             setHpHud({ p1: kinRef.current.p1.hp, p2: kinRef.current.p2.hp });
             playSfx(blocked ? 'block' : 'hit');
@@ -1636,10 +1643,13 @@ export function TaekwondoPvpArena({
     };
     window.addEventListener('resize', onResize);
 
-    const clock = new THREE.Clock();
+    const BASE_CAM_X = 0;
+    const BASE_CAM_Y = 2.35;
+    const BASE_CAM_Z = 9.4;
     let frameId = 0;
     let elapsed = 0;
-    let lastNetSyncMs = 0;
+    let hostSimSec = 0;
+    let broadcastAccumSec = 0;
     let botThinkTimer = 0.6;
 
     const stepTkdTick = (dt: number, nowMs: number, skipWebgl: boolean) => {
@@ -1657,11 +1667,11 @@ export function TaekwondoPvpArena({
         if (myK.hurtTimer <= 0 && myK.attackTimer <= 0) {
           const moveDir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
           if (myK.blocking) {
-            myK.vx *= 0.75;
+            myK.vx *= Math.pow(0.75, dt * 60);
           } else if (moveDir !== 0) {
             myK.vx = moveDir * MOVE_SPEED;
           } else {
-            myK.vx *= 0.78;
+            myK.vx *= Math.pow(0.78, dt * 60);
           }
         }
         myK.facing = oppK.x >= myK.x ? 1 : -1;
@@ -1728,11 +1738,11 @@ export function TaekwondoPvpArena({
           if (k2.hurtTimer <= 0 && k2.attackTimer <= 0) {
             const gDir = (gInp.right ? 1 : 0) - (gInp.left ? 1 : 0);
             if (k2.blocking) {
-              k2.vx *= 0.75;
+              k2.vx *= Math.pow(0.75, dt * 60);
             } else if (gDir !== 0) {
               k2.vx = gDir * MOVE_SPEED;
             } else {
-              k2.vx *= 0.78;
+              k2.vx *= Math.pow(0.78, dt * 60);
             }
           }
         }
@@ -1790,12 +1800,16 @@ export function TaekwondoPvpArena({
 
         if (!isBotMatchRef.current) {
           if (mySideRef.current === 'p1') {
-            // Host (P1): Broadcast authoritative arena snapshot at exact 20 Hz with ackSeq!
-            if (nowMs - lastNetSyncMs >= 50) {
-              lastNetSyncMs = nowMs;
+            // Host (P1): Drift-free 20 Hz authoritative arena snapshot with simTimeMs (st) & ackSeq!
+            hostSimSec += dt;
+            broadcastAccumSec += dt;
+            if (broadcastAccumSec >= 0.05) {
+              broadcastAccumSec = broadcastAccumSec % 0.05;
               tkdHostSeqRef.current += 1;
               sendPvpPacket('tkd_state', {
                 seq: tkdHostSeqRef.current,
+                hid: clientIdRef.current,
+                st: Math.round(hostSimSec * 1000),
                 p1x: Math.round(k1.x * 100) / 100,
                 p1y: Math.round(k1.y * 100) / 100,
                 p1vx: Math.round(k1.vx * 100) / 100,
@@ -1812,7 +1826,7 @@ export function TaekwondoPvpArena({
               });
             }
           } else {
-            // Guest (P2): Timestamped Snapshot Ring Buffer (Adaptive 60-90ms Delay) + ackSeq Input Replay Reconciliation!
+            // Guest (P2): Host-Clock Snapshot Ring Buffer + RTT-Compensated X/Y Fixed-Substep Reconciliation!
             if (tkdGuestInputSeqRef.current > 0) {
               tkdInputHistoryRef.current.push(
                 tkdGuestInputSeqRef.current,
@@ -1827,7 +1841,7 @@ export function TaekwondoPvpArena({
               const prev = bracket.from.snap;
               const curr = bracket.to.snap;
               const alpha = bracket.alpha;
-              const extraSec = Math.min(0.05, bracket.extrapolateMs / 1000);
+              const extraSec = Math.min(0.08, bracket.extrapolateMs / 1000);
 
               if (k1.hurtTimer <= 0) {
                 if (extraSec <= 0) {
@@ -1838,49 +1852,112 @@ export function TaekwondoPvpArena({
                     -STAGE_HALF_WIDTH,
                     Math.min(STAGE_HALF_WIDTH, curr.p1x + curr.p1vx * extraSec)
                   );
-                  k1.y = Math.max(0, curr.p1y + curr.p1vy * extraSec);
+                  k1.y = Math.max(
+                    0,
+                    curr.p1y + curr.p1vy * extraSec + 0.5 * GRAVITY * extraSec * extraSec
+                  );
                 }
-                k1.vx = latest.p1vx;
-                k1.vy = latest.p1vy;
-                k1.facing = latest.p1f;
-                k1.blocking = latest.p1b;
+                k1.vx = curr.p1vx;
+                k1.vy = curr.p1vy;
+                k1.facing = curr.p1f;
+                k1.blocking = curr.p1b;
               }
 
               if (k2.hurtTimer <= 0) {
                 const ackVal = latest.ackSeq?.p2;
-                let authX = latest.p2x;
-                let authY = Math.max(0, latest.p2y);
                 if (typeof ackVal === 'number' && ackVal > 0) {
                   tkdInputHistoryRef.current.acknowledge(ackVal);
-                  let rx = latest.p2x;
-                  let rvx = latest.p2vx;
-                  for (const pending of tkdInputHistoryRef.current.getPending()) {
-                    const pDir = (pending.input.right ? 1 : 0) - (pending.input.left ? 1 : 0);
-                    if (pending.input.block) rvx *= 0.75;
-                    else if (pDir !== 0) rvx = pDir * MOVE_SPEED;
-                    else rvx *= 0.78;
-                    rx = Math.max(-STAGE_HALF_WIDTH, Math.min(STAGE_HALF_WIDTH, rx + rvx * pending.dt));
-                  }
-                  authX = rx;
-                } else {
-                  const lagSec = Math.min(0.05, Math.max(0, nowMs - bracket.latest.recvPerfMs) / 1000);
-                  authX = Math.max(
-                    -STAGE_HALF_WIDTH,
-                    Math.min(STAGE_HALF_WIDTH, latest.p2x + latest.p2vx * lagSec)
-                  );
-                  authY = Math.max(0, latest.p2y + latest.p2vy * lagSec);
                 }
-                const errDist = Math.hypot(authX - k2.x, authY - k2.y);
-                if (errDist > 1.8) {
+                const extRttMs = tkdRingRef.current.getExternalRttMs();
+                const rttSec = Math.max(0.012, Math.min(0.22, (extRttMs ?? 60) / 1000));
+                const sinceRecvSec = Math.max(
+                  0,
+                  Math.min(0.12, (nowMs - bracket.latest.recvPerfMs) / 1000)
+                );
+                const dtLead = Math.min(0.24, rttSec + sinceRecvSec);
+                const pending = tkdInputHistoryRef.current.getPending();
+
+                let rx = latest.p2x;
+                let ry = Math.max(0, latest.p2y);
+                let rvx = latest.p2vx;
+                let rvy = latest.p2vy;
+                const allowMove = k2.attackTimer <= 0;
+
+                const stepTkdReplay = (stepInp: TkdHoldInput, subDt: number) => {
+                  if (allowMove) {
+                    const pDir = (stepInp.right ? 1 : 0) - (stepInp.left ? 1 : 0);
+                    if (stepInp.block) rvx *= Math.pow(0.75, subDt * 60);
+                    else if (pDir !== 0) rvx = pDir * MOVE_SPEED;
+                    else rvx *= Math.pow(0.78, subDt * 60);
+                  }
+                  rx += rvx * subDt;
+                  ry += rvy * subDt;
+                  if (ry > 0) {
+                    rvy += GRAVITY * subDt;
+                  }
+                  if (ry <= 0) {
+                    ry = 0;
+                    rvy = 0;
+                  }
+                  if (rx < -STAGE_HALF_WIDTH) {
+                    rx = -STAGE_HALF_WIDTH;
+                    rvx = Math.abs(rvx) * 0.35;
+                  } else if (rx > STAGE_HALF_WIDTH) {
+                    rx = STAGE_HALF_WIDTH;
+                    rvx = -Math.abs(rvx) * 0.35;
+                  }
+                };
+
+                if (typeof ackVal === 'number' && ackVal > 0 && pending.length > 0) {
+                  let pendingSpanSec = 0;
+                  for (const entry of pending) {
+                    pendingSpanSec += Math.min(0.05, Math.max(0, entry.dt));
+                  }
+                  const preLeadDt = Math.max(0, dtLead - pendingSpanSec);
+                  if (preLeadDt > 0.001) {
+                    stepWithFixedSubsteps(preLeadDt, 1 / 60, (subDt) => {
+                      stepTkdReplay(holdInputRef.current, subDt);
+                    });
+                  }
+                  for (const entry of pending) {
+                    stepWithFixedSubsteps(
+                      Math.min(0.05, Math.max(0, entry.dt)),
+                      1 / 60,
+                      (subDt) => {
+                        stepTkdReplay(entry.input, subDt);
+                      }
+                    );
+                  }
+                } else {
+                  stepWithFixedSubsteps(dtLead, 1 / 60, (subDt) => {
+                    stepTkdReplay(holdInputRef.current, subDt);
+                  });
+                }
+
+                const authX = rx;
+                const authY = Math.max(0, ry);
+                const errX = authX - k2.x;
+                const errY = authY - k2.y;
+                const errDist = Math.hypot(errX, errY);
+                if (errDist > 2.2) {
                   k2.x = authX;
                   k2.y = authY;
-                  k2.vx = latest.p2vx;
-                  k2.vy = latest.p2vy;
+                  k2.vx = rvx;
+                  k2.vy = rvy;
                   tkdInputHistoryRef.current.clear();
-                } else if (errDist > 0.1) {
-                  const corr = 1 - Math.exp(-16 * dt);
-                  k2.x += (authX - k2.x) * corr;
-                  k2.y = Math.max(0, k2.y + (authY - k2.y) * corr);
+                } else {
+                  const corr = 1 - Math.exp(-10 * dt);
+                  if (Math.abs(errX) > 0.16) {
+                    k2.x += errX * corr;
+                  }
+                  const isLocalGrounded = k2.y <= 0.01 && k2.vy <= 0;
+                  if (!isLocalGrounded) {
+                    if (Math.abs(errY) > 0.22) {
+                      k2.y = Math.max(0, k2.y + errY * corr);
+                    }
+                  } else if (Math.abs(errY) > 0.85) {
+                    k2.y = Math.max(0, k2.y + errY * corr);
+                  }
                 }
               }
             }
@@ -1966,20 +2043,34 @@ export function TaekwondoPvpArena({
       };
 
       if (!skipWebgl) {
+        if (cameraShakeRef.current > 0.001) {
+          const mag = cameraShakeRef.current;
+          camera.position.set(
+            BASE_CAM_X + (Math.random() - 0.5) * mag * 1.4,
+            BASE_CAM_Y + (Math.random() - 0.5) * mag * 1.1,
+            BASE_CAM_Z
+          );
+          cameraShakeRef.current = Math.max(0, cameraShakeRef.current - dt * 1.1);
+        } else if (camera.position.x !== BASE_CAM_X || camera.position.y !== BASE_CAM_Y) {
+          camera.position.set(BASE_CAM_X, BASE_CAM_Y, BASE_CAM_Z);
+        }
         syncVisual(visP1, k1, 'p1');
         syncVisual(visP2, k2, 'p2');
         renderer.render(scene, camera);
       }
     };
 
+    let lastFrameMs = performance.now();
     const animate = () => {
       frameId = requestAnimationFrame(animate);
+      const nowMs = performance.now();
       if (typeof document !== 'undefined' && document.hidden) {
-        clock.getDelta();
+        lastFrameMs = nowMs;
         return;
       }
-      const dt = Math.min(0.033, clock.getDelta());
-      stepTkdTick(dt, performance.now(), false);
+      const dt = Math.min(0.033, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
+      stepTkdTick(dt, nowMs, false);
     };
 
     let lastBgTkdMs = performance.now();
@@ -2174,7 +2265,7 @@ export function TaekwondoPvpArena({
 
       {/* Live 3D Sunset Torii Fighting Arena */}
       {(connStatus === 'fighting' || connStatus === 'finished') && p1Profile && p2Profile && (
-        <div className={`space-y-2.5 transition-transform duration-75 ${shake ? 'translate-x-1.5 -translate-y-1' : ''}`}>
+        <div className="space-y-2.5">
           {/* Top Health Bars */}
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1">
             <div className="space-y-1">

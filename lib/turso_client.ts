@@ -2,8 +2,8 @@ import { createClient, type Client } from '@libsql/client';
 import { ensureFestivalSchemas } from '@/festivals/schema';
 import { ensureGameSchemas } from '@/games/schema';
 import { ensureHousingSchemas } from '@/lib/housing_schema';
-import { ensureTycoonSchemas } from '@/lib/tycoon_schema';
 import { ensureContractBoardSchemas } from '@/lib/contract_board_schema';
+import { ensureOnsenSchemas } from '@/lib/onsen_schema';
 
 /**
  * Bump `CURRENT_SCHEMA_VERSION` whenever ANY DDL/index/column changes in:
@@ -11,15 +11,15 @@ import { ensureContractBoardSchemas } from '@/lib/contract_board_schema';
  * - `festivals/<slug>/schema.ts`
  * - `games/<slug>/schema.ts`
  * - `lib/housing_schema.ts`
- * - `lib/tycoon_schema.ts`
  * - `lib/contract_board_schema.ts`
  *
  * History:
  * - v1: Baseline tables, legacy columns, modular schemas, and one-time spectator->competitor role update.
  * - v2: Composite performance indexes (`idx_weight_logs_user_latest`, `idx_interactions_created_target_kind`, `idx_season_entries_season_user`).
  * - v3: Special Contract Board betting & voting tables (`contract_boards`, `contract_board_bets`, `contract_board_votes`).
+ * - v4: Hokkaido 2-Tier Onsen interactive bath bomb & daily soak/egg/yuzu tables (`onsen_state`, `onsen_daily_logs`).
  */
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 const url = process.env.TURSO_DATABASE_URL || 'file:local.db';
 const authToken = process.env.TURSO_AUTH_TOKEN;
@@ -305,12 +305,12 @@ export async function ensureSchemaOnClient(
     );
   }
 
-  // 4. Modular schemas (festivals, games, housing, tycoon, special contract board)
+  // 4. Modular schemas (festivals, games, housing, special contract board, onsen)
   await ensureFestivalSchemas(targetClient, safeAlter);
   await ensureGameSchemas(targetClient, safeAlter);
   await ensureHousingSchemas(targetClient);
-  await ensureTycoonSchemas(targetClient, safeAlter);
   await ensureContractBoardSchemas(targetClient);
+  await ensureOnsenSchemas(targetClient);
 
   // 5. Core + composite performance indexes in a single write batch
   await targetClient.batch([...CORE_INDEX_DDL], 'write');

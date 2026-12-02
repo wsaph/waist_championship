@@ -22,6 +22,8 @@ export interface BuildChubbyPlushRigOptions {
   animTimeOffset?: number;
   customShirtHex?: string;
   customPantsHex?: string;
+  /** Option 1 Onsen mode for Human/Hero avatars: bare skin shoulders/arms + crisp white bath towel wrapped around chest/waist */
+  onsenTowelWrap?: boolean;
 }
 
 interface OutfitPalette {
@@ -574,8 +576,10 @@ export function buildChubbyPlushOutfitRig({
   animTimeOffset = 0,
   customShirtHex,
   customPantsHex,
+  onsenTowelWrap = false,
 }: BuildChubbyPlushRigOptions): ChubbyPlushRigResult {
-  const isBareFur = equipArmor === 'armor_bare';
+  const isBareFur = equipArmor === 'armor_bare' && !onsenTowelWrap;
+  const isBareLimbs = isBareFur || onsenTowelWrap;
   const palette = { ...resolveOutfitPalette(equipArmor) };
   if (customShirtHex && /^#[0-9A-Fa-f]{6}$/.test(customShirtHex)) {
     palette.shirtHex = new THREE.Color(customShirtHex).getHex();
@@ -638,8 +642,8 @@ export function buildChubbyPlushOutfitRig({
     legBone.name = name;
     legBone.position.set(xPos, 0.46, 0);
 
-    if (isBareFur) {
-      // โหมดถอดชุดทั้งหมด: ขาสัตว์ป้อมกลมสีขนธรรมชาติ + อุ้งเท้านุ่มนิ่ม
+    if (isBareLimbs) {
+      // โหมดถอดชุดทั้งหมดหรือแช่ออนเซ็น: ขาป้อมกลมสีขน/สีผิวธรรมชาติ
       const furLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.34, 16), furMat);
       furLeg.position.y = -0.17;
       furLeg.castShadow = true;
@@ -714,7 +718,7 @@ export function buildChubbyPlushOutfitRig({
   const torsoVisualGroup = new THREE.Group();
   torsoBone.add(torsoVisualGroup);
 
-  // ครึ่งล่างของลำตัวกลม: กางเกง/กระโปรงช่วงสะโพกและพุงล่าง (Lathe โค้งมนไร้เหลี่ยม)
+  // ครึ่งล่างของลำตัวกลม: กางเกง/กระโปรงช่วงสะโพกและพุงล่าง (หรือผ้าขนหนูออนเซ็นสีขาวนุ่ม)
   const lowerPoints = [
     new THREE.Vector2(0.0, -0.09),
     new THREE.Vector2(0.28, -0.07),
@@ -723,58 +727,125 @@ export function buildChubbyPlushOutfitRig({
     new THREE.Vector2(0.555, 0.245),
     new THREE.Vector2(0.0, 0.245),
   ];
+  const onsenTowelMat = onsenTowelWrap
+    ? new THREE.MeshStandardMaterial({ color: 0xfdfbf7, roughness: 0.78 })
+    : null;
+  const onsenTowelTrimMat = onsenTowelWrap
+    ? new THREE.MeshStandardMaterial({ color: 0xbae6fd, roughness: 0.7 })
+    : null;
+
   const pantsHipMesh = new THREE.Mesh(
     new THREE.LatheGeometry(lowerPoints, 32),
-    isBareFur ? furMat : pantsMat
+    onsenTowelMat ?? (isBareFur ? furMat : pantsMat)
   );
   pantsHipMesh.castShadow = true;
   pantsHipMesh.receiveShadow = true;
   torsoVisualGroup.add(pantsHipMesh);
 
-  // ครึ่งบนของลำตัวกลม: เสื้อยืด/ฮู้ดดี้/สเวตเตอร์/แทร็กสูท โค้งรับพุงกลมตุ้ยนุ้ย (หรือขนสัตว์ล้วนเมื่อถอดชุด)
-  const upperPoints = [
-    new THREE.Vector2(0.0, 0.23),
-    new THREE.Vector2(0.562, 0.235),
-    new THREE.Vector2(0.555, 0.35),
-    new THREE.Vector2(0.51, 0.48),
-    new THREE.Vector2(0.43, 0.61),
-    new THREE.Vector2(0.33, 0.71),
-    new THREE.Vector2(0.22, 0.77),
-    new THREE.Vector2(0.0, 0.775),
-  ];
-  const shirtBodyMesh = new THREE.Mesh(
-    new THREE.LatheGeometry(upperPoints, 32),
-    isBareFur ? furMat : shirtMat
-  );
-  shirtBodyMesh.castShadow = true;
-  shirtBodyMesh.receiveShadow = true;
-  torsoVisualGroup.add(shirtBodyMesh);
-
-  if (isBareFur) {
-    // แผ่นพุงกลมสีครีมนุ่มนิ่มธรรมชาติกลางหน้าท้องตุ๊กตาสัตว์
-    const plushBellyPatch = new THREE.Mesh(new THREE.SphereGeometry(0.38, 20, 18), creamBellyMat);
-    plushBellyPatch.scale.set(0.92, 1.08, 0.46);
-    plushBellyPatch.position.set(0, 0.34, 0.41);
-    torsoVisualGroup.add(plushBellyPatch);
-  } else {
-    // ขอบเสื้อจั๊มพ์เอวกลม (Ribbed Waist Hem) ช่วยให้รอยต่อเสื้อกับกางเกงคมชัดน่ารัก
-    const waistHem = new THREE.Mesh(
-      new THREE.TorusGeometry(0.552, 0.026, 12, 32),
-      palette.isPleatedSkirt ? secondaryMat : collarMat
+  if (onsenTowelWrap && onsenTowelMat && onsenTowelTrimMat) {
+    // ♨️ โหมดแช่ออนเซ็นสำหรับตัวละครคน/ฮีโร่: นุ่งผ้าเช็ดตัวสีขาวพันรอบอก + โชว์ไหล่และแขนสีผิวสุภาพน่ารัก
+    const towelUpperPoints = [
+      new THREE.Vector2(0.0, 0.23),
+      new THREE.Vector2(0.57, 0.235),
+      new THREE.Vector2(0.562, 0.35),
+      new THREE.Vector2(0.518, 0.48),
+      new THREE.Vector2(0.495, 0.525),
+      new THREE.Vector2(0.0, 0.525),
+    ];
+    const towelChestMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(towelUpperPoints, 32),
+      onsenTowelMat
     );
-    waistHem.rotation.x = Math.PI / 2;
-    waistHem.position.y = 0.24;
-    torsoVisualGroup.add(waistHem);
+    towelChestMesh.castShadow = true;
+    towelChestMesh.receiveShadow = true;
+    torsoVisualGroup.add(towelChestMesh);
 
-    // คอเสื้อกลม (Crewneck / Peter-Pan Collar)
-    const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.036, 12, 28), collarMat);
-    collarRing.rotation.x = Math.PI / 2;
-    collarRing.position.y = 0.755;
-    torsoVisualGroup.add(collarRing);
+    // ช่วงไหล่และต้นคอเหนือขอบผ้าขนหนู (สีผิวธรรมชาติ)
+    const bareShoulderPoints = [
+      new THREE.Vector2(0.0, 0.51),
+      new THREE.Vector2(0.49, 0.515),
+      new THREE.Vector2(0.43, 0.61),
+      new THREE.Vector2(0.33, 0.71),
+      new THREE.Vector2(0.22, 0.77),
+      new THREE.Vector2(0.0, 0.775),
+    ];
+    const bareShoulderMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(bareShoulderPoints, 32),
+      furMat
+    );
+    bareShoulderMesh.castShadow = true;
+    bareShoulderMesh.receiveShadow = true;
+    torsoVisualGroup.add(bareShoulderMesh);
+
+    // ขอบพับผ้าขนหนูฟูๆ ระดับอก + แถบลายฟ้าพาสเทลสไตล์เรียวกังญี่ปุ่น
+    const towelTopFold = new THREE.Mesh(
+      new THREE.TorusGeometry(0.492, 0.036, 12, 32),
+      onsenTowelMat
+    );
+    towelTopFold.rotation.x = Math.PI / 2;
+    towelTopFold.position.y = 0.525;
+    torsoVisualGroup.add(towelTopFold);
+
+    const towelStripe = new THREE.Mesh(
+      new THREE.TorusGeometry(0.524, 0.018, 10, 32),
+      onsenTowelTrimMat
+    );
+    towelStripe.rotation.x = Math.PI / 2;
+    towelStripe.position.y = 0.455;
+    torsoVisualGroup.add(towelStripe);
+
+    // ปมเหน็บผ้าขนหนูเล็กๆ ด้านหน้าอก
+    const towelTuck = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.055), onsenTowelMat);
+    towelTuck.position.set(0.1, 0.42, 0.52);
+    towelTuck.rotation.z = -0.1;
+    towelTuck.rotation.x = -0.12;
+    torsoVisualGroup.add(towelTuck);
+  } else {
+    // ครึ่งบนของลำตัวกลม: เสื้อยืด/ฮู้ดดี้/สเวตเตอร์/แทร็กสูท โค้งรับพุงกลมตุ้ยนุ้ย (หรือขนสัตว์ล้วนเมื่อถอดชุด)
+    const upperPoints = [
+      new THREE.Vector2(0.0, 0.23),
+      new THREE.Vector2(0.562, 0.235),
+      new THREE.Vector2(0.555, 0.35),
+      new THREE.Vector2(0.51, 0.48),
+      new THREE.Vector2(0.43, 0.61),
+      new THREE.Vector2(0.33, 0.71),
+      new THREE.Vector2(0.22, 0.77),
+      new THREE.Vector2(0.0, 0.775),
+    ];
+    const shirtBodyMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(upperPoints, 32),
+      isBareFur ? furMat : shirtMat
+    );
+    shirtBodyMesh.castShadow = true;
+    shirtBodyMesh.receiveShadow = true;
+    torsoVisualGroup.add(shirtBodyMesh);
+
+    if (isBareFur) {
+      // แผ่นพุงกลมสีครีมนุ่มนิ่มธรรมชาติกลางหน้าท้องตุ๊กตาสัตว์
+      const plushBellyPatch = new THREE.Mesh(new THREE.SphereGeometry(0.38, 20, 18), creamBellyMat);
+      plushBellyPatch.scale.set(0.92, 1.08, 0.46);
+      plushBellyPatch.position.set(0, 0.34, 0.41);
+      torsoVisualGroup.add(plushBellyPatch);
+    } else {
+      // ขอบเสื้อจั๊มพ์เอวกลม (Ribbed Waist Hem) ช่วยให้รอยต่อเสื้อกับกางเกงคมชัดน่ารัก
+      const waistHem = new THREE.Mesh(
+        new THREE.TorusGeometry(0.552, 0.026, 12, 32),
+        palette.isPleatedSkirt ? secondaryMat : collarMat
+      );
+      waistHem.rotation.x = Math.PI / 2;
+      waistHem.position.y = 0.24;
+      torsoVisualGroup.add(waistHem);
+
+      // คอเสื้อกลม (Crewneck / Peter-Pan Collar)
+      const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.036, 12, 28), collarMat);
+      collarRing.rotation.x = Math.PI / 2;
+      collarRing.position.y = 0.755;
+      torsoVisualGroup.add(collarRing);
+    }
   }
 
-  // ดีเทลเฉพาะแต่ละชุดบนลำตัวกลม
-  if (!isBareFur && palette.isPleatedSkirt) {
+  // ดีเทลเฉพาะแต่ละชุดบนลำตัวกลม (ข้ามทั้งหมดในโหมดขนธรรมชาติหรือนุ่งผ้าขนหนูออนเซ็น)
+  if (!isBareLimbs && palette.isPleatedSkirt) {
     // กระโปรงเทนนิสจีบรอบเอวกลมดุ๊กดิ๊ก
     const pleatCount = 18;
     for (let i = 0; i < pleatCount; i++) {
@@ -788,7 +859,7 @@ export function buildChubbyPlushOutfitRig({
     }
   }
 
-  if (!isBareFur && palette.hasTrackStripe) {
+  if (!isBareLimbs && palette.hasTrackStripe) {
     // แถบคาดหน้าอกสไตล์สปอร์ต / สเวตเตอร์
     const chestBand = new THREE.Mesh(new THREE.TorusGeometry(0.505, 0.032, 10, 32), secondaryMat);
     chestBand.rotation.x = Math.PI / 2;
@@ -804,7 +875,7 @@ export function buildChubbyPlushOutfitRig({
     }
   }
 
-  if (palette.hasHoodie) {
+  if (!isBareLimbs && palette.hasHoodie) {
     // ฮู้ดด้านหลังคอ + กระเป๋าจิงโจ้ด้านหน้าพุง + เชือกฮู้ดสีขาว 2 เส้น
     const hoodBack = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), secondaryMat);
     hoodBack.scale.set(1.2, 0.72, 0.95);
@@ -824,7 +895,7 @@ export function buildChubbyPlushOutfitRig({
     });
   }
 
-  if (palette.hasCardiganButtons) {
+  if (!isBareLimbs && palette.hasCardiganButtons) {
     // สาบเสื้อด้านในสีครีม + กระดุมเม็ดกลม/ดาวเรียงตามพุง
     const btnMat = equipArmor === 'armor_gacha_shiba_pajama' ? secondaryMat : collarMat;
     [0.34, 0.47, 0.6].forEach((by, bi) => {
@@ -834,7 +905,7 @@ export function buildChubbyPlushOutfitRig({
     });
   }
 
-  if (equipArmor === 'armor_gacha_dino') {
+  if (!isBareLimbs && equipArmor === 'armor_gacha_dino') {
     // แผ่นพุงไดโนเสาร์สีครีมน่ารักด้านหน้า + หนามไดโนเสาร์สีส้มเรียงด้านหลัง!
     const dinoTummy = new THREE.Mesh(new THREE.SphereGeometry(0.36, 18, 16), collarMat);
     dinoTummy.scale.set(0.95, 1.05, 0.45);
@@ -850,7 +921,7 @@ export function buildChubbyPlushOutfitRig({
     });
   }
 
-  if (equipArmor === 'armor_ms_denim_overall') {
+  if (!isBareLimbs && equipArmor === 'armor_ms_denim_overall') {
     // 👖 ชุดเอี๊ยมยีนส์เฮเนซิส: แผ่นเอี๊ยมยีนส์ด้านหน้า + สายเอี๊ยมคู่พาดไหล่ + กระดุมทอง 2 เม็ด
     const bib = new THREE.Mesh(new THREE.SphereGeometry(0.35, 18, 14), pantsMat);
     bib.scale.set(1.05, 0.92, 0.45);
@@ -868,7 +939,7 @@ export function buildChubbyPlushOutfitRig({
     });
   }
 
-  if (equipArmor === 'armor_ms_sailor_uniform') {
+  if (!isBareLimbs && equipArmor === 'armor_ms_sailor_uniform') {
     // ⚓ ชุดกะลาสีเรือเมเปิ้ล: ปกกะลาสีสีน้ำเงินแถบขาว + โบว์แดงผูกอกสุดคิวท์
     const sailorFlap = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.06, 0.54), secondaryMat);
     sailorFlap.position.set(0, 0.71, -0.05);
@@ -886,7 +957,7 @@ export function buildChubbyPlushOutfitRig({
     torsoVisualGroup.add(bowCenter);
   }
 
-  if (equipArmor === 'armor_gacha_pink_bean') {
+  if (!isBareLimbs && equipArmor === 'armor_gacha_pink_bean') {
     // 🩷 ชุดวันซี่พิงก์บีนพุงเด้ง: แผ่นพุงสีชมพูพาสเทลรูปไข่ + ครีบหลังน่ารัก
     const pbTummy = new THREE.Mesh(new THREE.SphereGeometry(0.38, 18, 16), collarMat);
     pbTummy.scale.set(0.96, 1.06, 0.46);
@@ -900,7 +971,7 @@ export function buildChubbyPlushOutfitRig({
     });
   }
 
-  if (palette.hasVestLayer) {
+  if (!isBareLimbs && palette.hasVestLayer) {
     // เสื้อกั๊กแคมป์ปิ้งสวมทับเสื้อยืดขาว (เว้นช่องตัววีด้านหน้าโชว์เสื้อขาว)
     [-1, 1].forEach((side) => {
       const vestHalf = new THREE.Mesh(
@@ -928,7 +999,7 @@ export function buildChubbyPlushOutfitRig({
     armBone.name = name;
     armBone.position.set(dirSign * 0.4, 0.56, 0.02);
 
-    if (isBareFur) {
+    if (isBareLimbs) {
       const bareArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.22, 8, 12), furMat);
       bareArm.rotation.z = Math.PI / 2;
       bareArm.position.x = dirSign * 0.16;

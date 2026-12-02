@@ -77,8 +77,6 @@ test('ensureSchemaOnClient creates schema_version + composite indexes once, then
 
   const seasonsRes = await mem.execute(`SELECT COUNT(*) AS cnt FROM seasons`);
   assert.equal(Number(seasonsRes.rows[0].cnt), 1);
-  const tilesRes = await mem.execute(`SELECT COUNT(*) AS cnt FROM tycoon_tiles`);
-  assert.equal(Number(tilesRes.rows[0].cnt), 40);
 
   // Second Cold Start must execute ONLY 1 query (`SELECT version FROM schema_version WHERE id = 1`)
   const { proxy, stats } = wrapQueryCounter(mem);

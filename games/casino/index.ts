@@ -15,7 +15,6 @@ export const casinoGameModule: GameModule = {
     defaultRoomCode: '9999',
     defaultMode: 'pokdeng',
     realtimeEvent: 'card_lobby',
-    pairActivityAnimType: 'play_cards',
     busyStatusLabel: '🃏 กำลังตั้งวงไพ่กับพี่ยาม...',
     singleSessionLock: true,
     proximitySource: 'guard',

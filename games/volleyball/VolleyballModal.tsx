@@ -4,10 +4,15 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
 import {
+  ACTION_GRACE_BUFFER_MS,
   BaseRoomController,
+  GUEST_HELD_KEEPALIVE_MS,
+  GUEST_IDLE_ECHO_DELAY_MS,
+  GuestInputWatchdog,
   InputHistoryBuffer,
   SnapshotRingBuffer,
   compareHostCandidates,
+  stepWithFixedSubsteps,
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
@@ -112,6 +117,8 @@ interface CompactNetPlayer {
 interface CompactNetState {
   seq: number;
   hid?: string;
+  /** Host monotonic simulation time in ms (eliminates TCP packet-bunching judder). */
+  st?: number;
   ph: VbMatchState['phase'];
   pt: number;
   sl: number;
@@ -145,7 +152,8 @@ interface StartMatchPayload {
 }
 
 const FIXED_DT = 1 / 60;
-const HOST_BROADCAST_INTERVAL_MS = 50; // Exact 20 Hz!
+const HOST_BROADCAST_EVERY_TICKS = 3; // Exact 20.000 Hz (3 × 1/60s = 50ms, zero 60Hz rAF aliasing)
+const GRAVITY_BALL_3D = 13.2;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 const EMPTY_INPUT: VbInputState = {
@@ -325,7 +333,6 @@ export function BeachVolleyballModal({
   const initialMountTimeRef = useRef<number>(Date.now());
   const [leftActiveMatchUid, setLeftActiveMatchUid] = useState<string>('');
   const suppressExternalLockUntilRef = useRef<number>(0);
-  const shakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [presenceMembers, setPresenceMembers] = useState<PresenceSlotMember[]>([]);
   const [activeMatchSlots, setActiveMatchSlots] = useState<
@@ -341,7 +348,6 @@ export function BeachVolleyballModal({
   const [winnerTeam, setWinnerTeam] = useState<VbTeam | null>(null);
   const [matchRunId, setMatchRunId] = useState<number>(0);
   const [rewardStatus, setRewardStatus] = useState<string>('');
-  const [shakeActive, setShakeActive] = useState<boolean>(false);
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const labelsOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -349,17 +355,27 @@ export function BeachVolleyballModal({
   const localInputRef = useRef<VbInputState>({ ...EMPTY_INPUT });
   const lastSentInputRef = useRef<VbInputState>({ ...EMPTY_INPUT });
   const guestInputSeqRef = useRef<number>(0);
+  const idleEchoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keepaliveIvRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const remoteInputsRef = useRef<Record<VbSlotId, VbInputState>>({
     L1: { ...EMPTY_INPUT },
     L2: { ...EMPTY_INPUT },
     R1: { ...EMPTY_INPUT },
     R2: { ...EMPTY_INPUT },
   });
+  const guestWatchdogRef = useRef<GuestInputWatchdog<VbSlotId, VbInputState>>(
+    new GuestInputWatchdog()
+  );
+  const guestGraceBufferRef = useRef<
+    Partial<Record<VbSlotId, { jumpUntil: number; actionUntil: number }>>
+  >({});
 
   // Timestamped Snapshot Ring Buffer (6 frames + Adaptive Delay) & Input History Reconciliation
   const netRingRef = useRef<SnapshotRingBuffer<CompactNetState>>(new SnapshotRingBuffer(6));
   const inputHistoryRef = useRef<InputHistoryBuffer<VbInputState>>(new InputHistoryBuffer(60));
   const guestAckSeqRef = useRef<Partial<Record<VbSlotId, number>>>({});
+  const pendingRallyResetRef = useRef<boolean>(false);
+  const lastLatestPhaseRef = useRef<VbMatchState['phase'] | null>(null);
 
   const matchStateRef = useRef<VbMatchState | null>(null);
   const activeMatchUidRef = useRef<string>('');
@@ -404,13 +420,15 @@ export function BeachVolleyballModal({
     }, 4200);
   }, []);
 
-  const triggerShake = useCallback(() => {
-    setShakeActive(true);
-    if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
-    shakeTimerRef.current = setTimeout(() => {
-      shakeTimerRef.current = null;
-      setShakeActive(false);
-    }, 260);
+  const clearGuestInputTimers = useCallback(() => {
+    if (idleEchoTimerRef.current) {
+      clearTimeout(idleEchoTimerRef.current);
+      idleEchoTimerRef.current = null;
+    }
+    if (keepaliveIvRef.current) {
+      clearInterval(keepaliveIvRef.current);
+      keepaliveIvRef.current = null;
+    }
   }, []);
 
   const showTimedPointBanner = useCallback((text: string) => {
@@ -424,10 +442,10 @@ export function BeachVolleyballModal({
 
   useEffect(() => {
     return () => {
-      if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current);
+      clearGuestInputTimers();
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
     };
-  }, []);
+  }, [clearGuestInputTimers]);
 
   const effectivePresenceMembers = useMemo<PresenceSlotMember[]>(() => {
     if (isPractice || presenceMembers.some((m) => m.clientId === myClientId)) {
@@ -750,9 +768,15 @@ export function BeachVolleyballModal({
     rewardClaimedRef.current = false;
     winHandledRef.current = false;
 
+    clearGuestInputTimers();
     netRingRef.current.reset();
     inputHistoryRef.current.clear();
+    guestWatchdogRef.current.clear();
+    guestGraceBufferRef.current = {};
     guestAckSeqRef.current = {};
+    guestInputSeqRef.current = 0;
+    pendingRallyResetRef.current = false;
+    lastLatestPhaseRef.current = null;
     localInputRef.current = { ...EMPTY_INPUT };
     lastSentInputRef.current = { ...EMPTY_INPUT };
     slidePointerIdRef.current = null;
@@ -771,7 +795,6 @@ export function BeachVolleyballModal({
     suppressExternalLockUntilRef.current = 0;
     setPointBanner('');
     setRewardStatus('');
-    setShakeActive(false);
     setMatchRunId((n) => n + 1);
     screenRef.current = 'playing';
     setScreen('playing');
@@ -788,7 +811,7 @@ export function BeachVolleyballModal({
       });
       broadcastActiveMatchToIslandRef.current(0, 0, 'started');
     }
-  }, [buildMatchRosterSnapshot]);
+  }, [buildMatchRosterSnapshot, clearGuestInputTimers]);
 
   const updateMyPresenceRef = useRef<
     (
@@ -815,10 +838,7 @@ export function BeachVolleyballModal({
       const wasMidMatch =
         screenRef.current === 'playing' && !winnerTeamRef.current && Boolean(exitingMatchUid);
 
-      if (shakeTimerRef.current) {
-        clearTimeout(shakeTimerRef.current);
-        shakeTimerRef.current = null;
-      }
+      clearGuestInputTimers();
       if (bannerTimerRef.current) {
         clearTimeout(bannerTimerRef.current);
         bannerTimerRef.current = null;
@@ -915,7 +935,11 @@ export function BeachVolleyballModal({
       guestInputSeqRef.current = 0;
       netRingRef.current.reset();
       inputHistoryRef.current.clear();
+      guestWatchdogRef.current.clear();
+      guestGraceBufferRef.current = {};
       guestAckSeqRef.current = {};
+      pendingRallyResetRef.current = false;
+      lastLatestPhaseRef.current = null;
       localInputRef.current = { ...EMPTY_INPUT };
       lastSentInputRef.current = { ...EMPTY_INPUT };
       slidePointerIdRef.current = null;
@@ -934,7 +958,6 @@ export function BeachVolleyballModal({
       setScoreRight(0);
       setPointBanner('');
       setRewardStatus('');
-      setShakeActive(false);
       setScreen('waiting');
 
       // Reset Ready & Match lock state for connected room peers (practice reconnects fresh via useEffect)
@@ -949,7 +972,7 @@ export function BeachVolleyballModal({
         });
       }
     },
-    [currentUserId, invitedTargetName, roomCode, showRoomToast]
+    [clearGuestInputTimers, currentUserId, invitedTargetName, roomCode, showRoomToast]
   );
   const returnToWaitingRoomRef = useRef(returnToWaitingRoom);
   returnToWaitingRoomRef.current = returnToWaitingRoom;
@@ -988,11 +1011,11 @@ export function BeachVolleyballModal({
         roster: [],
       });
     }
+    clearGuestInputTimers();
     localInputRef.current = { ...EMPTY_INPUT };
     slidePointerIdRef.current = null;
-    setShakeActive(false);
     onClose();
-  }, [currentUserId, onClose, roomCode]);
+  }, [clearGuestInputTimers, currentUserId, onClose, roomCode]);
 
   // Broadcast open lobby banner + waiting roster to the 3D Arena island when waiting as Host
   useEffect(() => {
@@ -1046,14 +1069,13 @@ export function BeachVolleyballModal({
     }
     const emitLiveMatch = () => {
       const st = matchStateRef.current;
-      const sl = st ? st.scoreLeft : scoreLeft;
-      const sr = st ? st.scoreRight : scoreRight;
+      const sl = st ? st.scoreLeft : 0;
+      const sr = st ? st.scoreRight : 0;
       broadcastActiveMatchToIslandRef.current(sl, sr, 'started');
     };
-    emitLiveMatch();
     const hb = setInterval(emitLiveMatch, 4500);
     return () => clearInterval(hb);
-  }, [isOpen, screen, winnerTeam, amIMatchHost, isPractice, scoreLeft, scoreRight, buildMatchRosterSnapshot]);
+  }, [isOpen, screen, winnerTeam, amIMatchHost, isPractice]);
 
   // Auto-return to waiting room 20s after single round finishes so nobody leaves the victory screen idle
   useEffect(() => {
@@ -1105,6 +1127,8 @@ export function BeachVolleyballModal({
             if (pl) pl.isBot = true;
             delete nextSlots[slotKey];
             remoteInputsRef.current[slotKey] = { ...EMPTY_INPUT };
+            guestWatchdogRef.current.delete(slotKey);
+            delete guestGraceBufferRef.current[slotKey];
             delete guestAckSeqRef.current[slotKey];
             changed = true;
           }
@@ -1153,7 +1177,11 @@ export function BeachVolleyballModal({
         const iAmNewHost = newHost.clientId === myClientIdRef.current;
         netRingRef.current.reset();
         inputHistoryRef.current.clear();
+        guestWatchdogRef.current.clear();
+        guestGraceBufferRef.current = {};
         guestAckSeqRef.current = {};
+        pendingRallyResetRef.current = false;
+        lastLatestPhaseRef.current = null;
         if (screenRef.current === 'playing') {
           setAmIMatchHost(iAmNewHost);
           amIMatchHostRef.current = iAmNewHost;
@@ -1219,6 +1247,8 @@ export function BeachVolleyballModal({
               activeMatchSlotsRef.current = nextSlots;
               setActiveMatchSlots(nextSlots);
               remoteInputsRef.current[leftSlot] = { ...EMPTY_INPUT };
+              guestWatchdogRef.current.delete(leftSlot);
+              delete guestGraceBufferRef.current[leftSlot];
               delete guestAckSeqRef.current[leftSlot];
               if (amIMatchHostRef.current) {
                 const nextRoster = buildMatchRosterSnapshot(nextSlots, modeRef.current, st);
@@ -1233,7 +1263,21 @@ export function BeachVolleyballModal({
           if (pkt.slot && pkt.input) {
             const expectedClient = activeMatchSlotsRef.current[pkt.slot]?.clientId;
             if (!expectedClient || expectedClient === pkt.clientId) {
+              const nowPerf = performance.now();
               remoteInputsRef.current[pkt.slot] = pkt.input;
+              guestWatchdogRef.current.record(pkt.slot, pkt.input, nowPerf);
+              if (pkt.input.jump || pkt.input.action) {
+                const prevBuf = guestGraceBufferRef.current[pkt.slot] || {
+                  jumpUntil: 0,
+                  actionUntil: 0,
+                };
+                guestGraceBufferRef.current[pkt.slot] = {
+                  jumpUntil: pkt.input.jump ? nowPerf + ACTION_GRACE_BUFFER_MS : prevBuf.jumpUntil,
+                  actionUntil: pkt.input.action
+                    ? nowPerf + ACTION_GRACE_BUFFER_MS
+                    : prevBuf.actionUntil,
+                };
+              }
               if (typeof pkt.seq === 'number' && pkt.seq > 0) {
                 guestAckSeqRef.current[pkt.slot] = Math.max(
                   guestAckSeqRef.current[pkt.slot] ?? 0,
@@ -1250,8 +1294,23 @@ export function BeachVolleyballModal({
         ) {
           const snap = payload.s as CompactNetState | undefined;
           if (!snap) return;
-          const accepted = netRingRef.current.push(snap, snap.seq, performance.now(), snap.hid);
+          const accepted = netRingRef.current.push(
+            snap,
+            snap.seq,
+            performance.now(),
+            snap.hid,
+            snap.st
+          );
           if (!accepted) return;
+
+          if (
+            lastLatestPhaseRef.current !== null &&
+            lastLatestPhaseRef.current !== 'serve_wait' &&
+            snap.ph === 'serve_wait'
+          ) {
+            pendingRallyResetRef.current = true;
+          }
+          lastLatestPhaseRef.current = snap.ph;
 
           setScoreLeft((prev) => (prev !== snap.sl ? snap.sl : prev));
           setScoreRight((prev) => (prev !== snap.sr ? snap.sr : prev));
@@ -1259,13 +1318,24 @@ export function BeachVolleyballModal({
           if (snap.ev) {
             if (snap.ev.sp) {
               playVbSound('spike', mutedRef.current);
-              triggerShake();
+              if (matchStateRef.current) {
+                matchStateRef.current.screenShake = Math.max(
+                  matchStateRef.current.screenShake,
+                  0.55
+                );
+              }
             } else if (snap.ev.h) {
               playVbSound('hit', mutedRef.current);
             }
             if (snap.ev.dv) playVbSound('dive', mutedRef.current);
             if (snap.ev.sc) {
               playVbSound('score', mutedRef.current);
+              if (matchStateRef.current) {
+                matchStateRef.current.screenShake = Math.max(
+                  matchStateRef.current.screenShake,
+                  0.4
+                );
+              }
               showTimedPointBanner(
                 snap.ev.sc === 'left' ? '🔥 ทีมซ้ายได้แต้ม!' : '⚡ ทีมขวาได้แต้ม!'
               );
@@ -1378,7 +1448,7 @@ export function BeachVolleyballModal({
     }
   }, [isOpen, myHydratedPlayer?.id, myHydratedPlayer?.name, myHydratedPlayer?.emoji]);
 
-  // Event-Driven Local Input Updater: Guests transmit ONLY on keydown/keyup transitions!
+  // Event-Driven Local Input Updater: Guests transmit on keydown/keyup transitions + 150ms neutral echo + 1.2s hold keepalive
   const applyInputChange = useCallback(
     (patch: Partial<VbInputState>) => {
       const next: VbInputState = { ...localInputRef.current, ...patch };
@@ -1388,16 +1458,52 @@ export function BeachVolleyballModal({
       if (!isPracticeRef.current && !amIMatchHostRef.current && !inputsMatch(lastSentInputRef.current, next)) {
         lastSentInputRef.current = { ...next };
         guestInputSeqRef.current += 1;
-        const pkt: EventDrivenGuestInputPacket = {
-          clientId: myClientIdRef.current,
-          slot: myPlayingSlotRef.current,
-          seq: guestInputSeqRef.current,
-          input: { ...next },
+        const emitInput = (inp: VbInputState) => {
+          const pkt: EventDrivenGuestInputPacket = {
+            clientId: myClientIdRef.current,
+            slot: myPlayingSlotRef.current,
+            seq: guestInputSeqRef.current,
+            input: { ...inp },
+          };
+          sendBroadcast('vb_input', pkt);
         };
-        sendBroadcast('vb_input', pkt);
+        emitInput(next);
+
+        const isNeutral = !next.left && !next.right && !next.jump && !next.down && !next.action;
+        if (idleEchoTimerRef.current) {
+          clearTimeout(idleEchoTimerRef.current);
+          idleEchoTimerRef.current = null;
+        }
+        if (isNeutral) {
+          if (keepaliveIvRef.current) {
+            clearInterval(keepaliveIvRef.current);
+            keepaliveIvRef.current = null;
+          }
+          idleEchoTimerRef.current = setTimeout(() => {
+            idleEchoTimerRef.current = null;
+            if (isPracticeRef.current || amIMatchHostRef.current || screenRef.current !== 'playing') {
+              return;
+            }
+            const cur = lastSentInputRef.current;
+            if (!cur.left && !cur.right && !cur.jump && !cur.down && !cur.action) {
+              emitInput(cur);
+            }
+          }, GUEST_IDLE_ECHO_DELAY_MS);
+        } else if (!keepaliveIvRef.current) {
+          keepaliveIvRef.current = setInterval(() => {
+            if (isPracticeRef.current || amIMatchHostRef.current || screenRef.current !== 'playing') {
+              clearGuestInputTimers();
+              return;
+            }
+            const cur = lastSentInputRef.current;
+            if (cur.left || cur.right || cur.jump || cur.down || cur.action) {
+              emitInput(cur);
+            }
+          }, GUEST_HELD_KEEPALIVE_MS);
+        }
       }
     },
-    [sendBroadcast]
+    [clearGuestInputTimers, sendBroadcast]
   );
 
   // Keyboard bindings while playing (A/D or Left/Right, W or Up = Jump, S or Down = Steep Smash, Space/Enter/Shift/Z = Dive or Power Spike!)
@@ -1448,9 +1554,10 @@ export function BeachVolleyballModal({
       window.removeEventListener('keydown', kd);
       window.removeEventListener('keyup', ku);
       window.removeEventListener('blur', onBlur);
+      clearGuestInputTimers();
       localInputRef.current = { ...EMPTY_INPUT };
     };
-  }, [isOpen, screen, applyInputChange]);
+  }, [isOpen, screen, applyInputChange, clearGuestInputTimers]);
 
   // Main 3D Beach Volleyball Scene with YOUR OWN 3D Arena Characters + 60FPS Host / 20Hz Sync / 60FPS Guest Lerp
   useEffect(() => {
@@ -1474,15 +1581,17 @@ export function BeachVolleyballModal({
     matchStateRef.current = match;
     const { court } = match;
 
-    const width = container.clientWidth || window.innerWidth;
-    const height = container.clientHeight || window.innerHeight;
+    let viewW = container.clientWidth || window.innerWidth;
+    let viewH = container.clientHeight || window.innerHeight;
     const qCfg = getQualityConfig(qualityMode);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x38bdf8);
     scene.fog = new THREE.FogExp2(0x7dd3fc, 0.0055);
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 180);
+    const camera = new THREE.PerspectiveCamera(42, viewW / viewH, 0.1, 180);
+    const baseCamPos = new THREE.Vector3(0, 4.3, 18);
+    let baseCamLookY = 2.25;
     const updateCameraForAspect = (w: number, h: number) => {
       const aspect = Math.max(0.42, w / Math.max(1, h));
       const isPortrait = aspect < 0.95;
@@ -1494,15 +1603,17 @@ export function BeachVolleyballModal({
       const camZ = Math.max(zForWidth, zForHeight);
       const lookY = isPortrait ? 0.55 : 2.25;
       const camY = isPortrait ? 3.6 + camZ * 0.06 : sceneMode === '2v2' ? 4.8 : 4.3;
+      baseCamPos.set(0, camY, camZ);
+      baseCamLookY = lookY;
       camera.aspect = aspect;
-      camera.position.set(0, camY, camZ);
-      camera.lookAt(0, lookY, 0);
+      camera.position.copy(baseCamPos);
+      camera.lookAt(0, baseCamLookY, 0);
       camera.updateProjectionMatrix();
     };
-    updateCameraForAspect(width, height);
+    updateCameraForAspect(viewW, viewH);
 
     const renderer = new THREE.WebGLRenderer({ antialias: qCfg.antialias });
-    renderer.setSize(width, height);
+    renderer.setSize(viewW, viewH);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, qCfg.maxPixelRatio));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = qCfg.shadowType;
@@ -1706,7 +1817,8 @@ export function BeachVolleyballModal({
       let tagEl: HTMLDivElement | null = null;
       if (labelsLayer) {
         tagEl = document.createElement('div');
-        tagEl.className = 'absolute -translate-x-1/2 -translate-y-full pointer-events-none whitespace-nowrap';
+        tagEl.className = 'absolute top-0 left-0 pointer-events-none whitespace-nowrap';
+        tagEl.style.willChange = 'transform';
         const displayName = member ? member.name : `AI ${found?.name || slotId}`;
         const displayEmoji = member?.emoji || '🤖';
         const pillCls =
@@ -1728,10 +1840,10 @@ export function BeachVolleyballModal({
     });
 
     const onResize = () => {
-      const w = container.clientWidth || window.innerWidth;
-      const h = container.clientHeight || window.innerHeight;
-      updateCameraForAspect(w, h);
-      renderer.setSize(w, h);
+      viewW = container.clientWidth || window.innerWidth;
+      viewH = container.clientHeight || window.innerHeight;
+      updateCameraForAspect(viewW, viewH);
+      renderer.setSize(viewW, viewH);
     };
     window.addEventListener('resize', onResize);
 
@@ -1740,20 +1852,44 @@ export function BeachVolleyballModal({
     let frameId = 0;
     let elapsed = 0;
     let physAccum = 0;
-    let lastBroadcastMs = 0;
+    let hostSimTicks = 0;
+    let ticksSinceBroadcast = 0;
     let hostSeq = 0;
     let pendingEv: CompactNetState['ev'] = undefined;
+
+    // Previous physics tick snapshot for smooth sub-frame render interpolation (eliminates 60/120Hz micro-judder)
+    let prevBallX = match.ball.x;
+    let prevBallY = match.ball.y;
+    const prevPlayerPos: Record<VbSlotId, { x: number; y: number }> = {
+      L1: { x: 0, y: 0 },
+      L2: { x: 0, y: 0 },
+      R1: { x: 0, y: 0 },
+      R2: { x: 0, y: 0 },
+    };
+    for (const p of match.players) {
+      prevPlayerPos[p.slotId] = { x: p.x, y: p.y };
+    }
 
     const stepVb3dTick = (delta: number, nowMs: number, skipWebgl: boolean) => {
       elapsed += delta;
       const st = matchStateRef.current;
       if (!st) return;
 
-      if (amIMatchHostRef.current || isPracticeRef.current) {
+      const isHostSide = amIMatchHostRef.current || isPracticeRef.current;
+
+      if (isHostSide) {
         // Host-Authoritative Fixed-60FPS Physics Simulation
         physAccum += delta;
         while (physAccum >= FIXED_DT) {
           physAccum -= FIXED_DT;
+          const prevPhaseBeforeStep = st.phase;
+          prevBallX = st.ball.x;
+          prevBallY = st.ball.y;
+          for (const p of st.players) {
+            prevPlayerPos[p.slotId].x = p.x;
+            prevPlayerPos[p.slotId].y = p.y;
+          }
+
           const stepInputs: Record<VbSlotId, VbInputState> = {
             L1: { ...EMPTY_INPUT },
             L2: { ...EMPTY_INPUT },
@@ -1767,14 +1903,49 @@ export function BeachVolleyballModal({
             } else if (p.isBot) {
               stepInputs[p.slotId] = computeBotInput(st, p, botDifficultyRef.current);
             } else {
-              stepInputs[p.slotId] = remoteInputsRef.current[p.slotId] || EMPTY_INPUT;
+              const watched = guestWatchdogRef.current.read(
+                p.slotId,
+                nowMs,
+                EMPTY_INPUT
+              );
+              const buf = guestGraceBufferRef.current[p.slotId];
+              const graceJump = Boolean(buf && nowMs <= buf.jumpUntil);
+              const graceAction = Boolean(buf && nowMs <= buf.actionUntil);
+              stepInputs[p.slotId] =
+                graceJump || graceAction
+                  ? {
+                      ...watched,
+                      jump: watched.jump || graceJump,
+                      action: watched.action || graceAction,
+                    }
+                  : watched;
             }
           }
 
           const ev = stepVolleyballMatch(st, stepInputs, FIXED_DT);
+          hostSimTicks += 1;
+          ticksSinceBroadcast += 1;
+
+          // Consume latched grace buttons once their action fires so quick taps never double-trigger
+          for (const p of st.players) {
+            const buf = guestGraceBufferRef.current[p.slotId];
+            if (!buf) continue;
+            if (p.y > 0.05) buf.jumpUntil = 0;
+            if (p.diveTimer > 0 || p.hitCooldown > 0) buf.actionUntil = 0;
+          }
+
+          // Snap interpolation baseline on serve reset so ball/players never streak across court
+          if (st.phase === 'serve_wait' && prevPhaseBeforeStep !== 'serve_wait') {
+            prevBallX = st.ball.x;
+            prevBallY = st.ball.y;
+            for (const p of st.players) {
+              prevPlayerPos[p.slotId].x = p.x;
+              prevPlayerPos[p.slotId].y = p.y;
+            }
+          }
+
           if (ev.spike) {
             if (!skipWebgl) playVbSound('spike', mutedRef.current);
-            triggerShake();
             pendingEv = { ...pendingEv, sp: 1 };
           } else if (ev.hit) {
             if (!skipWebgl) playVbSound('hit', mutedRef.current);
@@ -1802,7 +1973,7 @@ export function BeachVolleyballModal({
           }
         }
 
-        // Broadcast consolidated court state at 20 Hz with ackSeq ONLY when remote human guests play!
+        // Broadcast consolidated court state at exact 20 Hz (every 3 fixed physics ticks = 50.0ms)
         const hasActiveRemoteHumanGuest =
           !isPracticeRef.current &&
           Object.entries(activeMatchSlotsRef.current).some(([sid, mem]) => {
@@ -1813,13 +1984,14 @@ export function BeachVolleyballModal({
 
         if (hasActiveRemoteHumanGuest && (st.phase !== 'finished' || Boolean(pendingEv?.win))) {
           const urgent = Boolean(pendingEv?.sc || pendingEv?.win);
-          if (urgent || nowMs - lastBroadcastMs >= HOST_BROADCAST_INTERVAL_MS) {
-            lastBroadcastMs = nowMs;
+          if (urgent || hostSeq === 0 || ticksSinceBroadcast >= HOST_BROADCAST_EVERY_TICKS) {
+            ticksSinceBroadcast = 0;
             hostSeq += 1;
             const ackMap = guestAckSeqRef.current as Record<string, number>;
             const snap: CompactNetState = {
               seq: hostSeq,
               hid: myClientIdRef.current,
+              st: Math.round(hostSimTicks * (1000 / 60)),
               ph: st.phase,
               pt: r2(st.phaseTimer),
               sl: st.scoreLeft,
@@ -1856,13 +2028,19 @@ export function BeachVolleyballModal({
       } else if (!skipWebgl) {
         // Guest:
         // 1) Immediate 60 FPS Client-Side Prediction for Local Player + Input History Buffer
-        // 2) ackSeq Replay Reconciliation & Smooth 60ms Error Correction
-        // 3) Timestamped Snapshot Ring Buffer (6 frames + Adaptive 60-90ms Delay) for Ball & Remote Players!
+        // 2) RTT+sinceRecv Lead Reconciliation with fixed 1/60s sub-steps (zero post-ack freeze or floor-bounce)
+        // 3) Simulation-Clock Normalized Snapshot Ring Buffer + Parabolic Gravity Ball Extrapolation
+        if (st.screenShake > 0) {
+          st.screenShake = Math.max(0, st.screenShake - delta * 3.2);
+        }
+
         const myLocalPl = st.players.find((p) => p.slotId === activeMySlot && !p.isBot);
         if (myLocalPl && st.phase !== 'finished' && st.phase !== 'point_pause') {
           physAccum += delta;
           while (physAccum >= FIXED_DT) {
             physAccum -= FIXED_DT;
+            prevPlayerPos[myLocalPl.slotId].x = myLocalPl.x;
+            prevPlayerPos[myLocalPl.slotId].y = myLocalPl.y;
             if (guestInputSeqRef.current > 0) {
               inputHistoryRef.current.push(
                 guestInputSeqRef.current,
@@ -1883,6 +2061,10 @@ export function BeachVolleyballModal({
           }
         } else {
           physAccum = 0;
+          if (myLocalPl) {
+            prevPlayerPos[myLocalPl.slotId].x = myLocalPl.x;
+            prevPlayerPos[myLocalPl.slotId].y = myLocalPl.y;
+          }
         }
 
         const bracket = netRingRef.current.sampleBracket(nowMs);
@@ -1891,7 +2073,7 @@ export function BeachVolleyballModal({
           const prev = bracket.from.snap;
           const curr = bracket.to.snap;
           const alpha = bracket.alpha;
-          const extraSec = Math.min(0.055, bracket.extrapolateMs / 1000);
+          const extraSec = Math.min(0.08, bracket.extrapolateMs / 1000);
 
           st.phase = latest.ph;
           st.phaseTimer = latest.pt;
@@ -1900,7 +2082,7 @@ export function BeachVolleyballModal({
           st.servingTeam = latest.sv;
           st.lastScorer = latest.ls;
           st.winner = latest.w;
-          st.ball.isSpiked = latest.bsp;
+          st.ball.isSpiked = curr.bsp;
 
           const teleported =
             Math.hypot(curr.bx - prev.bx, curr.by - prev.by) > 4.2 ||
@@ -1913,79 +2095,124 @@ export function BeachVolleyballModal({
             st.ball.x = prev.bx + (curr.bx - prev.bx) * alpha;
             st.ball.y = prev.by + (curr.by - prev.by) * alpha;
           } else {
+            // Parabolic gravity extrapolation during brief buffer underruns
+            const predBx = curr.bx + curr.bvx * extraSec;
+            const predBy =
+              curr.by + curr.bvy * extraSec - 0.5 * GRAVITY_BALL_3D * extraSec * extraSec;
             st.ball.x = Math.max(
               -court.halfWidth + court.ballRadius,
-              Math.min(court.halfWidth - court.ballRadius, curr.bx + curr.bvx * extraSec)
+              Math.min(court.halfWidth - court.ballRadius, predBx)
             );
-            st.ball.y = Math.max(court.ballRadius, curr.by + curr.bvy * extraSec);
+            st.ball.y = Math.max(court.ballRadius, Math.min(11.2, predBy));
           }
-          st.ball.vx = latest.bvx;
-          st.ball.vy = latest.bvy;
-          st.ball.spin += latest.bvx * delta * 0.9;
+          st.ball.vx = curr.bvx;
+          st.ball.vy = curr.bvy;
+          st.ball.spin += curr.bvx * delta * 0.9;
+
+          const isRallyReset = pendingRallyResetRef.current;
+          pendingRallyResetRef.current = false;
+
+          const measuredRttMs = netRingRef.current.getExternalRttMs();
+          const rttSec = Math.max(0.012, Math.min(0.22, (measuredRttMs ?? 60) / 1000));
+          const sinceRecvSec = Math.max(
+            0,
+            Math.min(0.12, (nowMs - bracket.latest.recvPerfMs) / 1000)
+          );
+          const dtLead = Math.min(0.24, rttSec + sinceRecvSec);
 
           for (const latestNp of latest.pl) {
             const lp = st.players.find((p) => p.slotId === latestNp.s);
             if (!lp) continue;
             lp.isBot = latestNp.bot === 1;
-            lp.spikeFlash = latestNp.sf;
 
             if (lp.slotId === activeMySlot && !lp.isBot) {
-              // ackSeq Input History Replay Reconciliation
+              lp.spikeFlash = latestNp.sf;
               const ackVal = latest.ackSeq?.[activeMySlot];
-              let authX = latestNp.x;
-              let authY = Math.max(0, latestNp.y);
-              let authVx = latestNp.vx;
-              let authVy = latestNp.vy;
-
               if (typeof ackVal === 'number' && ackVal > 0) {
                 inputHistoryRef.current.acknowledge(ackVal);
-                const replayPl = {
-                  ...lp,
-                  x: latestNp.x,
-                  y: Math.max(0, latestNp.y),
-                  vx: latestNp.vx,
-                  vy: latestNp.vy,
-                  facing: latestNp.f,
-                  diveTimer: latestNp.dt,
-                  diveDir: latestNp.dd,
-                };
-                for (const pending of inputHistoryRef.current.getPending()) {
-                  stepLocalVolleyballPlayer(replayPl, pending.input, st.court, pending.dt);
-                }
-                authX = replayPl.x;
-                authY = Math.max(0, replayPl.y);
-                authVx = replayPl.vx;
-                authVy = replayPl.vy;
-              } else {
-                const extraHostSec = Math.min(0.05, Math.max(0, nowMs - bracket.latest.recvPerfMs) / 1000);
-                authX = Math.max(
-                  lp.team === 'left'
-                    ? -court.halfWidth + court.playerRadius
-                    : court.netHalfThickness + court.playerRadius,
-                  Math.min(
-                    lp.team === 'left'
-                      ? -court.netHalfThickness - court.playerRadius
-                      : court.halfWidth - court.playerRadius,
-                    latestNp.x + latestNp.vx * extraHostSec
-                  )
-                );
-                authY = Math.max(0, latestNp.y + latestNp.vy * extraHostSec);
               }
 
-              const errDist = Math.hypot(authX - lp.x, authY - lp.y);
-              const isRallyReset = latest.ph === 'serve_wait' && prev.ph !== 'serve_wait';
+              const replayPl = {
+                ...lp,
+                x: latestNp.x,
+                y: Math.max(0, latestNp.y),
+                vx: latestNp.vx,
+                vy: latestNp.vy,
+                facing: latestNp.f,
+                diveTimer: latestNp.dt,
+                diveDir: latestNp.dd,
+              };
 
-              if (isRallyReset || errDist > 2.0) {
+              const pendingList = inputHistoryRef.current.getPending();
+              if (pendingList.length > 0) {
+                let pendingTotalDt = 0;
+                for (const entry of pendingList) pendingTotalDt += entry.dt;
+                const preLeadDt = Math.max(0, dtLead - pendingTotalDt);
+                if (preLeadDt > 0.001) {
+                  const preInput: VbInputState = {
+                    left: latestNp.vx < -0.5,
+                    right: latestNp.vx > 0.5,
+                    jump: false,
+                    down: false,
+                    action: false,
+                  };
+                  stepWithFixedSubsteps(preLeadDt, FIXED_DT, (subDt) => {
+                    stepLocalVolleyballPlayer(replayPl, preInput, st.court, subDt);
+                  });
+                }
+                for (const entry of pendingList) {
+                  stepWithFixedSubsteps(entry.dt, FIXED_DT, (subDt) => {
+                    stepLocalVolleyballPlayer(replayPl, entry.input, st.court, subDt);
+                  });
+                }
+              } else if (st.phase !== 'point_pause' && st.phase !== 'finished') {
+                const curLocal = localInputRef.current;
+                const allowRejump = curLocal.jump && lp.y > 0.05;
+                const extrapInput: VbInputState = {
+                  left: curLocal.left,
+                  right: curLocal.right,
+                  down: curLocal.down,
+                  jump: allowRejump,
+                  action: false,
+                };
+                stepWithFixedSubsteps(dtLead, FIXED_DT, (subDt) => {
+                  stepLocalVolleyballPlayer(replayPl, extrapInput, st.court, subDt);
+                });
+              }
+
+              const authX = replayPl.x;
+              const authY = Math.max(0, replayPl.y);
+              const authVx = replayPl.vx;
+              const authVy = replayPl.vy;
+
+              const errX = authX - lp.x;
+              const errY = authY - lp.y;
+              const errDist = Math.hypot(errX, errY);
+
+              if (isRallyReset || errDist > 2.8) {
                 lp.x = authX;
                 lp.y = authY;
                 lp.vx = authVx;
                 lp.vy = authVy;
-                inputHistoryRef.current.clear();
-              } else if (errDist > 0.1) {
-                // Smooth error correction (~60ms half-life) preventing snap-back jitter
-                const corr = 1 - Math.exp(-16 * delta);
-                lp.x += (authX - lp.x) * corr;
-                lp.y = Math.max(0, lp.y + (authY - lp.y) * corr);
+                prevPlayerPos[lp.slotId].x = authX;
+                prevPlayerPos[lp.slotId].y = authY;
+                if (isRallyReset) {
+                  inputHistoryRef.current.clear();
+                }
+              } else {
+                const corr = 1 - Math.exp(-10 * delta);
+                if (Math.abs(errX) > 0.18) {
+                  const dxCorr = errX * corr;
+                  lp.x += dxCorr;
+                  prevPlayerPos[lp.slotId].x += dxCorr;
+                }
+                const groundedLocally = lp.y <= 0.001 && !localInputRef.current.jump;
+                if (Math.abs(errY) > (groundedLocally ? 0.9 : 0.22)) {
+                  const nextY = Math.max(0, lp.y + errY * corr);
+                  const dyCorr = nextY - lp.y;
+                  lp.y = nextY;
+                  prevPlayerPos[lp.slotId].y = Math.max(0, prevPlayerPos[lp.slotId].y + dyCorr);
+                }
               }
               continue;
             }
@@ -2006,20 +2233,38 @@ export function BeachVolleyballModal({
               lp.x = np.x + np.vx * extraSec;
               lp.y = Math.max(0, np.y + np.vy * extraSec);
             }
-            lp.vx = latestNp.vx;
-            lp.vy = latestNp.vy;
-            lp.facing = latestNp.f;
-            lp.diveTimer = latestNp.dt;
-            lp.diveDir = latestNp.dd;
+            lp.vx = np.vx;
+            lp.vy = np.vy;
+            lp.facing = np.f;
+            lp.diveTimer = np.dt;
+            lp.diveDir = np.dd;
+            lp.spikeFlash = np.sf;
           }
         }
       }
 
       if (skipWebgl) return;
 
-      // Sync 3D Ball & Ground Shadow
-      const renderBx = st.ball.x;
-      const renderBy = Math.max(st.court.ballRadius, st.ball.y);
+      // Apply lightweight in-scene Three.js camera shake (zero React re-renders / CSS viewport repaints)
+      if (st.screenShake > 0.005) {
+        const amp = st.screenShake * 0.28;
+        camera.position.set(
+          baseCamPos.x + Math.sin(elapsed * 68) * amp,
+          baseCamPos.y + Math.cos(elapsed * 82) * amp * 0.65,
+          baseCamPos.z
+        );
+        camera.updateMatrixWorld();
+      } else if (camera.position.x !== baseCamPos.x || camera.position.y !== baseCamPos.y) {
+        camera.position.copy(baseCamPos);
+        camera.updateMatrixWorld();
+      }
+
+      const subAlpha = Math.max(0, Math.min(1, physAccum / FIXED_DT));
+
+      // Sync 3D Ball & Ground Shadow (sub-frame interpolated on Host/Practice for silky 60/120Hz motion)
+      const renderBx = isHostSide ? prevBallX + (st.ball.x - prevBallX) * subAlpha : st.ball.x;
+      const rawRenderBy = isHostSide ? prevBallY + (st.ball.y - prevBallY) * subAlpha : st.ball.y;
+      const renderBy = Math.max(st.court.ballRadius, rawRenderBy);
       ballMesh.position.set(renderBx, renderBy, 0);
       ballMesh.rotation.z = -st.ball.spin;
       ballMesh.rotation.x = st.ball.spin * 0.4;
@@ -2047,10 +2292,7 @@ export function BeachVolleyballModal({
       ballShadow.scale.setScalar(hFactor);
       (ballShadow.material as THREE.MeshBasicMaterial).opacity = 0.46 * hFactor;
 
-      // Sync 3D RPG Characters + Shadows + Celebration Dance + Floating Name Tags
-      const cw = container.clientWidth || window.innerWidth;
-      const ch = container.clientHeight || window.innerHeight;
-
+      // Sync 3D RPG Characters + Shadows + Celebration Dance + Zero-Reflow GPU Name Tags
       for (const vis of visuals) {
         const p = st.players.find((pl) => pl.slotId === vis.slotId);
         if (!p) continue;
@@ -2059,8 +2301,11 @@ export function BeachVolleyballModal({
           (st.phase === 'finished' && st.winner === p.team);
         const celebrateHop = isScoringTeam ? Math.abs(Math.sin(elapsed * 11 + p.x)) * 0.35 : 0;
 
-        const rx = p.x;
-        const ry = Math.max(0, p.y) + celebrateHop;
+        const useSubInterp = isHostSide || (p.slotId === activeMySlot && !p.isBot);
+        const prevP = prevPlayerPos[p.slotId];
+        const rx = useSubInterp ? prevP.x + (p.x - prevP.x) * subAlpha : p.x;
+        const rawRy = useSubInterp ? prevP.y + (p.y - prevP.y) * subAlpha : p.y;
+        const ry = Math.max(0, rawRy) + celebrateHop;
         vis.root.position.set(rx, ry, vis.zOffset);
         vis.ring.position.set(rx, 0.035, vis.zOffset);
         vis.shadowDisc.position.set(rx, 0.025, vis.zOffset);
@@ -2090,10 +2335,9 @@ export function BeachVolleyballModal({
           projVec.set(rx, ry + 2.05, vis.zOffset);
           projVec.project(camera);
           if (projVec.z < 1) {
-            const sx = (projVec.x * 0.5 + 0.5) * cw;
-            const sy = (-projVec.y * 0.5 + 0.5) * ch;
-            vis.tagEl.style.left = `${sx.toFixed(1)}px`;
-            vis.tagEl.style.top = `${sy.toFixed(1)}px`;
+            const sx = (projVec.x * 0.5 + 0.5) * viewW;
+            const sy = (-projVec.y * 0.5 + 0.5) * viewH;
+            vis.tagEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
             vis.tagEl.style.opacity = '1';
           } else {
             vis.tagEl.style.opacity = '0';
@@ -2212,6 +2456,7 @@ export function BeachVolleyballModal({
     matchSavedRef.current = false;
     winnerTeamRef.current = null;
     activeMatchUidRef.current = `practice-${Date.now()}`;
+    clearGuestInputTimers();
     localInputRef.current = { ...EMPTY_INPUT };
     lastSentInputRef.current = { ...EMPTY_INPUT };
     slidePointerIdRef.current = null;
@@ -2220,7 +2465,6 @@ export function BeachVolleyballModal({
     setWinnerTeam(null);
     setPointBanner('');
     setRewardStatus('');
-    setShakeActive(false);
     setMatchRunId((n) => n + 1);
     screenRef.current = 'playing';
     setScreen('playing');
@@ -2265,7 +2509,7 @@ export function BeachVolleyballModal({
   };
 
   return (
-    <div className={`fixed inset-0 z-50 bg-slate-950/90 flex flex-col overflow-hidden ${shakeActive ? 'shake-active' : ''}`}>
+    <div className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col overflow-hidden">
       {/* Automatic Disconnect / Host Migration Alert Banner */}
       {toastMsg && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none max-w-[92vw]">

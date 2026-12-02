@@ -19,6 +19,7 @@ import {
   InputHistoryBuffer,
   SnapshotRingBuffer,
   compareHostCandidates,
+  stepWithFixedSubsteps,
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
@@ -382,6 +383,8 @@ export function SumoArenaModal({
 
   interface SumoNetSnap {
     seq: number;
+    hid?: string;
+    st?: number;
     p1x: number;
     p1z: number;
     p1vx: number;
@@ -1144,8 +1147,12 @@ export function SumoArenaModal({
             }
           } else if (event === 'sumo_state' && mySideRef.current === 'p2') {
             const seq = Number(payload.seq || 0);
+            const hid = typeof payload.hid === 'string' ? payload.hid : undefined;
+            const st = typeof payload.st === 'number' && Number.isFinite(payload.st) ? payload.st : undefined;
             const snap: SumoNetSnap = {
               seq,
+              hid,
+              st,
               p1x: Number(payload.p1x ?? -1.42),
               p1z: Number(payload.p1z ?? 0),
               p1vx: Number(payload.p1vx ?? 0),
@@ -1163,7 +1170,7 @@ export function SumoArenaModal({
                   ? (payload.ackSeq as Record<string, number>)
                   : undefined,
             };
-            sumoRingRef.current.push(snap, seq, performance.now());
+            sumoRingRef.current.push(snap, seq, performance.now(), hid, st);
           } else if (event === 'pos_sync') {
             remoteTargetRef.current = {
               x: Number(payload.x ?? 0),
@@ -1501,8 +1508,31 @@ export function SumoArenaModal({
 
     const clock = new THREE.Clock();
     let frameId = 0;
-    let lastNetSendAt = 0;
+    let hostSimSec = 0;
+    let broadcastAccumSec = 0;
     let lastBotActionAt = 0;
+    const SUMO_FIXED_DT = 1 / 60;
+    const SUMO_BROADCAST_SEC = 0.05;
+
+    const stepSumoReplay = (
+      st: { x: number; z: number; vx: number; vz: number },
+      inp: SumoLocalInput,
+      subDt: number
+    ) => {
+      const pmx = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+      const pmz = (inp.down ? 1 : 0) - (inp.up ? 1 : 0);
+      if (pmx !== 0 || pmz !== 0) {
+        const plen = Math.hypot(pmx, pmz);
+        const spd = (inp.brace ? 7.5 : 13.5) * subDt;
+        st.vx += (pmx / plen) * spd;
+        st.vz += (pmz / plen) * spd;
+      }
+      st.x += st.vx * subDt;
+      st.z += st.vz * subDt;
+      const friction = Math.pow(0.0018, subDt);
+      st.vx *= friction;
+      st.vz *= friction;
+    };
 
     const stepSumoTick = (dt: number, elapsed: number, nowPerf: number, skipWebgl: boolean) => {
       if (!skipWebgl) {
@@ -1598,11 +1628,18 @@ export function SumoArenaModal({
             addSpark((b1.x + b2.x) * 0.5, (b1.z + b2.z) * 0.5, '💥 พุงชนพุง!!', '#facc15');
           }
 
-          if (nowPerf - lastNetSendAt >= 50) {
-            lastNetSendAt = nowPerf;
+          hostSimSec += dt;
+          broadcastAccumSec += dt;
+          if (sumoSnapSeqRef.current === 0 || broadcastAccumSec >= SUMO_BROADCAST_SEC) {
+            broadcastAccumSec = Math.max(
+              0,
+              Math.min(SUMO_BROADCAST_SEC * 0.9, broadcastAccumSec - SUMO_BROADCAST_SEC)
+            );
             sumoSnapSeqRef.current += 1;
             broadcastPvpPacket('sumo_state', {
               seq: sumoSnapSeqRef.current,
+              hid: clientIdRef.current,
+              st: Math.round(hostSimSec * 1000),
               p1x: Number(b1.x.toFixed(3)),
               p1z: Number(b1.z.toFixed(3)),
               p1vx: Number(b1.vx.toFixed(2)),
@@ -1652,7 +1689,7 @@ export function SumoArenaModal({
             const prev = bracket.from.snap;
             const curr = bracket.to.snap;
             const alpha = bracket.alpha;
-            const extraSec = Math.min(0.05, bracket.extrapolateMs / 1000);
+            const extraSec = Math.min(0.08, bracket.extrapolateMs / 1000);
 
             if (extraSec <= 0) {
               b1.x = prev.p1x + (curr.p1x - prev.p1x) * alpha;
@@ -1661,56 +1698,74 @@ export function SumoArenaModal({
               b1.x = curr.p1x + curr.p1vx * extraSec;
               b1.z = curr.p1z + curr.p1vz * extraSec;
             }
-            b1.vx = latest.p1vx;
-            b1.vz = latest.p1vz;
-            b1.rotY = latest.p1r;
-            b1.bracing = latest.p1b;
+            b1.vx = curr.p1vx;
+            b1.vz = curr.p1vz;
+            b1.rotY = curr.p1r;
+            b1.bracing = curr.p1b;
 
             const ackVal = latest.ackSeq?.p2;
-            let authP2x = latest.p2x;
-            let authP2z = latest.p2z;
             if (typeof ackVal === 'number' && ackVal > 0) {
               sumoInputHistoryRef.current.acknowledge(ackVal);
-              let rx = latest.p2x;
-              let rz = latest.p2z;
-              let rvx = latest.p2vx;
-              let rvz = latest.p2vz;
-              for (const pending of sumoInputHistoryRef.current.getPending()) {
-                const pmx = (pending.input.right ? 1 : 0) - (pending.input.left ? 1 : 0);
-                const pmz = (pending.input.down ? 1 : 0) - (pending.input.up ? 1 : 0);
-                if (pmx !== 0 || pmz !== 0) {
-                  const plen = Math.hypot(pmx, pmz);
-                  const spd = (pending.input.brace ? 7.5 : 13.5) * pending.dt;
-                  rvx += (pmx / plen) * spd;
-                  rvz += (pmz / plen) * spd;
-                }
-                const damp = Math.exp(-3.4 * pending.dt);
-                rvx *= damp;
-                rvz *= damp;
-                rx += rvx * pending.dt;
-                rz += rvz * pending.dt;
-              }
-              authP2x = rx;
-              authP2z = rz;
-            } else {
-              const lagSec = Math.min(0.05, Math.max(0, nowPerf - bracket.latest.recvPerfMs) / 1000);
-              authP2x = latest.p2x + latest.p2vx * lagSec;
-              authP2z = latest.p2z + latest.p2vz * lagSec;
             }
 
+            const measuredRttMs = sumoRingRef.current.getExternalRttMs();
+            const rttSec = Math.max(0.012, Math.min(0.22, (measuredRttMs ?? 60) / 1000));
+            const sinceRecvSec = Math.max(
+              0,
+              Math.min(0.12, (nowPerf - bracket.latest.recvPerfMs) / 1000)
+            );
+            const dtLead = Math.min(0.24, rttSec + sinceRecvSec);
+
+            const replaySt = {
+              x: latest.p2x,
+              z: latest.p2z,
+              vx: latest.p2vx,
+              vz: latest.p2vz,
+            };
+            const pendingList = sumoInputHistoryRef.current.getPending();
+            if (pendingList.length > 0) {
+              let pendingTotalDt = 0;
+              for (const entry of pendingList) pendingTotalDt += entry.dt;
+              const preLeadDt = Math.max(0, dtLead - pendingTotalDt);
+              if (preLeadDt > 0.001) {
+                const preInp: SumoLocalInput = {
+                  left: latest.p2vx < -0.4,
+                  right: latest.p2vx > 0.4,
+                  up: latest.p2vz < -0.4,
+                  down: latest.p2vz > 0.4,
+                  brace: latest.p2b,
+                };
+                stepWithFixedSubsteps(preLeadDt, SUMO_FIXED_DT, (subDt) => {
+                  stepSumoReplay(replaySt, preInp, subDt);
+                });
+              }
+              for (const pending of pendingList) {
+                stepWithFixedSubsteps(pending.dt, SUMO_FIXED_DT, (subDt) => {
+                  stepSumoReplay(replaySt, pending.input, subDt);
+                });
+              }
+            } else {
+              const curInp = inputRef.current;
+              stepWithFixedSubsteps(dtLead, SUMO_FIXED_DT, (subDt) => {
+                stepSumoReplay(replaySt, curInp, subDt);
+              });
+            }
+
+            const authP2x = replaySt.x;
+            const authP2z = replaySt.z;
             const errDist = Math.hypot(authP2x - b2.x, authP2z - b2.z);
-            if (errDist > 1.35) {
+            if (errDist > 1.65) {
               b2.x = authP2x;
               b2.z = authP2z;
-              b2.vx = latest.p2vx;
-              b2.vz = latest.p2vz;
+              b2.vx = replaySt.vx;
+              b2.vz = replaySt.vz;
               sumoInputHistoryRef.current.clear();
-            } else if (errDist > 0.08) {
-              const corr = 1 - Math.exp(-16 * dt);
+            } else if (errDist > 0.16) {
+              const corr = 1 - Math.exp(-10 * dt);
               b2.x += (authP2x - b2.x) * corr;
               b2.z += (authP2z - b2.z) * corr;
-              b2.vx += (latest.p2vx - b2.vx) * 0.25;
-              b2.vz += (latest.p2vz - b2.vz) * 0.25;
+              b2.vx += (replaySt.vx - b2.vx) * 0.16;
+              b2.vz += (replaySt.vz - b2.vz) * 0.16;
             }
           }
         }

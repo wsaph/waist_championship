@@ -98,6 +98,7 @@ export interface CharacterMeshParts {
   formHeightScale?: number;
   extraBellyAdd?: number;
   extraMuscleAdd?: number;
+  onsenSoakMode?: boolean;
 }
 
 export interface BuildCharacterOptions {
@@ -122,6 +123,8 @@ export interface BuildCharacterOptions {
   useProceduralOnly?: boolean;
   /** Net daily power score (cheerCount - temptCount) for Fire Boost / Super Saiyan / Kabigon / Majin Buu */
   netPower?: number;
+  /** Option 1 Onsen soaking mode: bare fur (animals) or crisp white bath towel wrap (heroes) + folded head towel & yuzu */
+  onsenSoakMode?: boolean;
 }
 
 export function resolveRpgAnimPatterns(
@@ -3076,26 +3079,40 @@ export function buildCharacterMesh({
   bandColor,
   bellyScale = 1,
   muscleScale = 1,
-  showDumbbells = false,
-  spectatorProp = '',
+  showDumbbells: rawShowDumbbells = false,
+  spectatorProp: rawSpectatorProp = '',
   species = 'bunny',
-  equipHat = 'none',
+  equipHat: rawEquipHat = 'none',
   equipFace = 'face_none',
-  equipArmor = 'armor_none',
-  equipWeapon = 'weapon_none',
-  equipWings = 'wings_none',
-  equipAura = 'aura_none',
-  equipMount = 'mount_none',
+  equipArmor: rawEquipArmor = 'armor_none',
+  equipWeapon: rawEquipWeapon = 'weapon_none',
+  equipWings: rawEquipWings = 'wings_none',
+  equipAura: rawEquipAura = 'aura_none',
+  equipMount: rawEquipMount = 'mount_none',
   propColors,
   animMode,
   animSeed = 0,
   useProceduralOnly = false,
   netPower = 0,
+  onsenSoakMode = false,
 }: BuildCharacterOptions): CharacterMeshParts {
   const breedMeta = resolveBreedOption(species);
   const isHeroChar = Boolean(breedMeta.isHero);
-  const effectiveEquipArmor =
-    isHeroChar && (equipArmor === 'armor_chibi_animal' || equipArmor === 'armor_bare')
+  const showDumbbells = onsenSoakMode ? false : rawShowDumbbells;
+  const spectatorProp = onsenSoakMode ? '' : rawSpectatorProp;
+  const equipHat = onsenSoakMode ? 'none' : rawEquipHat;
+  const equipWeapon = onsenSoakMode ? 'weapon_none' : rawEquipWeapon;
+  const equipWings = onsenSoakMode ? 'wings_none' : rawEquipWings;
+  const equipAura = onsenSoakMode ? 'aura_none' : rawEquipAura;
+  const equipMount = onsenSoakMode ? 'mount_none' : rawEquipMount;
+  const equipArmor = onsenSoakMode
+    ? !isHeroChar && rawEquipArmor === 'armor_chibi_animal'
+      ? 'armor_chibi_animal'
+      : 'armor_bare'
+    : rawEquipArmor;
+  const effectiveEquipArmor = onsenSoakMode
+    ? equipArmor
+    : isHeroChar && (equipArmor === 'armor_chibi_animal' || equipArmor === 'armor_bare')
       ? breedMeta.defaultArmor || 'armor_none'
       : equipArmor;
   const heroSkinNum = new THREE.Color(breedMeta.skinHex || '#FAD6B8').getHex();
@@ -4623,14 +4640,58 @@ export function buildCharacterMesh({
   const cheekR = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 12), cheekMat);
   cheekR.scale.set(0.32, 0.56, 1.05);
   cheekR.position.set(0.46 + faceXOffset, -0.08, cheekZ);
+  if (onsenSoakMode) {
+    // ♨️ แก้มแดงระเรื่ออุ่นสบายจากไอน้ำออนเซ็น
+    cheekL.scale.setScalar(1.38);
+    cheekR.scale.setScalar(1.38);
+  }
   headGroup.add(cheekL, cheekR);
 
-  // Equipped Fashion / Sporty Hat
+  // Equipped Fashion / Sporty Hat (or Folded Onsen Bath Towel + Golden Yuzu while soaking!)
   const hatSlotGroup = new THREE.Group();
   headGroup.add(hatSlotGroup);
 
   const accMat = new THREE.MeshStandardMaterial({ color: bandColor, roughness: 0.35 });
-  if (equipHat && equipHat !== 'none') {
+  if (onsenSoakMode) {
+    const onsenHeadTowelMat = new THREE.MeshStandardMaterial({
+      color: 0xfffdf7,
+      roughness: 0.76,
+    });
+    const onsenHeadStripeMat = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      roughness: 0.68,
+    });
+    const onsenHeadYuzuMat = new THREE.MeshStandardMaterial({
+      color: 0xfb923c,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.16,
+      roughness: 0.38,
+    });
+    const onsenHeadLeafMat = new THREE.MeshStandardMaterial({
+      color: 0x4d9b5f,
+      roughness: 0.5,
+    });
+    const foldedTowel = new THREE.Mesh(
+      createRoundedBoxGeometry(0.42, 0.105, 0.34, 2, 0.036),
+      onsenHeadTowelMat
+    );
+    foldedTowel.position.set(0.0, 0.57, 0);
+    foldedTowel.castShadow = true;
+    const towelBand = new THREE.Mesh(
+      createRoundedBoxGeometry(0.43, 0.028, 0.07, 1, 0.01),
+      onsenHeadStripeMat
+    );
+    towelBand.position.set(0.0, 0.575, 0.09);
+    const headYuzu = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), onsenHeadYuzuMat);
+    headYuzu.scale.set(1.06, 0.88, 1.06);
+    headYuzu.position.set(0.02, 0.72, 0);
+    headYuzu.castShadow = true;
+    const yuzuLeaf = new THREE.Mesh(new THREE.SphereGeometry(0.042, 7, 6), onsenHeadLeafMat);
+    yuzuLeaf.scale.set(1.45, 0.34, 0.72);
+    yuzuLeaf.position.set(0.06, 0.83, 0.02);
+    yuzuLeaf.rotation.z = -0.35;
+    hatSlotGroup.add(foldedTowel, towelBand, headYuzu, yuzuLeaf);
+  } else if (equipHat && equipHat !== 'none') {
     if (equipHat === 'hat_red_bow') {
       const bowMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 });
       const loopL = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.38, 12), bowMat);
@@ -4868,7 +4929,7 @@ export function buildCharacterMesh({
     capDome.position.y = 0.12;
     hatSlotGroup.add(capDome);
   }
-  if (propColors?.hat && hatSlotGroup.children.length > 0) {
+  if (!onsenSoakMode && propColors?.hat && hatSlotGroup.children.length > 0) {
     const hatShopItem = SHOP_ITEMS.find((it) => it.id === equipHat);
     applyCustomDyeToGroup(hatSlotGroup, propColors.hat, hatShopItem?.colorHex);
   }
@@ -5606,6 +5667,7 @@ export function buildCharacterMesh({
     formHeightScale: powerMeta.heightScale,
     extraBellyAdd: powerMeta.extraBellyAdd,
     extraMuscleAdd: powerMeta.extraMuscleAdd,
+    onsenSoakMode,
   };
 
   if (useProceduralOnly) {
@@ -5713,6 +5775,7 @@ export function buildCharacterMesh({
         propColors?.shirt || (useHeroDefaultOutfitColors ? breedMeta.defaultShirtHex : undefined),
       customPantsHex:
         propColors?.pants || (useHeroDefaultOutfitColors ? breedMeta.defaultPantsHex : undefined),
+      onsenTowelWrap: Boolean(onsenSoakMode && isHeroChar),
     });
 
     fallbackGroup.visible = false;
@@ -8952,6 +9015,19 @@ export interface OnsenSteamPuffRef {
   phase: number;
   speed: number;
   radius: number;
+  isOnsenPoolSteam?: boolean;
+}
+
+export interface OnsenSceneRigRef {
+  group: THREE.Group;
+  waterMesh: THREE.Mesh;
+  upperPoolMesh: THREE.Mesh | null;
+  cascadeMesh: THREE.Mesh | null;
+  capybaras: THREE.Group[];
+  steamPuffs: OnsenSteamPuffRef[];
+  center: { x: number; z: number };
+  rotY: number;
+  isRingRoad: boolean;
 }
 
 /**
@@ -8995,6 +9071,7 @@ export function buildFantasyArenaDecor(
   palmCrowns: THREE.Group[];
   otaruLamps: OtaruLampLightRef[];
   onsenSteamPuffs: OnsenSteamPuffRef[];
+  onsenRig: OnsenSceneRigRef;
   decorObstacles: IslandObstacle[];
   christmasMarketAnim: ChristmasMarketAnimationHandle | null;
 } {
@@ -9007,6 +9084,7 @@ export function buildFantasyArenaDecor(
   const onsenSteamPuffs: OnsenSteamPuffRef[] = [];
   const decorObstacles: IslandObstacle[] = [];
   let christmasMarketAnim: ChristmasMarketAnimationHandle | null = null;
+  let onsenRigRef: OnsenSceneRigRef | null = null;
 
   const islandCenterX = arenaBounds?.islandCenterX ?? -4.0;
   const islandCenterZ = arenaBounds?.islandCenterZ ?? 0;
@@ -10336,7 +10414,8 @@ export function buildFantasyArenaDecor(
       })
     );
 
-    const onsenWaterMat = getCachedToonMaterial('onsen_water_8be0e8', {
+    // Dedicated (non-cached) Onsen water material so Bath Bombs only tint the main 2-Tier Onsen (never Lv.3 house mini-onsens)
+    const onsenWaterMat = createStylizedToonMaterial({
       color: '#8be0e8',
       emissive: '#4ec5d6',
       emissiveIntensity: 0.28,
@@ -10355,6 +10434,11 @@ export function buildFantasyArenaDecor(
     waterPool.position.y = 0.2;
     onsenGroup.add(waterPool);
 
+    let upperPoolMesh: THREE.Mesh | null = null;
+    let cascadeMesh: THREE.Mesh | null = null;
+    const onsenCapybaraGroups: THREE.Group[] = [];
+    const poolOnlySteamPuffs: OnsenSteamPuffRef[] = [];
+
     // Upper Elevated Cascading Terrace Pool + Waterfall Cascade (Ring-Road Hero Onsen 2-Tier feature!)
     if (isRingRoad) {
       const upperTerraceRock = new THREE.Mesh(
@@ -10367,9 +10451,10 @@ export function buildFantasyArenaDecor(
 
       const upperPool = new THREE.Mesh(new THREE.CylinderGeometry(3.85, 3.85, 0.24, 24), onsenWaterMat);
       upperPool.position.set(-2.4, 0.88, -2.5);
+      upperPoolMesh = upperPool;
 
-      // Glowing turquoise waterfall sheet cascading from upper pool down into lower soaking pool
-      const cascadeMat = getCachedToonMaterial('onsen_waterfall_sheet', {
+      // Glowing turquoise waterfall sheet cascading from upper pool down into lower soaking pool (dedicated material for Bath Bombs)
+      const cascadeMat = createStylizedToonMaterial({
         color: '#b8f3fa',
         emissive: '#6ad8e8',
         emissiveIntensity: 0.42,
@@ -10381,6 +10466,7 @@ export function buildFantasyArenaDecor(
       cascade.position.set(-0.2, 0.56, -0.35);
       cascade.rotation.y = 0.72;
       cascade.rotation.x = 0.32;
+      cascadeMesh = cascade;
       onsenGroup.add(upperTerraceRock, upperPool, cascade);
 
       // Snow-capped giant terrace boulders crowning the upper spring pool
@@ -10585,7 +10671,10 @@ export function buildFantasyArenaDecor(
 
       capy.position.set(cx, 0, cz);
       capy.rotation.y = crot;
+      capy.userData.baseY = 0;
+      capy.userData.baseRotY = crot;
       onsenGroup.add(capy);
+      onsenCapybaraGroups.push(capy);
     });
 
     decorGroup.add(onsenGroup);
@@ -10609,7 +10698,7 @@ export function buildFantasyArenaDecor(
       steamSprite.position.set(bx, 0.6, bz);
       steamSprite.scale.set(isRingRoad ? 2.6 : 1.8, isRingRoad ? 2.6 : 1.8, 1);
       decorGroup.add(steamSprite);
-      onsenSteamPuffs.push({
+      const puffRef: OnsenSteamPuffRef = {
         sprite: steamSprite,
         baseX: bx,
         baseY: 0.45,
@@ -10617,8 +10706,23 @@ export function buildFantasyArenaDecor(
         phase: sp * 0.63,
         speed: 0.42 + (sp % 3) * 0.11,
         radius: (1.7 + (sp % 3) * 0.45) * (isRingRoad ? 1.45 : 1),
-      });
+        isOnsenPoolSteam: true,
+      };
+      onsenSteamPuffs.push(puffRef);
+      poolOnlySteamPuffs.push(puffRef);
     }
+
+    onsenRigRef = {
+      group: onsenGroup,
+      waterMesh: waterPool,
+      upperPoolMesh,
+      cascadeMesh,
+      capybaras: onsenCapybaraGroups,
+      steamPuffs: poolOnlySteamPuffs,
+      center: { x: onsenX, z: onsenZ },
+      rotY: onsenGroup.rotation.y,
+      isRingRoad,
+    };
   }
 
     // 6B. Cozy Snow-Roofed Winter Rest Gazebos (6 coastal shelters along South & SW curved shore in Ring-Road mode), Ski Racks & Snow Bunnies
@@ -11094,6 +11198,7 @@ export function buildFantasyArenaDecor(
     palmCrowns,
     otaruLamps,
     onsenSteamPuffs,
+    onsenRig: onsenRigRef!,
     decorObstacles,
     christmasMarketAnim,
   };

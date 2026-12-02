@@ -339,8 +339,6 @@ test('Static Audit: All Supabase Realtime callers use Singleton client, call rem
     'games/taekwondo/TaekwondoPvpArena.tsx',
     'games/casino/CasinoCardModal.tsx',
     'games/shabu/ShabuCoopModal.tsx',
-    'lib/use_island_tycoon.ts',
-    'components/tycoon_standalone_page.tsx',
     'src/network/base_room_controller.ts',
     'src/network/realtime_sync.ts',
   ];

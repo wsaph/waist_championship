@@ -6,14 +6,13 @@ import type { FestivalShoreActionsProps } from '../types';
 export function LoyKrathongShoreActions({
   isNearOcean,
   fishingPhase,
-  isPairMenuOpen,
   myItemsCount,
   onOpenModal,
   onCycleMyItems,
 }: FestivalShoreActionsProps) {
   return (
     <>
-      {isNearOcean && !isPairMenuOpen && fishingPhase === 'idle' && (
+      {isNearOcean && fishingPhase === 'idle' && (
         <button
           type="button"
           onClick={onOpenModal}
@@ -22,7 +21,7 @@ export function LoyKrathongShoreActions({
           🪷 ลอยกระทง<span className="hidden sm:inline">ริมหาด!</span>
         </button>
       )}
-      {!isPairMenuOpen && myItemsCount > 0 && (
+      {myItemsCount > 0 && (
         <button
           type="button"
           onClick={onCycleMyItems}

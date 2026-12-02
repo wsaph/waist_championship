@@ -457,6 +457,123 @@ export function stopBgm() {
   }
 }
 
+function getSfxAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  if (!audioCtx) {
+    audioCtx = new Ctor();
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+/** Playful water splash SFX when splashing friends or tossing yuzu into the Onsen */
+export function playOnsenSplashSfx(): void {
+  try {
+    const ctx = getSfxAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Soft filtered noise burst for water spray
+    const len = Math.floor(ctx.sampleRate * 0.28);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.095));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1100, now);
+    filter.frequency.exponentialRampToValueAtTime(420, now + 0.25);
+    filter.Q.value = 1.4;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+
+    // Cute water plop sine glide
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.11);
+    oscGain.gain.setValueAtTime(0.09, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  } catch {
+    // ignore WebAudio autoplay blocks
+  }
+}
+
+/** Cozy rising bubbles SFX when stepping into the hot spring or dropping a Bath Bomb */
+export function playOnsenBubbleSfx(): void {
+  try {
+    const ctx = getSfxAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = [330, 440, 587.33, 783.99];
+    freqs.forEach((f, idx) => {
+      const start = now + idx * 0.07;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f * 0.82, start);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.18, start + 0.1);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.075, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.15);
+    });
+  } catch {
+    // ignore
+  }
+}
+
+/** Warm Japanese wind-chime / bell chord for daily Onsen check-in or Perfect Onsen Tamago */
+export function playOnsenBellSfx(): void {
+  try {
+    const ctx = getSfxAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [587.33, 880, 1174.66, 1318.51];
+    notes.forEach((freq, idx) => {
+      const start = now + idx * 0.085;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.09, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.55);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.58);
+    });
+  } catch {
+    // ignore
+  }
+}
+
 export function __resetBgmStateForTests(): void {
   stopSynthTimer();
   audioCtx = null;

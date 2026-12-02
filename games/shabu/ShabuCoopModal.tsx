@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
 import {
+  ACTION_GRACE_BUFFER_MS,
   BaseRoomController,
   GUEST_HELD_KEEPALIVE_MS,
   GUEST_IDLE_ECHO_DELAY_MS,
@@ -11,6 +12,7 @@ import {
   InputHistoryBuffer,
   SnapshotRingBuffer,
   compareHostCandidates,
+  stepWithFixedSubsteps,
   type RoomNetworkMetrics,
 } from '@/network/realtime_sync';
 import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
@@ -91,6 +93,7 @@ interface ShabuPresenceMember {
 interface CompactShabuSnap {
   seq: number;
   hid?: string;
+  st?: number;
   ackSeq?: Record<string, number>;
   s: ShabuGameState;
 }
@@ -211,6 +214,9 @@ export function ShabuCoopModal({
   const shabuWatchdogRef = useRef<GuestInputWatchdog<ShabuSlotId, ShabuInputState>>(
     new GuestInputWatchdog()
   );
+  const shabuGraceBufferRef = useRef<
+    Partial<Record<ShabuSlotId, { interactUntil: number; dashUntil: number }>>
+  >({});
   const shabuIdleEchoRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shabuKeepaliveIvRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -436,6 +442,8 @@ export function ShabuCoopModal({
       shabuRingRef.current.reset();
       shabuInputHistoryRef.current.clear();
       shabuGuestAckSeqRef.current = {};
+      shabuWatchdogRef.current.clear();
+      shabuGraceBufferRef.current = {};
       lastSentSigRef.current = '0,0,0,0';
       localInputRef.current = { ...EMPTY_INPUT };
       remoteInputsRef.current = {
@@ -565,6 +573,7 @@ export function ShabuCoopModal({
           const slotKey = sid as ShabuSlotId;
           remoteInputsRef.current[slotKey] = { ...EMPTY_INPUT };
           delete shabuGuestAckSeqRef.current[slotKey];
+          delete shabuGraceBufferRef.current[slotKey];
           if (gameStateRef.current) {
             const chef = gameStateRef.current.players.find((pl) => pl.slotId === slotKey);
             if (chef) {
@@ -601,6 +610,7 @@ export function ShabuCoopModal({
         shabuInputHistoryRef.current.clear();
         shabuGuestAckSeqRef.current = {};
         shabuWatchdogRef.current.clear();
+        shabuGraceBufferRef.current = {};
         if (screenRef.current === 'playing') {
           setAmIMatchHost(iAmNewHost);
           amIMatchHostRef.current = iAmNewHost;
@@ -637,8 +647,18 @@ export function ShabuCoopModal({
           const seq = typeof payload.seq === 'number' ? payload.seq : 0;
           const expectedCid = activeMatchMembersRef.current[slot]?.clientId;
           if (slot && inp && (!expectedCid || expectedCid === payload.clientId)) {
+            const prevInp = remoteInputsRef.current[slot] || EMPTY_INPUT;
+            const nowPerf = performance.now();
+            const buf = shabuGraceBufferRef.current[slot] ?? { interactUntil: 0, dashUntil: 0 };
+            if (inp.interact && !prevInp.interact) {
+              buf.interactUntil = nowPerf + ACTION_GRACE_BUFFER_MS;
+            }
+            if (inp.dash && !prevInp.dash) {
+              buf.dashUntil = nowPerf + ACTION_GRACE_BUFFER_MS;
+            }
+            shabuGraceBufferRef.current[slot] = buf;
             remoteInputsRef.current[slot] = inp;
-            shabuWatchdogRef.current.record(slot, inp, performance.now());
+            shabuWatchdogRef.current.record(slot, inp, nowPerf);
             if (seq > 0) {
               shabuGuestAckSeqRef.current[slot] = Math.max(
                 shabuGuestAckSeqRef.current[slot] ?? 0,
@@ -650,7 +670,8 @@ export function ShabuCoopModal({
           const pkt = payload as unknown as CompactShabuSnap;
           if (!pkt?.s) return;
           const seq = typeof pkt.seq === 'number' ? pkt.seq : Date.now();
-          shabuRingRef.current.push(pkt, seq, performance.now(), pkt.hid);
+          const st = typeof pkt.st === 'number' && Number.isFinite(pkt.st) ? pkt.st : undefined;
+          shabuRingRef.current.push(pkt, seq, performance.now(), pkt.hid, st);
         }
       },
     });
@@ -1098,10 +1119,10 @@ export function ShabuCoopModal({
     };
     window.addEventListener('resize', onResize);
 
-    const clock = new THREE.Clock();
     let frameId = 0;
     let elapsed = 0;
-    let lastNetSend = 0;
+    let hostSimSec = 0;
+    let broadcastAccumSec = 0;
     let lastHudSync = 0;
     let finishHandled = false;
     let hostSeq = 0;
@@ -1119,10 +1140,28 @@ export function ShabuCoopModal({
           P4: { ...EMPTY_INPUT },
         };
         for (const p of st.players) {
-          inputs[p.slotId] =
-            p.slotId === myPlayingSlotRef.current
-              ? localInputRef.current
-              : shabuWatchdogRef.current.read(p.slotId, nowMs, EMPTY_INPUT);
+          if (p.slotId === myPlayingSlotRef.current) {
+            inputs[p.slotId] = localInputRef.current;
+          } else {
+            const baseInp = shabuWatchdogRef.current.read(p.slotId, nowMs, EMPTY_INPUT);
+            const buf = shabuGraceBufferRef.current[p.slotId];
+            const latchInteract = Boolean(buf && nowMs <= buf.interactUntil && !p.prevInteract);
+            const latchDash = Boolean(buf && nowMs <= buf.dashUntil && p.dashCooldown <= 0);
+            inputs[p.slotId] =
+              latchInteract || latchDash
+                ? {
+                    ...baseInp,
+                    interact: baseInp.interact || latchInteract,
+                    dash: baseInp.dash || latchDash,
+                  }
+                : baseInp;
+            if (latchInteract && buf) {
+              buf.interactUntil = 0;
+            }
+            if (latchDash && buf && Math.hypot(baseInp.mx, baseInp.mz) > 0.15) {
+              buf.dashUntil = 0;
+            }
+          }
         }
 
         const ev = stepShabuGame(st, inputs, delta);
@@ -1140,10 +1179,13 @@ export function ShabuCoopModal({
           setTimeout(() => setShakeActive(false), 650);
         }
 
-        // Broadcast at 20 Hz (50ms) with rounded floats — saves 40%+ bandwidth and never hits rate limit!
+        // Drift-free 20 Hz (50ms) Host-Authoritative broadcast with simTimeMs (st) & rounded floats!
+        hostSimSec += delta;
+        broadcastAccumSec += delta;
+        const intervalSec = SHABU_BROADCAST_MS / 1000;
         const urgent = Boolean(ev.serve || ev.flip);
-        if (urgent || nowMs - lastNetSend >= SHABU_BROADCAST_MS) {
-          lastNetSend = nowMs;
+        if (urgent || broadcastAccumSec >= intervalSec) {
+          broadcastAccumSec = urgent ? 0 : broadcastAccumSec % intervalSec;
           hostSeq += 1;
           const compactState: ShabuGameState = {
             ...st,
@@ -1165,12 +1207,13 @@ export function ShabuCoopModal({
           sendRoomMessageRef.current('shabu_state', {
             seq: hostSeq,
             hid: myClientIdRef.current,
+            st: Math.round(hostSimSec * 1000),
             ackSeq: Object.keys(ackMap).length > 0 ? { ...ackMap } : undefined,
             s: compactState,
           });
         }
       } else {
-        // Guest: 60 FPS Client-Side Prediction + Input History Replay Reconciliation + Ring-Buffer Lerp!
+        // Guest: 60 FPS Client-Side Prediction + RTT-Compensated Fixed-Substep Reconciliation + Host-Clock Ring-Buffer Lerp!
         const mySlot = myPlayingSlotRef.current;
         const myLocalChef = st.players.find((lp) => lp.slotId === mySlot);
         if (myLocalChef && st.phase === 'playing') {
@@ -1195,7 +1238,7 @@ export function ShabuCoopModal({
           const prev = bracket.from.snap.s;
           const curr = bracket.to.snap.s;
           const lerpT = bracket.alpha;
-          const extraHostSec = Math.min(0.05, bracket.extrapolateMs / 1000);
+          const extraHostSec = Math.min(0.08, bracket.extrapolateMs / 1000);
 
           if (st.phase === 'playing' && latestState.phase === 'pot_flipped') {
             playShabuSound('flip', mutedRef.current);
@@ -1225,37 +1268,65 @@ export function ShabuCoopModal({
             if (latestNetP.slotId === mySlot && st.phase === 'playing') {
               localP.holding = latestNetP.holding;
               const ackVal = latestPkt.ackSeq?.[mySlot];
-              let authX = latestNetP.x;
-              let authZ = latestNetP.z;
-
               if (typeof ackVal === 'number' && ackVal > 0) {
                 shabuInputHistoryRef.current.acknowledge(ackVal);
-                const replayChef = {
-                  ...localP,
-                  x: latestNetP.x,
-                  z: latestNetP.z,
-                  vx: latestNetP.vx,
-                  vz: latestNetP.vz,
-                  rotY: latestNetP.rotY,
-                };
-                for (const pending of shabuInputHistoryRef.current.getPending()) {
-                  stepLocalShabuPlayer(replayChef, pending.input, pending.dt);
-                }
-                authX = replayChef.x;
-                authZ = replayChef.z;
-              } else {
-                const lagSec = Math.min(0.05, Math.max(0, nowMs - bracket.latest.recvPerfMs) / 1000);
-                authX = latestNetP.x + latestNetP.vx * lagSec;
-                authZ = latestNetP.z + latestNetP.vz * lagSec;
               }
 
+              const extRttMs = shabuRingRef.current.getExternalRttMs();
+              const rttSec = Math.max(0.012, Math.min(0.22, (extRttMs ?? 60) / 1000));
+              const sinceRecvSec = Math.max(
+                0,
+                Math.min(0.12, (nowMs - bracket.latest.recvPerfMs) / 1000)
+              );
+              const dtLead = Math.min(0.24, rttSec + sinceRecvSec);
+              const pending = shabuInputHistoryRef.current.getPending();
+
+              const replayChef = {
+                ...localP,
+                x: latestNetP.x,
+                z: latestNetP.z,
+                vx: latestNetP.vx,
+                vz: latestNetP.vz,
+                rotY: latestNetP.rotY,
+                dashTimer: latestNetP.dashTimer,
+                dashCooldown: latestNetP.dashCooldown,
+              };
+
+              if (typeof ackVal === 'number' && ackVal > 0 && pending.length > 0) {
+                let pendingSpanSec = 0;
+                for (const entry of pending) {
+                  pendingSpanSec += Math.min(0.05, Math.max(0, entry.dt));
+                }
+                const preLeadDt = Math.max(0, dtLead - pendingSpanSec);
+                if (preLeadDt > 0.001) {
+                  stepWithFixedSubsteps(preLeadDt, 1 / 60, (subDt) => {
+                    stepLocalShabuPlayer(replayChef, localInputRef.current, subDt);
+                  });
+                }
+                for (const entry of pending) {
+                  stepWithFixedSubsteps(
+                    Math.min(0.05, Math.max(0, entry.dt)),
+                    1 / 60,
+                    (subDt) => {
+                      stepLocalShabuPlayer(replayChef, entry.input, subDt);
+                    }
+                  );
+                }
+              } else {
+                stepWithFixedSubsteps(dtLead, 1 / 60, (subDt) => {
+                  stepLocalShabuPlayer(replayChef, localInputRef.current, subDt);
+                });
+              }
+
+              const authX = replayChef.x;
+              const authZ = replayChef.z;
               const errDist = Math.hypot(authX - localP.x, authZ - localP.z);
-              if (errDist > 2.2) {
+              if (errDist > 2.5) {
                 localP.x = authX;
                 localP.z = authZ;
                 shabuInputHistoryRef.current.clear();
-              } else if (errDist > 0.1) {
-                const reconRate = 1 - Math.exp(-16 * delta);
+              } else if (errDist > 0.18) {
+                const reconRate = 1 - Math.exp(-10 * delta);
                 localP.x += (authX - localP.x) * reconRate;
                 localP.z += (authZ - localP.z) * reconRate;
               }
@@ -1270,10 +1341,10 @@ export function ShabuCoopModal({
               localP.x = netP.x + netP.vx * extraHostSec;
               localP.z = netP.z + netP.vz * extraHostSec;
             }
-            localP.vx = latestNetP.vx;
-            localP.vz = latestNetP.vz;
-            localP.rotY = latestNetP.rotY;
-            localP.holding = latestNetP.holding;
+            localP.vx = netP.vx;
+            localP.vz = netP.vz;
+            localP.rotY = netP.rotY;
+            localP.holding = netP.holding;
           }
         }
       }
@@ -1372,14 +1443,17 @@ export function ShabuCoopModal({
       }
     };
 
+    let lastFrameMs = performance.now();
     const animate = () => {
       frameId = requestAnimationFrame(animate);
+      const nowMs = performance.now();
       if (typeof document !== 'undefined' && document.hidden) {
-        clock.getDelta();
+        lastFrameMs = nowMs;
         return;
       }
-      const delta = Math.min(0.033, clock.getDelta());
-      stepShabuTick(delta, performance.now(), false);
+      const delta = Math.min(0.033, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
+      stepShabuTick(delta, nowMs, false);
     };
 
     let lastBgShabuMs = performance.now();

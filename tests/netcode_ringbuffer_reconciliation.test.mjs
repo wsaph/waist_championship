@@ -20,9 +20,18 @@ const {
   compareHostCandidates,
   packNetState,
   serializeFootballSnapshot,
+  stepWithFixedSubsteps,
 } = await import('@/network/realtime_sync');
 
-const { createMatchState, EMPTY_PLAYER_INPUT } = await import('@/engine/physics/volleyball_2d_physics');
+const {
+  GROUND_Y,
+  createMatchState,
+  EMPTY_PLAYER_INPUT,
+} = await import('@/engine/physics/volleyball_2d_physics');
+const {
+  createInitialMatchState: createInitial3dVbState,
+  stepLocalVolleyballPlayer,
+} = await import('@/engine/physics/volleyball_3d_physics');
 const { createInitialFootballMatchState, EMPTY_TEAM_INPUT } = await import(
   '@/engine/physics/soccer_3v3_physics'
 );
@@ -456,4 +465,252 @@ test('Static Audit: All 6 mini-games use BaseRoomController, render RoomPingBadg
     const code = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
     assert.ok(code.includes('<RoomPingBadge'), `${rel} must render <RoomPingBadge /> in HUD`);
   }
+});
+
+test('SnapshotRingBuffer with Host simTimeMs smooths TCP/WebSocket packet bunching (no slow-mo -> teleport judder)', () => {
+  const ring = new SnapshotRingBuffer(6);
+
+  // Host sends exact 50ms snapshots (simTimeMs = 0, 50, 100, 150),
+  // but TCP stalls packet #2 by 45ms so #2 and #3 arrive bunched 1ms apart!
+  assert.equal(ring.push({ x: 0 }, 1, 1000, 'host-1', 0), true);
+  assert.equal(ring.push({ x: 50 }, 2, 1095, 'host-1', 50), true);
+  assert.equal(ring.push({ x: 100 }, 3, 1096, 'host-1', 100), true);
+  assert.equal(ring.push({ x: 150 }, 4, 1150, 'host-1', 150), true);
+
+  // Sample across render times: motion must progress smoothly without a 50-unit 1ms jump
+  const b1 = ring.sampleBracket(1130);
+  const b2 = ring.sampleBracket(1147);
+  const b3 = ring.sampleBracket(1164);
+  assert.ok(b1 && b2 && b3);
+
+  const interpX = (b) => b.from.snap.x + (b.to.snap.x - b.from.snap.x) * b.alpha;
+  const x1 = interpX(b1);
+  const x2 = interpX(b2);
+  const x3 = interpX(b3);
+
+  assert.ok(x2 > x1 && x3 > x2, `Expected monotonic progress, got ${x1}, ${x2}, ${x3}`);
+  assert.ok(
+    x2 - x1 > 10 && x2 - x1 < 25,
+    `Expected ~17 units per 17ms frame (not slow-mo/teleport), got delta=${x2 - x1}`
+  );
+  assert.ok(
+    x3 - x2 > 10 && x3 - x2 < 25,
+    `Expected ~17 units per 17ms frame (not slow-mo/teleport), got delta=${x3 - x2}`
+  );
+});
+
+test('ClientStateInterpolator post-ackSeq reconciliation advances held input smoothly (zero backward rubber-banding or floor lift)', () => {
+  const vbMatch = createMatchState('1v1', {
+    P1: { name: 'Host', skin: 'pikamouse', color: '#38bdf8', isBot: false },
+    P3: { name: 'Guest', skin: 'bunny', color: '#f43f5e', isBot: false },
+  });
+  vbMatch.phase = 'playing';
+
+  const p3 = vbMatch.players.find((p) => p.slot === 'P3');
+  assert.ok(p3);
+  p3.x = 700;
+  p3.y = GROUND_Y;
+
+  const interp = new ClientStateInterpolator();
+  interp.setNetworkMetrics({ rttMs: 120, jitterMs: 8 });
+
+  // Simulate Guest holding Right for 120ms (RTT) before Host snapshot returns with ackSeq=1
+  const rightInput = { ...EMPTY_PLAYER_INPUT, right: true };
+  // Host snapshot was taken when P3 had moved 54px behind Guest (120ms RTT at 450px/s = 54px)
+  const hostState = createMatchState('1v1', {
+    P1: { name: 'Host', skin: 'pikamouse', color: '#38bdf8', isBot: false },
+    P3: { name: 'Guest', skin: 'bunny', color: '#f43f5e', isBot: false },
+  });
+  hostState.phase = 'playing';
+  const hostP3 = hostState.players.find((p) => p.slot === 'P3');
+  hostP3.x = 700;
+  hostP3.vx = 450;
+  hostP3.y = GROUND_Y;
+
+  // Guest locally is already 54px ahead at x = 754 (120ms RTT lead)
+  p3.x = 754;
+  p3.vx = 450;
+
+  // Host sends snapshot acknowledging seq=1 (so pending input buffer empties!)
+  const snap1 = packNetState(hostState, 1, undefined, 'host-1', { P3: 1 }, 0);
+  assert.equal(interp.pushSnapshot(snap1, 1000), true);
+
+  // Step 3 consecutive 60Hz frames between 20Hz Host snapshots while STILL holding Right (seq=1)
+  let prevX = p3.x;
+  for (let frame = 1; frame <= 3; frame++) {
+    interp.applyInterpolated(vbMatch, 1000 + frame * 16.67, 1 / 60, {
+      slot: 'P3',
+      input: rightInput,
+      inputSeq: 1,
+    });
+    assert.ok(
+      p3.x > prevX + 4,
+      `Guest must keep moving forward smoothly between snapshots (no backward rubber-band): prev=${prevX}, cur=${p3.x}`
+    );
+    prevX = p3.x;
+  }
+
+  // Jump-landing protection: Guest has landed on sand (GROUND_Y), Host snapshot is still 24px airborne descending
+  p3.y = GROUND_Y;
+  p3.vy = 0;
+  hostP3.x = p3.x;
+  hostP3.vx = 0;
+  hostP3.y = GROUND_Y - 24;
+  hostP3.vy = 320;
+  const snap2 = packNetState(hostState, 2, undefined, 'host-1', { P3: 2 }, 50);
+  assert.equal(interp.pushSnapshot(snap2, 1050), true);
+
+  interp.applyInterpolated(vbMatch, 1066, 1 / 60, {
+    slot: 'P3',
+    input: EMPTY_PLAYER_INPUT,
+    inputSeq: 2,
+  });
+  assert.equal(
+    p3.y,
+    GROUND_Y,
+    `Landed Guest must NOT be lifted back off the ground by stale airborne Host snapshot (got y=${p3.y})`
+  );
+});
+
+test('stepWithFixedSubsteps matches repeated 1/60s stepping during a 3D volleyball jump arc', () => {
+  const matchA = createInitial3dVbState('1v1', { L1: false, L2: true, R1: false, R2: true });
+  const matchB = createInitial3dVbState('1v1', { L1: false, L2: true, R1: false, R2: true });
+  const pA = matchA.players[0];
+  const pB = matchB.players[0];
+  const jumpRight = { left: false, right: true, jump: true, down: false, action: false };
+
+  // 9 manual fixed steps (= 0.15s)
+  for (let i = 0; i < 9; i++) {
+    stepLocalVolleyballPlayer(pA, jumpRight, matchA.court, 1 / 60);
+  }
+  // Equivalent call via stepWithFixedSubsteps
+  stepWithFixedSubsteps(0.15, 1 / 60, (subDt) => {
+    stepLocalVolleyballPlayer(pB, jumpRight, matchB.court, subDt);
+  });
+
+  assert.ok(Math.abs(pA.x - pB.x) < 1e-5, `Expected x match, got ${pA.x} vs ${pB.x}`);
+  assert.ok(Math.abs(pA.y - pB.y) < 1e-5, `Expected y match, got ${pA.y} vs ${pB.y}`);
+});
+
+test('Static Audit: 3D VolleyballModal includes input grace buffer, watchdog, 3-tick sim-clock broadcast, and zero-reflow GPU tags', () => {
+  const vb3dSrc = fs.readFileSync(
+    path.join(repoRoot, 'games/volleyball/VolleyballModal.tsx'),
+    'utf8'
+  );
+  assert.ok(vb3dSrc.includes('GuestInputWatchdog'), 'VolleyballModal must use GuestInputWatchdog');
+  assert.ok(vb3dSrc.includes('ACTION_GRACE_BUFFER_MS'), 'VolleyballModal must latch jump/action with ACTION_GRACE_BUFFER_MS');
+  assert.ok(vb3dSrc.includes('stepWithFixedSubsteps'), 'VolleyballModal must replay reconciliation with fixed sub-steps');
+  assert.ok(vb3dSrc.includes('HOST_BROADCAST_EVERY_TICKS'), 'VolleyballModal must broadcast every 3 fixed ticks');
+  assert.ok(vb3dSrc.includes('translate3d('), 'VolleyballModal name tags must use GPU translate3d');
+  assert.ok(!vb3dSrc.includes('setShakeActive'), 'VolleyballModal should use Three.js camera shake instead of React CSS shake state');
+});
+
+test('FootballStateInterpolator smooths simTimeMs packet bunching and advances post-ackSeq held input without rubber-banding', () => {
+  // Part A: TCP packet bunching smoothing via Host simTimeMs (st)
+  const hostMatch = createInitialFootballMatchState({
+    blueCaptainName: 'HostB1',
+    blueModelId: 'fox_hero',
+    redCaptainName: 'GuestR1',
+    redModelId: 'husky_hero',
+  });
+  hostMatch.phase = 'playing';
+
+  const bunchInterp = new FootballStateInterpolator();
+  const arrivals = [
+    { seq: 1, simMs: 0, recvMs: 1000, bx: 0 },
+    { seq: 2, simMs: 50, recvMs: 1095, bx: 1.0 },
+    { seq: 3, simMs: 100, recvMs: 1096, bx: 2.0 },
+    { seq: 4, simMs: 150, recvMs: 1150, bx: 3.0 },
+  ];
+  for (const a of arrivals) {
+    hostMatch.ball.x = a.bx;
+    hostMatch.ball.vx = 20;
+    const snap = serializeFootballSnapshot(hostMatch, a.seq, undefined, 'host-fb-1', undefined, a.simMs);
+    assert.equal(snap.st, a.simMs);
+    assert.equal(bunchInterp.pushSnapshot(snap, a.recvMs), true);
+  }
+  const s1 = bunchInterp.sample(1130);
+  const s2 = bunchInterp.sample(1147);
+  const s3 = bunchInterp.sample(1164);
+  assert.ok(s1 && s2 && s3);
+  assert.ok(
+    s2.ballX > s1.ballX && s3.ballX > s2.ballX,
+    `Expected smooth monotonic ball progress, got ${s1.ballX}, ${s2.ballX}, ${s3.ballX}`
+  );
+  assert.ok(
+    s2.ballX - s1.ballX > 0.15 && s2.ballX - s1.ballX < 0.55,
+    `Expected ~0.34u per 17ms frame without teleporting, got delta=${s2.ballX - s1.ballX}`
+  );
+
+  // Part B: Post-ackSeq held input at 120ms RTT must keep Guest moving forward smoothly (zero rubber-banding)
+  const fbMatch = createInitialFootballMatchState({
+    blueCaptainName: 'HostB1',
+    blueModelId: 'fox_hero',
+    redCaptainName: 'GuestR1',
+    redModelId: 'husky_hero',
+  });
+  fbMatch.phase = 'playing';
+  const r1 = fbMatch.players.find((p) => p.id === 'R1');
+  assert.ok(r1);
+  r1.isBot = false;
+  r1.x = 0;
+  r1.z = 0;
+  r1.vx = 5.6;
+  r1.vz = 0;
+
+  const interp = new FootballStateInterpolator();
+  interp.setNetworkMetrics({ rttMs: 120, jitterMs: 8 });
+  const runRight = { ...EMPTY_TEAM_INPUT, moveX: 1 };
+
+  // Seed local prediction at 120ms RTT lead (~0.67u ahead of Host snapshot at x=0)
+  const snapInit = serializeFootballSnapshot(fbMatch, 1, undefined, 'host-fb-1', { R1: 1 }, 0);
+  assert.equal(interp.pushSnapshot(snapInit, 1000), true);
+  const firstSample = interp.sample(1000, {
+    slot: 'R1',
+    input: runRight,
+    dt: 1 / 60,
+    inputSeq: 1,
+  });
+  assert.ok(firstSample);
+  let prevX = firstSample.players.find((p) => p.id === 'R1').x;
+
+  // Step 3 consecutive 60Hz frames between 20Hz Host snapshots while STILL holding Right (ackSeq===seq=1)
+  for (let frame = 1; frame <= 3; frame++) {
+    const out = interp.sample(1000 + frame * 16.67, {
+      slot: 'R1',
+      input: runRight,
+      dt: 1 / 60,
+      inputSeq: 1,
+    });
+    assert.ok(out);
+    const curX = out.players.find((p) => p.id === 'R1').x;
+    assert.ok(
+      curX > prevX + 0.04,
+      `Soccer Guest must move forward smoothly between snapshots (no backward rubber-band): prev=${prevX}, cur=${curX}`
+    );
+    prevX = curX;
+  }
+});
+
+test('Static Audit: Soccer, Sumo, Taekwondo PvP, and Shabu Co-op include simTimeMs (st), fixed-substep reconciliation, and zero-stutter safeguards', () => {
+  const soccerSrc = fs.readFileSync(path.join(repoRoot, 'games/soccer/SoccerArenaModal.tsx'), 'utf8');
+  assert.ok(soccerSrc.includes('GuestInputWatchdog'), 'SoccerArenaModal must guard Guest inputs with GuestInputWatchdog');
+  assert.ok(soccerSrc.includes('hostSimSec'), 'SoccerArenaModal must track Host simulation clock');
+  assert.ok(soccerSrc.includes('broadcastAccumSec'), 'SoccerArenaModal must broadcast with drift-free accumulator');
+
+  const sumoSrc = fs.readFileSync(path.join(repoRoot, 'games/sumo/SumoArenaModal.tsx'), 'utf8');
+  assert.ok(sumoSrc.includes('stepWithFixedSubsteps'), 'SumoArenaModal must replay Guest reconciliation with fixed sub-steps');
+  assert.ok(sumoSrc.includes('Math.pow(0.0018,'), 'SumoArenaModal replay must match sumo_physics exponential damping');
+  assert.ok(sumoSrc.includes('st: Math.round(hostSimSec * 1000)'), 'SumoArenaModal must stamp simTimeMs (st) on Host snapshots');
+
+  const tkdSrc = fs.readFileSync(path.join(repoRoot, 'games/taekwondo/TaekwondoPvpArena.tsx'), 'utf8');
+  assert.ok(tkdSrc.includes('stepWithFixedSubsteps'), 'TaekwondoPvpArena must replay Guest X/Y reconciliation with fixed sub-steps');
+  assert.ok(tkdSrc.includes('st: Math.round(hostSimSec * 1000)'), 'TaekwondoPvpArena must stamp simTimeMs (st) on Host snapshots');
+  assert.ok(tkdSrc.includes('cameraShakeRef'), 'TaekwondoPvpArena must damp hit shake inside Three.js camera');
+  assert.ok(!tkdSrc.includes('setShake('), 'TaekwondoPvpArena must not trigger React re-renders for hit shake');
+
+  const shabuSrc = fs.readFileSync(path.join(repoRoot, 'games/shabu/ShabuCoopModal.tsx'), 'utf8');
+  assert.ok(shabuSrc.includes('ACTION_GRACE_BUFFER_MS'), 'ShabuCoopModal must latch interact/dash with ACTION_GRACE_BUFFER_MS');
+  assert.ok(shabuSrc.includes('stepWithFixedSubsteps'), 'ShabuCoopModal must replay Guest reconciliation with fixed sub-steps');
+  assert.ok(shabuSrc.includes('st: Math.round(hostSimSec * 1000)'), 'ShabuCoopModal must stamp simTimeMs (st) on Host snapshots');
 });

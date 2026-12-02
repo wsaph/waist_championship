@@ -66,6 +66,7 @@ import { RoomPingBadge } from '@/src/components/hud/room_ping_badge';
 import {
   FOOTBALL_BROADCAST_INTERVAL_MS,
   FootballStateInterpolator,
+  GuestInputWatchdog,
   PenaltyRoomController,
   generateRoomCode,
   isSupabaseConfigured,
@@ -617,6 +618,9 @@ export function PenaltyShootoutGame({
   const fbMatchStateRef = useRef<FootballMatchState | null>(null);
   const localFbInputRef = useRef<TeamControlInput>({ ...EMPTY_TEAM_INPUT });
   const remoteSlotInputsRef = useRef<Partial<Record<FootballSlotId, TeamControlInput>>>({});
+  const fbWatchdogRef = useRef<GuestInputWatchdog<FootballSlotId, TeamControlInput>>(
+    new GuestInputWatchdog()
+  );
   const fbGuestAckSeqRef = useRef<Partial<Record<FootballSlotId, number>>>({});
   const fbGoalsBySlotRef = useRef<Record<FootballSlotId, number>>({
     B1: 0,
@@ -1077,6 +1081,7 @@ export function PenaltyShootoutGame({
       if (opts.mode === 'match_3v3') {
         localFbInputRef.current = { ...EMPTY_TEAM_INPUT };
         remoteSlotInputsRef.current = {};
+        fbWatchdogRef.current.clear();
         fbGuestAckSeqRef.current = {};
         fbGoalsBySlotRef.current = { B1: 0, B2: 0, B3: 0, R1: 0, R2: 0, R3: 0 };
         fbInterpolatorRef.current.reset();
@@ -1593,6 +1598,7 @@ export function PenaltyShootoutGame({
               setAmIMatchHost(true);
               const snapSample = fbInterpolatorRef.current.sample(performance.now());
               fbInterpolatorRef.current.reset();
+              fbWatchdogRef.current.clear();
               fbGuestAckSeqRef.current = {};
               const currentSlots = matchSlotsRef.current;
               const initConfigs = {} as Record<
@@ -1678,6 +1684,7 @@ export function PenaltyShootoutGame({
         onFootballGuestInput: (pkt) => {
           if (!amIMatchHostRef.current || isPracticeRef.current) return;
           remoteSlotInputsRef.current[pkt.slot] = pkt.inp;
+          fbWatchdogRef.current.record(pkt.slot, pkt.inp, performance.now());
           if (typeof pkt.seq === 'number' && pkt.seq > 0) {
             fbGuestAckSeqRef.current[pkt.slot] = Math.max(
               fbGuestAckSeqRef.current[pkt.slot] ?? 0,
@@ -1981,7 +1988,9 @@ export function PenaltyShootoutGame({
 
     let rafId = 0;
     let lastTickMs = performance.now();
-    let lastBroadcastMs = 0;
+    let hostSimSec = 0;
+    let broadcastAccumSec = 0;
+    const broadcastIntervalSec = FOOTBALL_BROADCAST_INTERVAL_MS / 1000;
     let hostSnapSeq = 0;
     let pendingBroadcastEvents: FootballFrameEvents = {};
     let endHandled = false;
@@ -1991,12 +2000,18 @@ export function PenaltyShootoutGame({
       lastTickMs = nowMs;
 
       if (amIMatchHostRef.current || isPracticeRef.current) {
-        const humanInputs: Partial<Record<FootballSlotId, TeamControlInput>> = isPracticeRef.current
-          ? { [mySlotIdRef.current]: localFbInputRef.current }
-          : {
-            ...remoteSlotInputsRef.current,
-            [mySlotIdRef.current]: localFbInputRef.current,
-          };
+        hostSimSec += dt;
+        broadcastAccumSec += dt;
+        const humanInputs: Partial<Record<FootballSlotId, TeamControlInput>> = {
+          [mySlotIdRef.current]: localFbInputRef.current,
+        };
+        if (!isPracticeRef.current) {
+          for (const pl of match.players) {
+            if (!pl.isBot && pl.id !== mySlotIdRef.current) {
+              humanInputs[pl.id] = fbWatchdogRef.current.read(pl.id, nowMs, EMPTY_TEAM_INPUT);
+            }
+          }
+        }
 
         stepFootballMatch(match, humanInputs, dt, (st, stepDt, ops) => {
           stepAllFootballAI(st, stepDt, ops, aiDifficultyRef.current);
@@ -2086,23 +2101,27 @@ export function PenaltyShootoutGame({
           playPenaltySfx('lock', mutedRef.current);
         }
 
-        // Broadcast at ~20 Hz (every 50 ms) with per-slot ackSeq to all Guests!
+        // Broadcast at drift-free 20 Hz (50ms accumulator) with Host simTimeMs & per-slot ackSeq!
+        const urgentFb =
+          Boolean(ev.goalTeam) ||
+          match.phase === 'finished' ||
+          match.phase === 'tie_to_penalty';
         if (
           !isPracticeRef.current &&
           roomCtrlRef.current &&
-          (nowMs - lastBroadcastMs >= FOOTBALL_BROADCAST_INTERVAL_MS ||
-            Boolean(ev.goalTeam) ||
-            match.phase === 'finished' ||
-            match.phase === 'tie_to_penalty')
+          (urgentFb || hostSnapSeq === 0 || broadcastAccumSec >= broadcastIntervalSec)
         ) {
-          lastBroadcastMs = nowMs;
+          broadcastAccumSec = urgentFb
+            ? 0
+            : Math.max(0, Math.min(broadcastIntervalSec * 0.9, broadcastAccumSec - broadcastIntervalSec));
           hostSnapSeq += 1;
           const netSnap = serializeFootballSnapshot(
             match,
             hostSnapSeq,
             pendingBroadcastEvents,
             clientIdRef.current,
-            fbGuestAckSeqRef.current as Record<string, number>
+            fbGuestAckSeqRef.current as Record<string, number>,
+            Math.round(hostSimSec * 1000)
           );
           pendingBroadcastEvents = {};
           roomCtrlRef.current.broadcastFootballHostState(netSnap);
@@ -2141,13 +2160,14 @@ export function PenaltyShootoutGame({
       }
     };
 
-    const loop = (nowMs: number) => {
+    const loop = () => {
       rafId = requestAnimationFrame(loop);
+      const nowPerfMs = performance.now();
       if (typeof document !== 'undefined' && document.hidden) {
-        lastTickMs = nowMs;
+        lastTickMs = nowPerfMs;
         return;
       }
-      step3v3Tick(nowMs, false);
+      step3v3Tick(nowPerfMs, false);
     };
 
     roomCtrlRef.current?.setBackgroundHostTick((bgNowMs) => {

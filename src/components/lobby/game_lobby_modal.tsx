@@ -116,19 +116,15 @@ export function GameFloatingBanners({
 
 export function GameProximityActions({
   games,
-  isPairMenuOpen,
   isNearGuard,
   isNearFoodStall,
   filterSource,
 }: {
   games: IslandGamesController;
-  isPairMenuOpen: boolean;
   isNearGuard: boolean;
   isNearFoodStall: boolean;
   filterSource?: 'own_zone' | 'guard' | 'food_stall';
 }) {
-  if (isPairMenuOpen) return null;
-
   return (
     <>
       {GAME_MODULES.map((mod) => {

@@ -45,6 +45,8 @@ export interface IslandHelloReplyPacket {
   a?: [string, string];
   f?: ['waiting' | 'bite' | 'reeling', number, number];
   b?: string;
+  /** Active Hokkaido Onsen seatId when player is currently soaking */
+  o?: string;
   _senderInstance?: string;
 }
 

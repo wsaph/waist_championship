@@ -38,15 +38,6 @@ export type NearbyVillageTarget =
       vacantKind: VacantPlotKind;
     };
 
-export const GROUP_PAIR_ACTIVITIES: ReadonlyArray<{ animType: string; label: string }> = [
-  { animType: 'soccer_kick', label: '⚽ เตะบอลโกลหนูด้วยกัน' },
-  { animType: 'volleyball', label: '🏐 ตีวอลเลย์บอลด้วยกัน' },
-  { animType: 'picnic_shabu', label: '🍲 ตั้งวงชาบูด้วยกัน' },
-  { animType: 'play_cards', label: '🃏 ตั้งวงเล่นไพ่ด้วยกัน' },
-  { animType: 'boxing', label: '🥊 ซ้อมมวยคู่กัน' },
-  { animType: 'dumbbell', label: '🏋️ ยกดัมเบลด้วยกัน' },
-];
-
 export interface FishingResultState {
   caught: FishingCatch;
   coinsEarned: number;
@@ -56,8 +47,6 @@ export interface FishingResultState {
 }
 
 export interface BuildIslandContextActionsParams {
-  nearbySpectator: PlayerProfile | null;
-  isPairMenuOpen: boolean;
   isNearGuard: boolean;
   isNearFoodStall: boolean;
   isNearCafe: boolean;
@@ -69,7 +58,6 @@ export interface BuildIslandContextActionsParams {
   fishingPhase: 'idle' | 'waiting' | 'bite' | 'reeling';
   games: IslandGamesController;
   festival: ActiveFestivalController;
-  onTogglePairMenu: () => void;
   onOpenGuardPrankMenu: () => void;
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
@@ -90,8 +78,6 @@ export function buildIslandContextActions(
   params: BuildIslandContextActionsParams
 ): IslandContextAction[] {
   const {
-    nearbySpectator,
-    isPairMenuOpen,
     isNearGuard,
     isNearFoodStall,
     isNearCafe,
@@ -103,7 +89,6 @@ export function buildIslandContextActions(
     fishingPhase,
     games,
     festival,
-    onTogglePairMenu,
     onOpenGuardPrankMenu,
     onOpenPetCafe,
     onOpenFortune,
@@ -162,49 +147,47 @@ export function buildIslandContextActions(
   }
 
   // 1. Sports & Mini-Game Zones (own_zone, guard casino, food_stall shabu)
-  if (!isPairMenuOpen) {
-    for (const mod of GAME_MODULES) {
-      const def = mod.definition;
-      const isNear =
-        def.proximitySource === 'guard'
-          ? isNearGuard
-          : def.proximitySource === 'food_stall'
-            ? isNearFoodStall
-            : Boolean(games.nearZones[def.id]);
-      if (!isNear) continue;
+  for (const mod of GAME_MODULES) {
+    const def = mod.definition;
+    const isNear =
+      def.proximitySource === 'guard'
+        ? isNearGuard
+        : def.proximitySource === 'food_stall'
+          ? isNearFoodStall
+          : Boolean(games.nearZones[def.id]);
+    if (!isNear) continue;
 
-      const lobby = games.liveLobbies[def.id];
-      const isLockedActive = Boolean(lobby?.status === 'started' && def.singleSessionLock);
-      const hasScore =
-        isLockedActive &&
-        typeof lobby?.scoreLeft === 'number' &&
-        typeof lobby?.scoreRight === 'number';
+    const lobby = games.liveLobbies[def.id];
+    const isLockedActive = Boolean(lobby?.status === 'started' && def.singleSessionLock);
+    const hasScore =
+      isLockedActive &&
+      typeof lobby?.scoreLeft === 'number' &&
+      typeof lobby?.scoreRight === 'number';
 
-      actions.push({
-        id: `game_${def.id}`,
-        icon: isLockedActive ? '🔒' : def.emoji,
-        label: isLockedActive ? `ดู${def.shortNameTh}` : def.shortNameTh,
-        subLabel: isLockedActive
-          ? hasScore
-            ? `${lobby!.scoreLeft}-${lobby!.scoreRight}`
-            : 'กำลังแข่ง'
-          : lobby && lobby.count > 0
-            ? `${lobby.count}/${lobby.max} คนรอ`
-            : 'เข้าสนาม',
-        accent: isLockedActive ? 'rose' : 'gold',
-        onClick: () =>
-          games.openGame({
-            gameId: def.id,
-            roomCode: lobby?.roomCode || def.defaultRoomCode,
-            mode: lobby?.mode || def.defaultMode,
-            isHost: false,
-          }),
-      });
-    }
+    actions.push({
+      id: `game_${def.id}`,
+      icon: isLockedActive ? '🔒' : def.emoji,
+      label: isLockedActive ? `ดู${def.shortNameTh}` : def.shortNameTh,
+      subLabel: isLockedActive
+        ? hasScore
+          ? `${lobby!.scoreLeft}-${lobby!.scoreRight}`
+          : 'กำลังแข่ง'
+        : lobby && lobby.count > 0
+          ? `${lobby.count}/${lobby.max} คนรอ`
+          : 'เข้าสนาม',
+      accent: isLockedActive ? 'rose' : 'gold',
+      onClick: () =>
+        games.openGame({
+          gameId: def.id,
+          roomCode: lobby?.roomCode || def.defaultRoomCode,
+          mode: lobby?.mode || def.defaultMode,
+          isHost: false,
+        }),
+    });
   }
 
   // 2. Village Houses & Vacant Plots
-  if (!isPairMenuOpen && nearbyHouse) {
+  if (nearbyHouse) {
     if (nearbyHouse.kind === 'owned') {
       if (nearbyHouse.isOwner) {
         actions.push({
@@ -243,7 +226,7 @@ export function buildIslandContextActions(
   }
 
   // 3. Landmark Booths (Pet Café, Fortune Teller, Quest Board)
-  if (!isPairMenuOpen && isNearCafe) {
+  if (isNearCafe) {
     actions.push({
       id: 'pet_cafe',
       icon: '☕',
@@ -254,7 +237,7 @@ export function buildIslandContextActions(
     });
   }
 
-  if (!isPairMenuOpen && isNearFortune) {
+  if (isNearFortune) {
     actions.push({
       id: 'fortune',
       icon: '🔮',
@@ -265,7 +248,7 @@ export function buildIslandContextActions(
     });
   }
 
-  if (!isPairMenuOpen && isNearQuestBoard && onOpenContractBoard) {
+  if (isNearQuestBoard && onOpenContractBoard) {
     actions.push({
       id: 'contract_board',
       icon: '📋',
@@ -278,7 +261,7 @@ export function buildIslandContextActions(
   }
 
   // 4. Ocean Fishing & Seasonal Festival Shore Actions
-  if (!isPairMenuOpen && isNearOcean) {
+  if (isNearOcean) {
     actions.push({
       id: 'ocean_fish',
       icon: '🎣',
@@ -300,7 +283,6 @@ export function buildIslandContextActions(
   }
 
   if (
-    !isPairMenuOpen &&
     festival.isWorldActive &&
     festival.phase !== 'ended' &&
     festival.myItemsCount > 0
@@ -314,8 +296,8 @@ export function buildIslandContextActions(
     });
   }
 
-  // 5. Guard & Nearby Player
-  if (!isPairMenuOpen && isNearGuard) {
+  // 5. Guard Prank
+  if (isNearGuard) {
     actions.push({
       id: 'guard_prank',
       icon: '😈',
@@ -326,17 +308,6 @@ export function buildIslandContextActions(
     });
   }
 
-  if (nearbySpectator) {
-    actions.push({
-      id: `pair_${nearbySpectator.id}`,
-      icon: '🤝',
-      label: isPairMenuOpen ? 'ปิดเมนูคู่' : 'ชวนเพื่อน',
-      subLabel: nearbySpectator.name,
-      accent: 'rose',
-      onClick: onTogglePairMenu,
-    });
-  }
-
   return actions;
 }
 
@@ -344,9 +315,6 @@ export interface IslandProximityHudProps {
   walkingSpectatorId: number | null;
   currentUserId: number | null;
   players: PlayerProfile[];
-  nearbySpectator: PlayerProfile | null;
-  nearbyMeshWorkout?: { animType: string; label: string } | null;
-  isPairMenuOpen: boolean;
   isNearGuard: boolean;
   isNearFoodStall: boolean;
   isNearCafe: boolean;
@@ -365,9 +333,6 @@ export interface IslandProximityHudProps {
   useTouchGamepadLayout?: boolean;
   games: IslandGamesController;
   festival: ActiveFestivalController;
-  onTogglePairMenu: () => void;
-  onCopyNearbyActivity: (animType: string, label: string) => void;
-  onSelectGroupPairActivity: (animType: string, label: string) => void;
   onOpenGuardPrankMenu: () => void;
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
@@ -389,9 +354,6 @@ export function IslandProximityHud({
   walkingSpectatorId,
   currentUserId,
   players,
-  nearbySpectator,
-  nearbyMeshWorkout,
-  isPairMenuOpen,
   isNearGuard,
   isNearFoodStall,
   isNearCafe,
@@ -409,9 +371,6 @@ export function IslandProximityHud({
   useTouchGamepadLayout = false,
   games,
   festival,
-  onTogglePairMenu,
-  onCopyNearbyActivity,
-  onSelectGroupPairActivity,
   onOpenGuardPrankMenu,
   onOpenPetCafe,
   onOpenFortune,
@@ -450,7 +409,7 @@ export function IslandProximityHud({
 
   return (
     <>
-      {/* Compact Circular Icon Strip (💬, 🎡, 🐾) for Mobile/iPad (< xl) or Touch Gamepad Mode */}
+      {/* Compact Circular Icon Strip (💬, 🕺, 🐾) for Mobile/iPad (< xl) or Touch Gamepad Mode */}
       <div
         className={`${
           useTouchGamepadLayout
@@ -476,10 +435,10 @@ export function IslandProximityHud({
           type="button"
           onClick={onOpenRadialMenu}
           className="w-10 h-10 rounded-full rpg-panel flex items-center justify-center text-base cursor-pointer transition active:scale-95 hover:brightness-110"
-          title="สุ่มเปลี่ยนกิจกรรมริมหาด"
-          aria-label="เปลี่ยนกิจกรรมริมหาด"
+          title="เปลี่ยนท่าทางตัวละคร"
+          aria-label="เปลี่ยนท่าทางตัวละคร"
         >
-          <span>🎡</span>
+          <span>🕺</span>
         </button>
 
         {showPetWalkBtn && (
@@ -558,7 +517,7 @@ export function IslandProximityHud({
         </div>
       )}
 
-      {/* Center-Bottom Overlay Stack: Pair Menu, Fishing Status/Result, & Desktop (PC) Proximity + Chat Bar */}
+      {/* Center-Bottom Overlay Stack: Fishing Status/Result, & Desktop (PC) Proximity + Chat Bar */}
       <div
         className={`fixed ${
           useTouchGamepadLayout
@@ -566,57 +525,10 @@ export function IslandProximityHud({
             : 'bottom-3 sm:bottom-4'
         } pb-safe left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 max-w-[94vw] pointer-events-none`}
       >
-        {nearbySpectator && isPairMenuOpen && (
-          <div className="neo-card bg-white rounded-2xl p-2.5 space-y-2 shadow-[4px_4px_0px_#18181B] pointer-events-auto">
-            {nearbyMeshWorkout && (
-              <button
-                type="button"
-                onClick={() =>
-                  onCopyNearbyActivity(nearbyMeshWorkout.animType, nearbyMeshWorkout.label)
-                }
-                className="w-full border-2 border-black bg-[#38BDF8] hover:bg-[#7dd3fc] text-black rounded-xl px-3 py-2 text-xs font-extrabold cursor-pointer transition"
-              >
-                👯 ทำตาม {nearbySpectator.name}: {nearbyMeshWorkout.label}
-              </button>
-            )}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              {GROUP_PAIR_ACTIVITIES.map((act) => (
-                <button
-                  key={act.animType}
-                  type="button"
-                  onClick={() => onSelectGroupPairActivity(act.animType, act.label)}
-                  className={`border-2 border-black rounded-xl px-2.5 py-1.5 text-xs font-extrabold cursor-pointer transition ${
-                    act.animType === 'volleyball'
-                      ? 'bg-gradient-to-r from-amber-300 via-orange-400 to-rose-400 text-black hover:brightness-105 shadow'
-                      : act.animType === 'picnic_shabu'
-                        ? 'bg-gradient-to-r from-orange-300 via-amber-300 to-red-400 text-black hover:brightness-105 shadow'
-                        : act.animType === 'play_cards'
-                          ? 'bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300 text-black hover:brightness-105 shadow'
-                          : 'bg-[#FEF08A] hover:bg-[#FFE600] text-black'
-                  }`}
-                >
-                  {games.formatPairActivityLabel(act.animType, act.label)}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Proximity Action Pills (shown in center-bottom ONLY on non-touch desktop mode; touch mode docks them onto right VirtualGamepad!) */}
         {!useTouchGamepadLayout && fishingPhase === 'idle' && !fishingResult && (
           <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-[94vw] pointer-events-auto">
-            {nearbySpectator && (
-              <button
-                type="button"
-                onClick={onTogglePairMenu}
-                className="neo-btn bg-[#FF4D8D] text-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
-              >
-                🤝 ชวน {nearbySpectator.emoji} {nearbySpectator.name}
-                <span className="hidden sm:inline"> ทำกิจกรรม!</span>
-              </button>
-            )}
-
-            {!isPairMenuOpen && isNearGuard && (
+            {isNearGuard && (
               <button
                 type="button"
                 onClick={onOpenGuardPrankMenu}
@@ -628,12 +540,11 @@ export function IslandProximityHud({
 
             <GameProximityActions
               games={games}
-              isPairMenuOpen={isPairMenuOpen}
               isNearGuard={isNearGuard}
               isNearFoodStall={isNearFoodStall}
             />
 
-            {!isPairMenuOpen && isNearCafe && (
+            {isNearCafe && (
               <button
                 type="button"
                 onClick={onOpenPetCafe}
@@ -643,7 +554,7 @@ export function IslandProximityHud({
               </button>
             )}
 
-            {!isPairMenuOpen && isNearFortune && (
+            {isNearFortune && (
               <button
                 type="button"
                 onClick={onOpenFortune}
@@ -653,7 +564,7 @@ export function IslandProximityHud({
               </button>
             )}
 
-            {!isPairMenuOpen && isNearQuestBoard && onOpenContractBoard && (
+            {isNearQuestBoard && onOpenContractBoard && (
               <button
                 type="button"
                 onClick={onOpenContractBoard}
@@ -663,7 +574,7 @@ export function IslandProximityHud({
               </button>
             )}
 
-            {!isPairMenuOpen && nearbyHouse && (() => {
+            {nearbyHouse && (() => {
               if (nearbyHouse.kind === 'owned') {
                 if (nearbyHouse.isOwner && onEnterOwnHouse) {
                   return (
@@ -724,7 +635,7 @@ export function IslandProximityHud({
               );
             })()}
 
-            {!isPairMenuOpen && isNearOcean && (
+            {isNearOcean && (
               <button
                 type="button"
                 onClick={onStartFishing}
@@ -738,7 +649,6 @@ export function IslandProximityHud({
               festival={festival}
               isNearOcean={isNearOcean}
               fishingPhase={fishingPhase}
-              isPairMenuOpen={isPairMenuOpen}
             />
           </div>
         )}
@@ -871,9 +781,9 @@ export function IslandProximityHud({
               type="button"
               onClick={onOpenRadialMenu}
               className="bg-[#38BDF8] text-black border-2 border-white rounded-lg px-2.5 py-1 text-xs font-extrabold cursor-pointer whitespace-nowrap"
-              title="สุ่มเปลี่ยนกิจกรรมริมหาด"
+              title="เปลี่ยนท่าทางตัวละคร"
             >
-              🎡 กิจกรรม
+              🕺 ท่าทาง
             </button>
             {showPetWalkBtn && (
               <button

@@ -16,7 +16,6 @@ export const soccerGameModule: GameModule = {
     defaultRoomCode: '6666',
     defaultMode: '3v3',
     realtimeEvent: 'penalty_lobby',
-    pairActivityAnimType: 'soccer_kick',
     busyStatusLabel: '⚽ กำลังดวลฟุตบอลโกลหนู 3D...',
     singleSessionLock: true,
     proximitySource: 'own_zone',

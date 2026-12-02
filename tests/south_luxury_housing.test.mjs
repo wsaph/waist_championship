@@ -257,5 +257,5 @@ test('Real Estate Booth (จุดนายหน้า) is removed from app/pag
   assert.equal(/buildRealEstateBoothMesh|realEstateBoothGroup|isNearRealEstate/.test(pageSrc), false);
   assert.equal(/นายหน้า/.test(pageSrc), false);
   assert.equal(/isNearRealEstate|onOpenRealEstateBooth|นายหน้า/.test(hudSrc), false);
-  assert.match(pageSrc, /includeSouthLuxury:\s*!TYCOON_FEATURE_ENABLED/);
+  assert.match(pageSrc, /includeSouthLuxury:\s*true/);
 });

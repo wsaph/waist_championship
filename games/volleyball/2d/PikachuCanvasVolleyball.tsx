@@ -13,6 +13,7 @@ import {
   DEFAULT_WIN_SCORE,
   EMPTY_PLAYER_INPUT,
   FIXED_DT,
+  GROUND_Y,
   SKIN_COLOR_PALETTE,
   computeAiInput,
   createMatchState,
@@ -973,7 +974,8 @@ export function PikachuVolleyballGame({
     let rafId = 0;
     let lastPerfMs = performance.now();
     let physicsAccum = 0;
-    let lastBroadcastPerfMs = 0;
+    let hostSimTicks = 0;
+    let ticksSinceBroadcast = 0;
     let netSeq = 0;
     let elapsedSec = 0;
     let pendingBroadcastEvents: GameEvents = {};
@@ -1019,6 +1021,16 @@ export function PikachuVolleyballGame({
           }
 
           const ev = stepGamePhysics(st, stepInputs, FIXED_DT);
+          hostSimTicks += 1;
+          ticksSinceBroadcast += 1;
+
+          // Consume latched grace buttons once their action fires so quick taps never double-trigger
+          for (const p of st.players) {
+            const buf = guestGraceBufferRef.current[p.slot];
+            if (!buf) continue;
+            if (p.y < GROUND_Y - 3) buf.jumpUntil = 0;
+            if (p.diveTimer > 0 || p.hitCooldown > 0) buf.actionUntil = 0;
+          }
 
           if (ev.spike) {
             playVolleyballSfx('spike', mutedRef.current);
@@ -1047,23 +1059,21 @@ export function PikachuVolleyballGame({
           }
         }
 
-        // Host Broadcasts at 20 Hz (every 50 ms) over Supabase Realtime Broadcast (NEVER DB!)
+        // Host Broadcasts at exact 20 Hz (every 3 fixed physics ticks = 50.0ms) over Supabase Realtime Broadcast
         if (!isPracticeRef.current && roomCtrlRef.current) {
           const urgentScoreOrWin = Boolean(
             pendingBroadcastEvents.scored || pendingBroadcastEvents.matchWon
           );
-          if (
-            urgentScoreOrWin ||
-            nowPerfMs - lastBroadcastPerfMs >= HOST_BROADCAST_INTERVAL_MS
-          ) {
-            lastBroadcastPerfMs = nowPerfMs;
+          if (urgentScoreOrWin || netSeq === 0 || ticksSinceBroadcast >= 3) {
+            ticksSinceBroadcast = 0;
             netSeq += 1;
             const packet = packNetState(
               st,
               netSeq,
               pendingBroadcastEvents,
               clientIdRef.current,
-              guestAckSeqRef.current as Record<string, number>
+              guestAckSeqRef.current as Record<string, number>,
+              Math.round(hostSimTicks * (1000 / 60))
             );
             roomCtrlRef.current.broadcastHostState(packet);
             pendingBroadcastEvents = {};
@@ -1072,7 +1082,7 @@ export function PikachuVolleyballGame({
           pendingBroadcastEvents = {};
         }
       } else {
-        // Guest: 60 FPS Client-Side Prediction for Local Player + ackSeq Replay Reconciliation & Ring-Buffer Lerp!
+        // Guest: 60 FPS Client-Side Prediction for Local Player + RTT-aware Reconciliation & Sim-Clock Ring-Buffer Lerp
         const dived = interpolatorRef.current.applyInterpolated(st, nowPerfMs, rawDt, {
           slot: myActiveSlotRef.current,
           input: localInputRef.current,
@@ -1093,8 +1103,9 @@ export function PikachuVolleyballGame({
       }
     };
 
-    const frame = (nowPerfMs: number) => {
+    const frame = () => {
       rafId = requestAnimationFrame(frame);
+      const nowPerfMs = performance.now();
       if (typeof document !== 'undefined' && document.hidden) {
         lastPerfMs = nowPerfMs;
         return;

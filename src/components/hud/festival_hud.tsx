@@ -86,12 +86,10 @@ export function FestivalShoreActions({
   festival,
   isNearOcean,
   fishingPhase,
-  isPairMenuOpen,
 }: {
   festival: ActiveFestivalController;
   isNearOcean: boolean;
   fishingPhase: 'idle' | 'waiting' | 'bite' | 'reeling';
-  isPairMenuOpen: boolean;
 }) {
   const ShoreComp = festival.module?.ShoreActionsComponent;
   if (!ShoreComp || !festival.isWorldActive || festival.phase === 'ended') {
@@ -102,7 +100,6 @@ export function FestivalShoreActions({
     <ShoreComp
       isNearOcean={isNearOcean}
       fishingPhase={fishingPhase}
-      isPairMenuOpen={isPairMenuOpen}
       myItemsCount={festival.myItemsCount}
       onOpenModal={festival.openModal}
       onCycleMyItems={festival.cycleMyItems}

@@ -40,8 +40,6 @@ export interface IslandGamesController {
   dismissLobbyBanner: (gameId: GameId) => void;
   emitLobbyBroadcast: (gameId: GameId, info: GameLobbyBroadcastInput) => void;
   handleRealtimeEvent: (event: string, payload: Record<string, unknown>) => boolean;
-  handlePairActivityClick: (animType: string, targetName: string) => boolean;
-  formatPairActivityLabel: (animType: string, fallbackLabel: string) => string;
 }
 
 function parseRosterPayload(rawRoster: unknown): GameRosterSlot[] {
@@ -99,6 +97,7 @@ export function useIslandGames({
 
   const liveLobbiesRef = useRef(liveLobbies);
   liveLobbiesRef.current = liveLobbies;
+  const lobbyUpdatedAtRef = useRef<Partial<Record<GameId, number>>>({});
   const nearZonesRef = useRef(nearZones);
   nearZonesRef.current = nearZones;
   const currentUserIdRef = useRef(currentUserId);
@@ -117,7 +116,9 @@ export function useIslandGames({
         const next: Partial<Record<GameId, GameLobbyBroadcastInfo>> = {};
         for (const [gid, entry] of Object.entries(prev) as [GameId, GameLobbyBroadcastInfo | undefined][]) {
           if (!entry) continue;
-          if (now - entry.updatedAt > STALE_LOBBY_TIMEOUT_MS) {
+          const lastSeenAt = lobbyUpdatedAtRef.current[gid] ?? entry.updatedAt;
+          if (now - lastSeenAt > STALE_LOBBY_TIMEOUT_MS) {
+            delete lobbyUpdatedAtRef.current[gid];
             mutated = true;
           } else {
             next[gid] = entry;
@@ -208,6 +209,7 @@ export function useIslandGames({
   }, []);
 
   const dismissLobbyBanner = useCallback((gameId: GameId) => {
+    delete lobbyUpdatedAtRef.current[gameId];
     setLiveLobbies((prev) => {
       if (!prev[gameId]) return prev;
       const copy = { ...prev };
@@ -226,6 +228,7 @@ export function useIslandGames({
       const nextSig = serializeLobbySnapshot(info);
 
       if (info.status === 'waiting' || info.status === 'started') {
+        lobbyUpdatedAtRef.current[gameId] = now;
         const nextEntry: GameLobbyBroadcastInfo = {
           ...info,
           gameId,
@@ -233,18 +236,15 @@ export function useIslandGames({
         };
         setLiveLobbies((prev) => {
           const existing = prev[gameId];
-          // Prevent synchronous/rapid duplicate state updates from triggering parent-child render loops,
-          // while still refreshing `updatedAt` every >=2.5s for the 15s stale-lobby expiry heartbeat.
-          if (
-            existing &&
-            now - existing.updatedAt < 2500 &&
-            serializeLobbySnapshot(existing) === nextSig
-          ) {
+          // Avoid re-rendering the entire island tree on unchanged 4.5s heartbeats;
+          // liveness is tracked in `lobbyUpdatedAtRef` for 15s stale-lobby expiry.
+          if (existing && serializeLobbySnapshot(existing) === nextSig) {
             return prev;
           }
           return { ...prev, [gameId]: nextEntry };
         });
       } else {
+        delete lobbyUpdatedAtRef.current[gameId];
         setLiveLobbies((prev) => {
           if (!prev[gameId]) return prev;
           const copy = { ...prev };
@@ -273,6 +273,8 @@ export function useIslandGames({
       const gid = mod.definition.id;
       const status = payload.status;
       if ((status === 'waiting' || status === 'started') && payload.roomCode) {
+        const now = Date.now();
+        lobbyUpdatedAtRef.current[gid] = now;
         const entry: GameLobbyBroadcastInfo = {
           gameId: gid,
           roomCode: String(payload.roomCode),
@@ -288,9 +290,16 @@ export function useIslandGames({
           scoreLeft: typeof payload.scoreLeft === 'number' ? payload.scoreLeft : 0,
           scoreRight: typeof payload.scoreRight === 'number' ? payload.scoreRight : 0,
           roster: parseRosterPayload(payload.roster),
-          updatedAt: Date.now(),
+          updatedAt: now,
         };
-        setLiveLobbies((prev) => ({ ...prev, [gid]: entry }));
+        const nextSig = serializeLobbySnapshot(entry);
+        setLiveLobbies((prev) => {
+          const existing = prev[gid];
+          if (existing && serializeLobbySnapshot(existing) === nextSig) {
+            return prev;
+          }
+          return { ...prev, [gid]: entry };
+        });
       } else {
         setLiveLobbies((prev) => {
           const existing = prev[gid];
@@ -298,6 +307,7 @@ export function useIslandGames({
           if (payload.roomCode && existing.roomCode !== String(payload.roomCode)) {
             return prev;
           }
+          delete lobbyUpdatedAtRef.current[gid];
           const copy = { ...prev };
           delete copy[gid];
           return copy;
@@ -306,41 +316,6 @@ export function useIslandGames({
       return true;
     },
     []
-  );
-
-  const handlePairActivityClick = useCallback(
-    (animType: string, targetName: string): boolean => {
-      const mod = GAME_MODULES.find((m) => m.definition.pairActivityAnimType === animType);
-      if (!mod) return false;
-      openGame({
-        gameId: mod.definition.id,
-        isHost: false,
-        targetName,
-      });
-      return true;
-    },
-    [openGame]
-  );
-
-  const formatPairActivityLabel = useCallback(
-    (animType: string, fallbackLabel: string): string => {
-      const mod = GAME_MODULES.find((m) => m.definition.pairActivityAnimType === animType);
-      if (!mod) return fallbackLabel;
-      const lobby = liveLobbies[mod.definition.id];
-      if (!lobby) return fallbackLabel;
-      if (lobby.status === 'started') {
-        const hasScores =
-          typeof lobby.scoreLeft === 'number' && typeof lobby.scoreRight === 'number';
-        return `🔒 ${mod.definition.shortNameTh}กำลังแข่ง${
-          hasScores ? ` (${lobby.scoreLeft}-${lobby.scoreRight})` : ''
-        }`;
-      }
-      if (lobby.count < lobby.max) {
-        return `${mod.definition.emoji} เข้าตี้${mod.definition.shortNameTh} (${lobby.count}/${lobby.max})`;
-      }
-      return `⏳ ${mod.definition.shortNameTh}เต็ม (${lobby.count}/${lobby.max})`;
-    },
-    [liveLobbies]
   );
 
   const activeBusyLabel = useMemo(() => {
@@ -365,7 +340,5 @@ export function useIslandGames({
     dismissLobbyBanner,
     emitLobbyBroadcast,
     handleRealtimeEvent,
-    handlePairActivityClick,
-    formatPairActivityLabel,
   };
 }
