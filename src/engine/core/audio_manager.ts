@@ -1,9 +1,14 @@
-export type BgmTrack = 'arena' | 'winter_sonata' | (string & {});
+export type BgmTrack = 'arena' | 'christmas_is_you' | 'winter_sonata' | (string & {});
+
+export const CHRISTMAS_IS_YOU_BGM_TRACK_ID = 'christmas_is_you' as const;
+/** Verified embeddable YouTube Instrumental: All I Want For Christmas Is You (Piano Cover — Francesco Parrino) */
+export const CHRISTMAS_IS_YOU_YT_ID = '0GJRdRBfGyA';
 
 export const WINTER_SONATA_BGM_TRACK_ID = 'winter_sonata' as const;
 /** Verified embeddable YouTube Instrumental: Winter Sonata OST — From the Beginning Until Now */
 export const WINTER_SONATA_YT_ID = 'v6qtCmCNbbM';
-export const DEFAULT_ISLAND_BGM_TRACK: BgmTrack = WINTER_SONATA_BGM_TRACK_ID;
+
+export const DEFAULT_ISLAND_BGM_TRACK: BgmTrack = CHRISTMAS_IS_YOU_BGM_TRACK_ID;
 
 export interface SynthBgmHelpers {
   audioCtx: AudioContext;
@@ -86,6 +91,36 @@ const ARENA_BASS = [
   174.61, 261.63, 220.0, 329.63, 196.0, 261.63, 174.61, 174.61,
 ];
 
+// Cheerful original holiday celesta/bell progression (offline fallback when YouTube IFrame is unavailable)
+const CHRISTMAS_BELL_LEAD = [
+  783.99, 987.77, 1174.66, 0, 1318.51, 1174.66, 987.77, 880.0,
+  783.99, 0, 659.25, 783.99, 987.77, 0, 880.0, 0,
+  1046.5, 1174.66, 1318.51, 0, 1174.66, 987.77, 880.0, 783.99,
+  880.0, 987.77, 1174.66, 0, 987.77, 880.0, 783.99, 0,
+];
+const CHRISTMAS_CHORD_ARP = [
+  392.0, 493.88, 587.33, 493.88, 329.63, 392.0, 493.88, 392.0,
+  261.63, 329.63, 392.0, 329.63, 293.66, 369.99, 440.0, 369.99,
+];
+
+const CHRISTMAS_IS_YOU_TRACK_SPEC: FestivalBgmTrackSpec = {
+  trackId: CHRISTMAS_IS_YOU_BGM_TRACK_ID,
+  youtubeVideoId: CHRISTMAS_IS_YOU_YT_ID,
+  volume: 48,
+  stepIntervalMs: 240,
+  onSynthStep: (stepIndex, { playTone: tone }) => {
+    const lead = CHRISTMAS_BELL_LEAD[stepIndex % CHRISTMAS_BELL_LEAD.length];
+    const arp = CHRISTMAS_CHORD_ARP[stepIndex % CHRISTMAS_CHORD_ARP.length];
+    if (lead > 0) {
+      tone(lead, 0.48, 'sine', 0.036);
+      tone(lead * 2, 0.26, 'triangle', 0.01);
+    }
+    if (arp > 0) {
+      tone(arp, 0.36, 'triangle', 0.022);
+    }
+  },
+};
+
 // Gentle original Hokkaido winter piano/celesta progression (offline fallback when YouTube IFrame is unavailable)
 const WINTER_PIANO_LEAD = [
   587.33, 0, 659.25, 698.46, 880.0, 0, 783.99, 698.46,
@@ -117,6 +152,7 @@ const WINTER_SONATA_TRACK_SPEC: FestivalBgmTrackSpec = {
 };
 
 const builtInYoutubeTracks = new Map<string, FestivalBgmTrackSpec>([
+  [CHRISTMAS_IS_YOU_BGM_TRACK_ID, CHRISTMAS_IS_YOU_TRACK_SPEC],
   [WINTER_SONATA_BGM_TRACK_ID, WINTER_SONATA_TRACK_SPEC],
 ]);
 

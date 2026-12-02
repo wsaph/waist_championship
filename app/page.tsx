@@ -9702,14 +9702,14 @@ export default function Arena3DPage() {
                 title={
                   festival.isWorldActive && festival.definition
                     ? festival.definition.bgm.buttonTitle
-                    : 'เปิด/ปิดเพลง Winter Sonata (เปียโนบรรเลง)'
+                    : 'เปิด/ปิดเพลง All I Want for Christmas Is You (เปียโนบรรเลง)'
                 }
               >
                 <span>{isMusicOn ? '🔊' : '🔇'}</span>
                 <span className="hidden xl:inline">
                   {festival.isWorldActive && festival.definition
                     ? festival.definition.bgm.buttonLabel
-                    : 'Winter Sonata'}
+                    : '🎄 Christmas'}
                 </span>
               </button>
               {players.some((pl) => pl.id === currentUserId) && (
@@ -9952,10 +9952,10 @@ export default function Arena3DPage() {
                     {isMusicOn
                       ? festival.isWorldActive && festival.definition
                         ? festival.definition.bgm.mobileOnLabel
-                        : 'ปิดเพลง Winter Sonata'
+                        : 'ปิดเพลง Christmas (บรรเลง)'
                       : festival.isWorldActive && festival.definition
                         ? festival.definition.bgm.mobileOffLabel
-                        : 'เปิดเพลง Winter Sonata'}
+                        : 'เปิดเพลง Christmas (บรรเลง)'}
                   </span>
                 </button>
 

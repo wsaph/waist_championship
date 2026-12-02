@@ -122,6 +122,8 @@ const { createLoyKrathongSceneController } = await import(
 );
 const { registerLoyKrathongBgm } = await import('../festivals/loy-krathong/bgm.ts');
 const {
+  CHRISTMAS_IS_YOU_BGM_TRACK_ID,
+  CHRISTMAS_IS_YOU_YT_ID,
   DEFAULT_ISLAND_BGM_TRACK,
   WINTER_SONATA_BGM_TRACK_ID,
   WINTER_SONATA_YT_ID,
@@ -870,12 +872,23 @@ test('lib/bgm switches dynamically across multiple festival YouTube tracks and a
     assert.equal(ytCalls[0].op, 'seekTo');
     assert.equal(ytCalls[1].op, 'playVideo');
 
-    // 5. Default Hokkaido Winter Sonata instrumental BGM switches cleanly via loadVideoById('v6qtCmCNbbM', 0)
-    assert.equal(DEFAULT_ISLAND_BGM_TRACK, WINTER_SONATA_BGM_TRACK_ID);
+    // 5. Default Hokkaido Christmas instrumental BGM switches cleanly via loadVideoById('0GJRdRBfGyA', 0)
+    assert.equal(DEFAULT_ISLAND_BGM_TRACK, CHRISTMAS_IS_YOU_BGM_TRACK_ID);
+    assert.equal(CHRISTMAS_IS_YOU_YT_ID, '0GJRdRBfGyA');
+    assert.equal(getRegisteredFestivalBgmTrack(CHRISTMAS_IS_YOU_BGM_TRACK_ID)?.youtubeVideoId, '0GJRdRBfGyA');
+    ytCalls.length = 0;
+    startBgm(DEFAULT_ISLAND_BGM_TRACK);
+    assert.equal(getCurrentBgmTrack(), 'christmas_is_you');
+    assert.ok(
+      ytCalls.some((c) => c.op === 'loadVideoById' && c.videoId === '0GJRdRBfGyA'),
+      `Expected loadVideoById('0GJRdRBfGyA'), got: ${JSON.stringify(ytCalls)}`
+    );
+
+    // 5b. Built-in Winter Sonata instrumental track remains registered and switchable
     assert.equal(WINTER_SONATA_YT_ID, 'v6qtCmCNbbM');
     assert.equal(getRegisteredFestivalBgmTrack(WINTER_SONATA_BGM_TRACK_ID)?.youtubeVideoId, 'v6qtCmCNbbM');
     ytCalls.length = 0;
-    startBgm(DEFAULT_ISLAND_BGM_TRACK);
+    startBgm(WINTER_SONATA_BGM_TRACK_ID);
     assert.equal(getCurrentBgmTrack(), 'winter_sonata');
     assert.ok(
       ytCalls.some((c) => c.op === 'loadVideoById' && c.videoId === 'v6qtCmCNbbM'),
