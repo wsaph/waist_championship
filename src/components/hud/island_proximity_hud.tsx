@@ -52,6 +52,8 @@ export interface BuildIslandContextActionsParams {
   isNearCafe: boolean;
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
+  isNearOnsen?: boolean;
+  isSoakingInOnsen?: boolean;
   isNearOcean: boolean;
   nearbyHouse: NearbyVillageTarget | null;
   currentUserOwnsHouse: boolean;
@@ -62,6 +64,8 @@ export interface BuildIslandContextActionsParams {
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
   onOpenContractBoard?: () => void;
+  onEnterOnsen?: () => void;
+  onOpenOnsenEgg?: () => void;
   onEnterOwnHouse: () => void;
   onVisitFriendHouse: (house: PublicIslandHouse) => void;
   onBuyVacantPlot: (plotIndex: number) => void;
@@ -83,6 +87,8 @@ export function buildIslandContextActions(
     isNearCafe,
     isNearFortune,
     isNearQuestBoard,
+    isNearOnsen,
+    isSoakingInOnsen,
     isNearOcean,
     nearbyHouse,
     currentUserOwnsHouse,
@@ -93,6 +99,8 @@ export function buildIslandContextActions(
     onOpenPetCafe,
     onOpenFortune,
     onOpenContractBoard,
+    onEnterOnsen,
+    onOpenOnsenEgg,
     onEnterOwnHouse,
     onVisitFriendHouse,
     onBuyVacantPlot,
@@ -102,6 +110,10 @@ export function buildIslandContextActions(
   } = params;
 
   const actions: IslandContextAction[] = [];
+
+  if (isSoakingInOnsen) {
+    return actions;
+  }
 
   if (fishingPhase === 'bite') {
     actions.push({
@@ -260,6 +272,28 @@ export function buildIslandContextActions(
     });
   }
 
+  if (isNearOnsen && onEnterOnsen) {
+    actions.push({
+      id: 'onsen_soak',
+      icon: '♨️',
+      label: 'ลงแช่ออนเซ็น',
+      subLabel: 'บ่อน้ำพุร้อน',
+      accent: 'sky',
+      pulse: true,
+      onClick: onEnterOnsen,
+    });
+    if (onOpenOnsenEgg) {
+      actions.push({
+        id: 'onsen_egg',
+        icon: '🥚',
+        label: 'ต้มไข่ออนเซ็น',
+        subLabel: 'รับเหรียญ',
+        accent: 'gold',
+        onClick: onOpenOnsenEgg,
+      });
+    }
+  }
+
   // 4. Ocean Fishing & Seasonal Festival Shore Actions
   if (isNearOcean) {
     actions.push({
@@ -320,6 +354,8 @@ export interface IslandProximityHudProps {
   isNearCafe: boolean;
   isNearFortune: boolean;
   isNearQuestBoard: boolean;
+  isNearOnsen?: boolean;
+  isSoakingInOnsen?: boolean;
   isNearOcean: boolean;
   nearbyHouse?: NearbyVillageTarget | null;
   currentUserOwnsHouse?: boolean;
@@ -337,6 +373,8 @@ export interface IslandProximityHudProps {
   onOpenPetCafe: () => void;
   onOpenFortune: () => void;
   onOpenContractBoard?: () => void;
+  onEnterOnsen?: () => void;
+  onOpenOnsenEgg?: () => void;
   onEnterOwnHouse?: () => void;
   onVisitFriendHouse?: (house: PublicIslandHouse) => void;
   onBuyVacantPlot?: (plotIndex: number) => void;
@@ -359,6 +397,8 @@ export function IslandProximityHud({
   isNearCafe,
   isNearFortune,
   isNearQuestBoard,
+  isNearOnsen = false,
+  isSoakingInOnsen = false,
   isNearOcean,
   nearbyHouse,
   currentUserOwnsHouse = false,
@@ -375,6 +415,8 @@ export function IslandProximityHud({
   onOpenPetCafe,
   onOpenFortune,
   onOpenContractBoard,
+  onEnterOnsen,
+  onOpenOnsenEgg,
   onEnterOwnHouse,
   onVisitFriendHouse,
   onBuyVacantPlot,
@@ -517,7 +559,8 @@ export function IslandProximityHud({
         </div>
       )}
 
-      {/* Center-Bottom Overlay Stack: Fishing Status/Result, & Desktop (PC) Proximity + Chat Bar */}
+      {/* Center-Bottom Overlay Stack: Fishing Status/Result, & Desktop (PC) Proximity + Chat Bar (hidden while OnsenSoakHud owns bottom-center!) */}
+      {!isSoakingInOnsen && (
       <div
         className={`fixed ${
           useTouchGamepadLayout
@@ -572,6 +615,27 @@ export function IslandProximityHud({
               >
                 📋 ดูบอร์ด<span className="hidden sm:inline"> • สัญญาพิเศษ!</span>
               </button>
+            )}
+
+            {isNearOnsen && onEnterOnsen && (
+              <>
+                <button
+                  type="button"
+                  onClick={onEnterOnsen}
+                  className="neo-btn bg-gradient-to-r from-cyan-400 via-teal-300 to-amber-200 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap animate-pulse"
+                >
+                  ♨️ ลงแช่ออนเซ็น!
+                </button>
+                {onOpenOnsenEgg && (
+                  <button
+                    type="button"
+                    onClick={onOpenOnsenEgg}
+                    className="neo-btn bg-gradient-to-r from-amber-300 via-yellow-300 to-orange-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-[11.5px] sm:text-sm px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-full cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap"
+                  >
+                    🥚 ต้มไข่ออนเซ็น
+                  </button>
+                )}
+              </>
             )}
 
             {nearbyHouse && (() => {
@@ -807,6 +871,7 @@ export function IslandProximityHud({
           </div>
         )}
       </div>
+      )}
     </>
   );
 }

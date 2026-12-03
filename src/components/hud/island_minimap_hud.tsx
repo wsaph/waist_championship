@@ -256,7 +256,7 @@ export function IslandMinimapHud({
 
               <div className="flex items-center justify-between px-1 text-[9px] font-bold text-amber-100/75">
                 <span>แตะแผนที่เพื่อเดิน</span>
-                <span>🟡 เรา • 🟠 บ้าน</span>
+                <span>🟡 เรา • 🟢 เพื่อนเดิน</span>
               </div>
             </div>
           )}
@@ -299,7 +299,8 @@ export function IslandMinimapHud({
 
             <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10.5px] font-bold text-amber-100/85">
               <span>🟡 ลูกศร = ตัวเรา</span>
-              <span>🔵 จุด = เพื่อน</span>
+              <span>🟢 วงเขียว = เพื่อนออนไลน์/เดินอยู่</span>
+              <span>🔵 จุดจาง = เพื่อนอื่น</span>
               <span>🟨 บ้านฉัน / 🟧 บ้านเพื่อน</span>
               <span>🔴 วงกระพริบ = กีฬามีห้องรอ</span>
             </div>

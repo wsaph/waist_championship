@@ -77,7 +77,8 @@ export type MiniGameId =
   | 'sumo'
   | 'taekwondo'
   | 'casino'
-  | 'shabu';
+  | 'shabu'
+  | 'partyboard';
 
 export type GameActionId =
   | 'jump'

@@ -10,6 +10,7 @@ import {
   getQualityConfig,
   type QualityMode,
 } from '@/engine/scene/scene_manager';
+import { getSharedSfxAudioContext } from '@/engine/core/audio_manager';
 import {
   getBeltCommandLoadout,
   getBeltSwatchStyle,
@@ -619,11 +620,8 @@ export function TaekwondoPvpArena({
 
   const playSfx = useCallback((kind: 'jump' | 'hit' | 'block' | 'whiff' | 'ult' | 'ko') => {
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getSharedSfxAudioContext();
+      if (!ctx) return;
       const t = ctx.currentTime;
       const tone = (f1: number, f2: number, start: number, dur: number, type: OscillatorType, vol: number) => {
         const osc = ctx.createOscillator();
@@ -654,7 +652,6 @@ export function TaekwondoPvpArena({
       } else {
         tone(260, 160, 0, 0.08, 'triangle', 0.1);
       }
-      setTimeout(() => ctx.close().catch(() => { }), 750);
     } catch {
       // ignore
     }

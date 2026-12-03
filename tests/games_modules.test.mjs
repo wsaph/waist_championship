@@ -148,10 +148,10 @@ const {
   discardOldMaidPairs,
 } = await import('../src/engine/physics/casino_rules.ts');
 
-test('GAME_MODULES registers all 6 competitive & party games with singleSessionLock and unique events', () => {
+test('GAME_MODULES registers all 7 competitive & party games with singleSessionLock and unique events', () => {
   const ids = GAME_MODULES.map((m) => m.definition.id);
-  assert.deepEqual(ids, ['volleyball', 'soccer', 'sumo', 'taekwondo', 'casino', 'shabu']);
-  assert.equal(new Set(ALL_GAME_REALTIME_EVENTS).size, 6);
+  assert.deepEqual(ids, ['volleyball', 'soccer', 'sumo', 'taekwondo', 'casino', 'shabu', 'partyboard']);
+  assert.equal(new Set(ALL_GAME_REALTIME_EVENTS).size, 7);
 
   for (const mod of GAME_MODULES) {
     assert.equal(mod.definition.singleSessionLock, true);
@@ -163,6 +163,7 @@ test('GAME_MODULES registers all 6 competitive & party games with singleSessionL
   assert.equal(getGameModuleById('shabu').definition.proximitySource, 'food_stall');
   assert.equal(getGameModuleById('volleyball').definition.proximitySource, 'own_zone');
   assert.equal(getGameModuleById('soccer').definition.proximitySource, 'own_zone');
+  assert.equal(getGameModuleById('partyboard').definition.proximitySource, 'own_zone');
 });
 
 test('isViewerLockedOutOfActiveMatch locks non-participants out of started matches while allowing active players', () => {
@@ -280,7 +281,7 @@ test('games/casino/modes evaluators resolve Pok Deng, Blackjack, Holdem, and Old
   assert.equal(remaining[0].rank, 9);
 });
 
-test('ensureGameSchemas migrates all 6 game tables and user columns idempotently on SQLite', async () => {
+test('ensureGameSchemas migrates all 7 game tables and user columns idempotently on SQLite', async () => {
   const client = createClient({ url: ':memory:' });
   await client.execute(`
     CREATE TABLE users (
@@ -307,6 +308,7 @@ test('ensureGameSchemas migrates all 6 game tables and user columns idempotently
   const tableNames = tablesRes.rows.map((r) => String(r.name));
   for (const expected of [
     'casino_bank',
+    'partyboard_stats',
     'penalty_matches',
     'penalty_player_stats',
     'sumo_progress',
@@ -321,7 +323,7 @@ test('ensureGameSchemas migrates all 6 game tables and user columns idempotently
   assert.equal(bankRow.rows.length, 1);
 });
 
-test('createIslandGameZonesController mounts 4 3D Sports Plaza zones, updates live status tags without fake actor meshes, and disposes cleanly', () => {
+test('createIslandGameZonesController mounts 5 3D Sports Plaza zones, updates live status tags without fake actor meshes, and disposes cleanly', () => {
   const scene = new THREE.Scene();
   const labelsContainer = makeMockElement('div');
   const liveLobbies = new Map();
@@ -347,8 +349,8 @@ test('createIslandGameZonesController mounts 4 3D Sports Plaza zones, updates li
     openGame: () => { },
   });
 
-  assert.equal(controller.zones.length, 4);
-  assert.equal(labelsContainer.children.length, 4);
+  assert.equal(controller.zones.length, 5);
+  assert.equal(labelsContainer.children.length, 5);
 
   // Verify symmetrical 2×2 Hokkaido Grand Sports Park layout & facing angles
   const vbZone = controller.getZone('volleyball');
@@ -403,7 +405,7 @@ test('createIslandGameZonesController mounts 4 3D Sports Plaza zones, updates li
   );
 
   assert.equal(proximities.soccer, true);
-  assert.equal(labelsContainer.children.length, 4); // 4 zone tags only (no fake looping showcase actor tags)
+  assert.equal(labelsContainer.children.length, 5); // 5 zone tags only (no fake looping showcase actor tags)
   const soccerLiveTag = labelsContainer.children.find((el) =>
     String(el.innerHTML).includes('ฟุตบอล 2:1')
   );

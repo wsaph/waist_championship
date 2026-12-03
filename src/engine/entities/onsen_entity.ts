@@ -3,6 +3,7 @@ import { disposeObject3D } from '@/engine/scene/scene_manager';
 import { setMaterialOutline } from '@/engine/scene/toon_art_system';
 import type { OnsenSceneRigRef } from '@/engine/entities/character_entity';
 import {
+  ONSEN_HERO_SCALE,
   ONSEN_LOWER_WATER_Y,
   ONSEN_UPPER_WATER_Y,
   resolveBathBombDef,
@@ -18,6 +19,7 @@ export interface SoakingCharacterRippleInput {
 
 export interface IslandOnsenController {
   setFormula: (formulaId: OnsenBathBombId) => void;
+  getFormula: () => OnsenBathBombId;
   getSteamBoost: () => number;
   triggerSplash: (
     fromPos: { x: number; y: number; z: number },
@@ -119,7 +121,7 @@ export function createIslandOnsenController(params: {
   garnishRoot.name = 'onsen_bath_bomb_garnish';
   onsenRig.group.add(garnishRoot);
 
-  const scaleFactor = onsenRig.isRingRoad ? 1.0 : 0.36;
+  const scaleFactor = onsenRig.isRingRoad ? ONSEN_HERO_SCALE : 0.36;
 
   // 1A. Extra Golden Yuzu fruits (for 'yuzu' formula)
   const yuzuGarnishGroup = new THREE.Group();
@@ -520,9 +522,9 @@ export function createIslandOnsenController(params: {
     spawnImpactRing(onsenRig.center.x, ONSEN_LOWER_WATER_Y, onsenRig.center.z, 8.2, burstColor);
     if (onsenRig.isRingRoad) {
       onsenRig.group.updateWorldMatrix(true, false);
-      const upperLocal = new THREE.Vector3(-2.4, ONSEN_UPPER_WATER_Y, -2.5);
+      const upperLocal = new THREE.Vector3(-2.4 * ONSEN_HERO_SCALE, ONSEN_UPPER_WATER_Y, -2.5 * ONSEN_HERO_SCALE);
       upperLocal.applyMatrix4(onsenRig.group.matrixWorld);
-      spawnImpactRing(upperLocal.x, ONSEN_UPPER_WATER_Y, upperLocal.z, 4.8, burstColor);
+      spawnImpactRing(upperLocal.x, ONSEN_UPPER_WATER_Y, upperLocal.z, 5.8, burstColor);
     }
     triggerSplash(
       { x: onsenRig.center.x, y: ONSEN_LOWER_WATER_Y, z: onsenRig.center.z + 1.2 },
@@ -701,6 +703,7 @@ export function createIslandOnsenController(params: {
 
   return {
     setFormula,
+    getFormula: () => currentFormulaId,
     getSteamBoost: () => activeSteamBoost,
     triggerSplash,
     triggerYuzuToss,

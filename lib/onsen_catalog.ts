@@ -78,16 +78,25 @@ export interface OnsenEggEvalResult {
 }
 
 export const ONSEN_DAILY_SOAK_REQUIRED_SEC = 20;
-export const ONSEN_DAILY_BASE_COINS = 50;
-export const ONSEN_DAILY_FREEZE_BONUS_COINS = 20;
+export const ONSEN_DAILY_BASE_COINS = 10;
+export const ONSEN_DAILY_FREEZE_BONUS_COINS = 5;
 export const ONSEN_DETOX_TEMPT_RELIEF = 3;
 export const ONSEN_EGG_DAILY_LIMIT = 3;
+export const ONSEN_EGG_FREEZE_BONUS_COINS = 2;
 export const ONSEN_YUZU_DAILY_LIMIT = 3;
-export const ONSEN_YUZU_REWARD_COINS = 5;
+export const ONSEN_YUZU_REWARD_COINS = 2;
 export const ONSEN_BATH_BOMB_DURATION_MS = 15 * 60 * 1000;
 
 export const ONSEN_LOWER_WATER_Y = 0.36;
 export const ONSEN_UPPER_WATER_Y = 1.0;
+/** Enlarged Ring-Road Hero Onsen horizontal multiplier (1.25x radius ≈ 56% larger pool surface area) */
+export const ONSEN_HERO_SCALE = 1.25;
+export const ONSEN_COLLIDER_RADIUS = 11.4;
+/** Local staircase ray angle (rad) from Upper Terrace center (-3.0, -3.125) down into Lower Pool */
+export const ONSEN_STAIR_ANGLE_RAD = 1.28;
+export const ONSEN_STAIR_HALF_WIDTH = 1.45;
+export const ONSEN_STAIR_TOP_R = 3.45;
+export const ONSEN_STAIR_BOTTOM_R = 7.35;
 
 /**
  * 9 curated soaking seats across the 2-Tier Hokkaido Rotenburo Onsen:
@@ -387,7 +396,7 @@ export function resolveOnsenSeatWorld(
       ? resolveOnsenSeatById(seatOrId) ?? ONSEN_SEATS[0]
       : seatOrId;
 
-  const scaleFactor = isRingRoad ? 1.0 : 0.34;
+  const scaleFactor = isRingRoad ? ONSEN_HERO_SCALE : 0.34;
   const lx = seat.localX * scaleFactor;
   const lz = seat.localZ * scaleFactor;
   const lookLx = seat.lookAtX * scaleFactor;
@@ -424,8 +433,189 @@ export function resolveOnsenExitWorld(
 ): { x: number; z: number; facingY: number } {
   return {
     x: onsenCenter.x + (isRingRoad ? 0.4 : 0.2),
-    z: onsenCenter.z + (isRingRoad ? 10.8 : 5.3),
+    z: onsenCenter.z + (isRingRoad ? 12.8 : 5.3),
     facingY: -Math.PI / 2,
+  };
+}
+
+/**
+ * Clamps & resolves a wading player's world (x, z) smoothly across BOTH tiers of the 2-Tier Onsen:
+ * - Wide elliptical Lower Pool (sliding around upper terrace stone wall & lower Capybaras)
+ * - Elevated Upper Terrace Pool (sliding around upper boulders & upper Capybara)
+ * - Seamless 4-step Volcanic Stone Staircase corridor (`ONSEN_STAIR_ANGLE_RAD = 1.28 rad`) allowing
+ *   WASD / Arrow walking continuously up & down between Lower and Upper pools with smooth elevation!
+ */
+export function clampOnsenWadePosition(params: {
+  worldX: number;
+  worldZ: number;
+  tier: OnsenPoolTier;
+  onsenCenter: { x: number; z: number };
+  onsenRotY: number;
+  isRingRoad?: boolean;
+}): {
+  x: number;
+  z: number;
+  tier: OnsenPoolTier;
+  waterSurfaceY: number;
+  stairLift: number;
+  onStairs: boolean;
+} {
+  const { worldX, worldZ, onsenCenter, onsenRotY, isRingRoad = true } = params;
+  let effectiveTier: OnsenPoolTier = isRingRoad ? params.tier : 'lower';
+  const grand = isRingRoad ? ONSEN_HERO_SCALE : 0.34;
+
+  // World -> onsenGroup local space (inverse rotation by -onsenRotY)
+  const cosR = Math.cos(onsenRotY);
+  const sinR = Math.sin(onsenRotY);
+  const dx = worldX - onsenCenter.x;
+  const dz = worldZ - onsenCenter.z;
+  let lx = dx * cosR - dz * sinR;
+  let lz = dx * sinR + dz * cosR;
+
+  let waterSurfaceY = effectiveTier === 'upper' ? ONSEN_UPPER_WATER_Y : ONSEN_LOWER_WATER_Y;
+  let stairLift = 0;
+  let onStairs = false;
+
+  if (isRingRoad) {
+    const ucx = -2.4 * grand; // -3.0
+    const ucz = -2.5 * grand; // -3.125
+    const stairDirX = Math.cos(ONSEN_STAIR_ANGLE_RAD);
+    const stairDirZ = Math.sin(ONSEN_STAIR_ANGLE_RAD);
+
+    const odx = lx - ucx;
+    const odz = lz - ucz;
+    const along = odx * stairDirX + odz * stairDirZ;
+    const signedPerp = -odx * stairDirZ + odz * stairDirX;
+    const absPerp = Math.abs(signedPerp);
+
+    const upperMaxR = 3.65;
+    const terraceSolidR = 7.15;
+    const inStairCorridor =
+      absPerp <= ONSEN_STAIR_HALF_WIDTH &&
+      along >= ONSEN_STAIR_TOP_R - 0.55 &&
+      along <= ONSEN_STAIR_BOTTOM_R + 0.55;
+
+    if (inStairCorridor) {
+      // Smooth continuous climbing/descending along the 4 stone steps!
+      const clampedAlong = Math.max(
+        ONSEN_STAIR_TOP_R - 0.55,
+        Math.min(ONSEN_STAIR_BOTTOM_R + 0.55, along)
+      );
+      const clampedPerp =
+        clampedAlong > upperMaxR && clampedAlong < terraceSolidR
+          ? Math.max(-ONSEN_STAIR_HALF_WIDTH * 0.86, Math.min(ONSEN_STAIR_HALF_WIDTH * 0.86, signedPerp))
+          : signedPerp;
+
+      lx = ucx + stairDirX * clampedAlong - stairDirZ * clampedPerp;
+      lz = ucz + stairDirZ * clampedAlong + stairDirX * clampedPerp;
+
+      const t = Math.max(
+        0,
+        Math.min(
+          1,
+          (ONSEN_STAIR_BOTTOM_R - clampedAlong) / (ONSEN_STAIR_BOTTOM_R - ONSEN_STAIR_TOP_R)
+        )
+      );
+      effectiveTier = t >= 0.52 ? 'upper' : 'lower';
+      waterSurfaceY =
+        ONSEN_LOWER_WATER_Y + t * (ONSEN_UPPER_WATER_Y - ONSEN_LOWER_WATER_Y);
+      onStairs = t > 0.06 && t < 0.94;
+      // Gently rise slightly as you step up the stone stairs out of lower water & back into upper pool!
+      stairLift = Math.sin(t * Math.PI) * 0.26;
+    } else if (effectiveTier === 'upper') {
+      const capyUpper = { cx: -3.5 * grand, cz: -2.8 * grand, r: 1.05 };
+      for (let iter = 0; iter < 2; iter++) {
+        const cx = lx - capyUpper.cx;
+        const cz = lz - capyUpper.cz;
+        const cd = Math.hypot(cx, cz);
+        if (cd < capyUpper.r) {
+          if (cd > 1e-5) {
+            lx = capyUpper.cx + (cx / cd) * capyUpper.r;
+            lz = capyUpper.cz + (cz / cd) * capyUpper.r;
+          } else {
+            lx = capyUpper.cx + capyUpper.r;
+          }
+        }
+        const rx = lx - ucx;
+        const rz = lz - ucz;
+        const dist = Math.hypot(rx, rz);
+        if (dist > upperMaxR && dist > 1e-6) {
+          lx = ucx + (rx / dist) * upperMaxR;
+          lz = ucz + (rz / dist) * upperMaxR;
+        }
+      }
+      waterSurfaceY = ONSEN_UPPER_WATER_Y;
+    } else {
+      const innerRx = 6.8 * grand; // 8.5u
+      const innerRz = 6.15 * grand; // 7.68u
+      const obstacles: Array<{ cx: number; cz: number; r: number }> = [
+        // Upper terrace stone base + waterfall cascade apron
+        { cx: ucx, cz: ucz, r: terraceSolidR },
+        // Lower pool soaking capybaras (clear of the stone staircase!)
+        { cx: 3.0 * grand, cz: -1.2 * grand, r: 1.15 },
+        { cx: -3.8 * grand, cz: 2.8 * grand, r: 1.15 },
+      ];
+
+      for (let iter = 0; iter < 2; iter++) {
+        for (let oi = 0; oi < obstacles.length; oi++) {
+          const ob = obstacles[oi];
+          const ox = lx - ob.cx;
+          const oz = lz - ob.cz;
+          const d = Math.hypot(ox, oz);
+          if (d < ob.r) {
+            if (d > 1e-5) {
+              lx = ob.cx + (ox / d) * ob.r;
+              lz = ob.cz + (oz / d) * ob.r;
+            } else {
+              lx = ob.cx + ob.r;
+            }
+          }
+        }
+        const norm = Math.hypot(lx / innerRx, lz / innerRz);
+        if (norm > 1.0 && norm > 1e-6) {
+          lx /= norm;
+          lz /= norm;
+        }
+      }
+      waterSurfaceY = ONSEN_LOWER_WATER_Y;
+    }
+  } else {
+    const innerRx = 2.1;
+    const innerRz = 1.8;
+    const obstacles: Array<{ cx: number; cz: number; r: number }> = [
+      { cx: -0.78, cz: -0.12, r: 0.72 },
+      { cx: 0.58, cz: -0.32, r: 0.72 },
+    ];
+    for (let iter = 0; iter < 2; iter++) {
+      for (let oi = 0; oi < obstacles.length; oi++) {
+        const ob = obstacles[oi];
+        const ox = lx - ob.cx;
+        const oz = lz - ob.cz;
+        const d = Math.hypot(ox, oz);
+        if (d < ob.r) {
+          lx = ob.cx + (d > 1e-5 ? (ox / d) * ob.r : ob.r);
+          lz = ob.cz + (d > 1e-5 ? (oz / d) * ob.r : 0);
+        }
+      }
+      const norm = Math.hypot(lx / innerRx, lz / innerRz);
+      if (norm > 1.0 && norm > 1e-6) {
+        lx /= norm;
+        lz /= norm;
+      }
+    }
+    waterSurfaceY = ONSEN_LOWER_WATER_Y;
+  }
+
+  // Local -> world space (rotation by +onsenRotY)
+  const outX = onsenCenter.x + lx * cosR + lz * sinR;
+  const outZ = onsenCenter.z - lx * sinR + lz * cosR;
+  return {
+    x: outX,
+    z: outZ,
+    tier: effectiveTier,
+    waterSurfaceY,
+    stairLift,
+    onStairs,
   };
 }
 
@@ -463,9 +653,9 @@ export function evaluateOnsenEggBoil(
       icon: '🥚',
       titleTh: 'ไข่ดิบเหลวไปนิด!',
       descTh: 'ยกขึ้นไวไปหน่อย ไข่ขาวยังไม่ทันเซ็ตตัวเลย รอให้อุ่นขึ้นอีกนิดนะ',
-      baseCoins: 5,
+      baseCoins: 1,
       freezeBonus: 0,
-      totalCoins: 5,
+      totalCoins: 1,
       tempC,
       badgeClass: 'bg-sky-500/20 text-sky-200 border-sky-400/60',
     };
@@ -476,15 +666,15 @@ export function evaluateOnsenEggBoil(
       icon: '🍳',
       titleTh: 'ไข่ลวกนุ่มละมุน!',
       descTh: 'เกือบเป๊ะแล้ว! ไข่แดงเริ่มข้นหอม กินกับโชยุกำลังดี',
-      baseCoins: 18,
+      baseCoins: 3,
       freezeBonus: 0,
-      totalCoins: 18,
+      totalCoins: 3,
       tempC,
       badgeClass: 'bg-amber-500/20 text-amber-200 border-amber-400/60',
     };
   }
   if (tempC <= 72.5) {
-    const freezeBonus = isFreezingBonus ? 10 : 0;
+    const freezeBonus = isFreezingBonus ? ONSEN_EGG_FREEZE_BONUS_COINS : 0;
     return {
       grade: 'perfect',
       icon: '🥇',
@@ -492,9 +682,9 @@ export function evaluateOnsenEggBoil(
       descTh: isFreezingBonus
         ? 'เป๊ะระดับเชฟฮอกไกโด! ไข่ขาวนุ่มเด้ง ไข่แดงเยิ้มครีมมี่ + โบนัสอากาศติดลบ!'
         : 'เป๊ะระดับเชฟฮอกไกโด! ไข่ขาวนุ่มเด้ง ไข่แดงเยิ้มครีมมี่สุดฟิน!',
-      baseCoins: 40,
+      baseCoins: 6,
       freezeBonus,
-      totalCoins: 40 + freezeBonus,
+      totalCoins: 6 + freezeBonus,
       tempC,
       badgeClass: 'bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 border-white',
     };
@@ -505,9 +695,9 @@ export function evaluateOnsenEggBoil(
       icon: '🥚',
       titleTh: 'ไข่ต้มเกือบสุกแข็ง!',
       descTh: 'แช่เพลินไปนิด ไข่แดงเริ่มสุกแน่นแล้ว แต่ยังอร่อยโปรตีนเน้นๆ!',
-      baseCoins: 18,
+      baseCoins: 3,
       freezeBonus: 0,
-      totalCoins: 18,
+      totalCoins: 3,
       tempC,
       badgeClass: 'bg-orange-500/20 text-orange-200 border-orange-400/60',
     };
@@ -517,9 +707,9 @@ export function evaluateOnsenEggBoil(
     icon: '🪨',
     titleTh: 'ไข่สุกแข็งโป๊ก!',
     descTh: 'ร้อนจัดเกินไปจนกลายเป็นไข่ต้มปาหัวแตกแล้ว ฮ่าๆ ลองจับจังหวะใหม่นะ!',
-    baseCoins: 5,
+    baseCoins: 1,
     freezeBonus: 0,
-    totalCoins: 5,
+    totalCoins: 1,
     tempC,
     badgeClass: 'bg-rose-500/20 text-rose-200 border-rose-400/60',
   };

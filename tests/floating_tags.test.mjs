@@ -281,12 +281,13 @@ test('Landmark, sports zone, and vacant house tags use short concise labels with
     );
 
     const sportTags = labelsContainer.children.slice(5);
-    assert.equal(sportTags.length, 4);
+    assert.equal(sportTags.length, 5);
     const sportHtmls = sportTags.map((t) => t.innerHTML);
     assert.ok(sportHtmls.some((h) => h.includes('🏐 วอลเลย์บอล')));
     assert.ok(sportHtmls.some((h) => h.includes('⚽ ฟุตบอล 3v3')));
     assert.ok(sportHtmls.some((h) => h.includes('🏯 ซูโม่')));
     assert.ok(sportHtmls.some((h) => h.includes('🥋 เทควันโด')));
+    assert.ok(sportHtmls.some((h) => h.includes('🎲 บอร์ดปาร์ตี้')));
     for (const h of sportHtmls) {
       assert.ok(!h.includes('('), `Sport idle tag should not contain parenthetical text: ${h}`);
       assert.ok(h.includes('player-tag-pill'), `Sport tag should use player-tag-pill: ${h}`);

@@ -41,6 +41,9 @@ export interface MinimapPlayerDot {
   colorHex: string;
   isMe: boolean;
   isWalking?: boolean;
+  isOnline?: boolean;
+  name?: string;
+  emoji?: string;
 }
 
 export interface MinimapFrameData {
@@ -294,23 +297,165 @@ export function renderIslandMinimap(
     ctx.stroke();
   }
 
-  // 8. Other Players
+  // 8. Other Players (draw offline/idle first, then online/walking friends prominently on top)
   let meDot: MinimapPlayerDot | null = null;
+  const idleFriends: MinimapPlayerDot[] = [];
+  const activeFriends: MinimapPlayerDot[] = [];
   for (let i = 0; i < players.length; i++) {
     const p = players[i];
     if (p.isMe) {
       meDot = p;
       continue;
     }
+    if (p.isWalking || p.isOnline) {
+      activeFriends.push(p);
+    } else {
+      idleFriends.push(p);
+    }
+  }
+
+  const drawFriendNamePill = (
+    px: number,
+    py: number,
+    label: string,
+    isActive: boolean,
+    compact: boolean
+  ) => {
+    const shortLabel = label.length > 9 ? `${label.slice(0, 8)}…` : label;
+    ctx.font = compact ? '700 8.5px sans-serif' : '700 9.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    const metrics = ctx.measureText(shortLabel);
+    const pillW = Math.min(compact ? 64 : 84, (metrics?.width || 32) + 8);
+    const pillH = compact ? 11.5 : 13;
+    const clampedX = Math.max(pillW * 0.5 + 3, Math.min(width - pillW * 0.5 - 3, px));
+    const pillTop = Math.max(2, py - (compact ? 7 : 10) - pillH);
+
+    drawRoundedRectPath(ctx, clampedX - pillW * 0.5, pillTop, pillW, pillH, 4);
+    ctx.fillStyle = isActive ? 'rgba(6, 78, 59, 0.9)' : 'rgba(15, 23, 42, 0.72)';
+    ctx.fill();
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = isActive ? 'rgba(52, 211, 153, 0.9)' : 'rgba(148, 163, 184, 0.45)';
+    ctx.stroke();
+
+    ctx.fillStyle = isActive ? '#ecfdf5' : '#e2e8f0';
+    ctx.fillText(shortLabel, clampedX, pillTop + pillH - 1.5);
+  };
+
+  // Track placed label boxes to prevent messy pile-ups when players cluster
+  const placedLabels: Array<{ x: number; y: number }> = [];
+  const canPlaceLabel = (x: number, y: number, minDx: number, minDy: number) => {
+    for (let i = 0; i < placedLabels.length; i++) {
+      if (Math.abs(placedLabels[i].x - x) < minDx && Math.abs(placedLabels[i].y - y) < minDy) {
+        return false;
+      }
+    }
+    placedLabels.push({ x, y });
+    return true;
+  };
+
+  // 8a. Idle / offline friends (subtle dots, emoji+label when expanded)
+  for (let i = 0; i < idleFriends.length; i++) {
+    const p = idleFriends[i];
     const px = toX(p.x);
     const py = toY(p.z);
+    const dotR = showLabels ? 5.2 : 2.5;
+    ctx.save();
+    ctx.globalAlpha = showLabels ? 0.78 : 0.65;
     ctx.beginPath();
-    ctx.arc(px, py, showLabels ? 4.2 : 2.7, 0, Math.PI * 2);
+    ctx.arc(px, py, dotR, 0, Math.PI * 2);
     ctx.fillStyle = p.colorHex || '#38bdf8';
     ctx.fill();
-    ctx.lineWidth = 1.1;
+    ctx.lineWidth = 1;
     ctx.strokeStyle = '#0f172a';
     ctx.stroke();
+    if (showLabels && p.emoji) {
+      ctx.font = '9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.emoji, px, py + 0.5);
+    }
+    ctx.restore();
+
+    if (showLabels && p.name && canPlaceLabel(px, py, 44, 15)) {
+      drawFriendNamePill(px, py, p.name, false, false);
+    }
+  }
+
+  // 8b. Online & actively walking friends (live green radar halo, direction pointer, avatar & name!)
+  const walkRipplePhase = (elapsedSec * 1.5) % 1;
+  let compactWalkingLabelsDrawn = 0;
+  for (let i = 0; i < activeFriends.length; i++) {
+    const p = activeFriends[i];
+    const px = toX(p.x);
+    const py = toY(p.z);
+    const dotR = showLabels ? 7.0 : 3.5;
+
+    // Animated expanding walking ripple OR steady online green halo
+    if (p.isWalking) {
+      const rippleR = dotR + 1.5 + walkRipplePhase * (showLabels ? 11 : 6.5);
+      const rippleAlpha = Math.max(0.08, 0.92 * (1 - walkRipplePhase));
+      ctx.beginPath();
+      ctx.arc(px, py, rippleR, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(16, 185, 129, ${rippleAlpha.toFixed(2)})`;
+      ctx.lineWidth = showLabels ? 2 : 1.5;
+      ctx.stroke();
+
+      // Tiny heading pointer showing which direction the friend is walking
+      const headingAngle = Math.atan2(-Math.sin(p.rotY), Math.cos(p.rotY));
+      const tipDist = dotR + (showLabels ? 5.2 : 3.6);
+      const wingDist = dotR + (showLabels ? 0.5 : 0.2);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(headingAngle);
+      ctx.beginPath();
+      ctx.moveTo(tipDist, 0);
+      ctx.lineTo(wingDist, -2.5);
+      ctx.lineTo(wingDist, 2.5);
+      ctx.closePath();
+      ctx.fillStyle = '#34d399';
+      ctx.fill();
+      ctx.strokeStyle = '#064e3b';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.arc(px, py, dotR + (showLabels ? 2.4 : 1.6), 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+      ctx.lineWidth = showLabels ? 1.8 : 1.3;
+      ctx.stroke();
+    }
+
+    // Main bright friend badge
+    ctx.beginPath();
+    ctx.arc(px, py, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = p.colorHex || '#38bdf8';
+    ctx.fill();
+    ctx.lineWidth = showLabels ? 1.8 : 1.3;
+    ctx.strokeStyle = '#ecfdf5';
+    ctx.stroke();
+
+    if (showLabels && p.emoji) {
+      ctx.font = '10.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.emoji, px, py + 0.5);
+    }
+
+    // Name pill: always on expanded map; also on compact minimap for actively walking friends (up to 4)
+    if (showLabels) {
+      const label = p.name ? (p.isWalking ? `🚶 ${p.name}` : p.name) : p.emoji || '';
+      if (label && canPlaceLabel(px, py, 46, 15)) {
+        drawFriendNamePill(px, py, label, true, false);
+      }
+    } else if (p.isWalking && compactWalkingLabelsDrawn < 4) {
+      const compactLabel = `${p.emoji ? `${p.emoji} ` : ''}${p.name || ''}`.trim();
+      if (compactLabel && canPlaceLabel(px, py, 42, 13)) {
+        drawFriendNamePill(px, py, compactLabel, true, true);
+        compactWalkingLabelsDrawn++;
+      }
+    }
   }
 
   // 9. Current Player Golden Arrow + Subtle Camera View Cone

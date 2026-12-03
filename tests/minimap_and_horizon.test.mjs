@@ -20,11 +20,14 @@ const {
 
 function createMockCanvas2dContext() {
   let drawOps = 0;
+  const drawnTexts = [];
   const grad = { addColorStop() {} };
   return {
     get drawOps() {
       return drawOps;
     },
+    drawnTexts,
+    globalAlpha: 1,
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 1,
@@ -46,7 +49,10 @@ function createMockCanvas2dContext() {
     restore() {},
     translate() {},
     rotate() {},
-    fillText() { drawOps++; },
+    fillText(txt) {
+      drawOps++;
+      drawnTexts.push(String(txt ?? ''));
+    },
     measureText(txt) { return { width: String(txt || '').length * 6 }; },
     createLinearGradient() { return grad; },
   };
@@ -81,8 +87,10 @@ test('renderIslandMinimap renders compact and expanded labeled map cleanly in he
     trackRect: { minX: -24, maxX: 24, minZ: -8.5, maxZ: 8.5 },
     cameraYawRad: 0.4,
     players: [
-      { id: 1, x: 0, z: 12, rotY: 0.5, colorHex: '#facc15', isMe: true, isWalking: true },
-      { id: 2, x: -20, z: -25, rotY: 1.2, colorHex: '#38bdf8', isMe: false },
+      { id: 1, x: 0, z: 12, rotY: 0.5, colorHex: '#facc15', isMe: true, isOnline: true, isWalking: true, name: 'Me', emoji: '🐰' },
+      { id: 2, x: -20, z: -25, rotY: 1.2, colorHex: '#38bdf8', isMe: false, isOnline: true, isWalking: true, name: 'มีนา', emoji: '🦊' },
+      { id: 3, x: 24, z: 18, rotY: 0, colorHex: '#a855f7', isMe: false, isOnline: true, isWalking: false, name: 'ไคโตะ', emoji: '🐻' },
+      { id: 4, x: -45, z: 22, rotY: 0, colorHex: '#94a3b8', isMe: false, isOnline: false, isWalking: false, name: 'ออฟไลน์', emoji: '🐼' },
     ],
     houses: [
       { userId: 1, plotIndex: 0, x: -2, z: -38, isOwned: true, isMine: true, tier: 2, ownerName: 'Me' },
@@ -102,12 +110,24 @@ test('renderIslandMinimap renders compact and expanded labeled map cleanly in he
     renderIslandMinimap(compactCtx, 192, 136, sampleData, { showLabels: false })
   );
   assert.ok(compactCtx.drawOps > 25);
+  assert.ok(
+    compactCtx.drawnTexts.some((t) => t.includes('มีนา')),
+    'Compact minimap should show name pill for actively walking friend'
+  );
+  assert.ok(
+    !compactCtx.drawnTexts.some((t) => t.includes('ออฟไลน์')),
+    'Compact minimap should keep offline friends clean without name clutter'
+  );
 
   const expandedCtx = createMockCanvas2dContext();
   assert.doesNotThrow(() =>
     renderIslandMinimap(expandedCtx, 520, 368, sampleData, { showLabels: true })
   );
   assert.ok(expandedCtx.drawOps > compactCtx.drawOps);
+  assert.ok(expandedCtx.drawnTexts.some((t) => t.includes('🦊')));
+  assert.ok(expandedCtx.drawnTexts.some((t) => t.includes('🚶 มีนา')));
+  assert.ok(expandedCtx.drawnTexts.some((t) => t.includes('ไคโตะ')));
+  assert.ok(expandedCtx.drawnTexts.some((t) => t.includes('ออฟไลน์')));
 });
 
 test('Distant Hokkaido Mountain Ring uses exactly 2 draw-call meshes, disables outlines/collisions, stays inside ocean span, and disposes cleanly', () => {

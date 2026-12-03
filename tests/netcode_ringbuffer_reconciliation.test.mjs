@@ -714,3 +714,59 @@ test('Static Audit: Soccer, Sumo, Taekwondo PvP, and Shabu Co-op include simTime
   assert.ok(shabuSrc.includes('stepWithFixedSubsteps'), 'ShabuCoopModal must replay Guest reconciliation with fixed sub-steps');
   assert.ok(shabuSrc.includes('st: Math.round(hostSimSec * 1000)'), 'ShabuCoopModal must stamp simTimeMs (st) on Host snapshots');
 });
+
+test('Static Audit (Phase 3): Shared singleton WebAudio SFX, zero-reflow Soccer GPU HUD + single-rAF, and Sumo Three.js camera shake', () => {
+  // 1) Pure TypeScript shared AudioContext helper
+  const audioMgrSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/engine/core/audio_manager.ts'),
+    'utf8'
+  );
+  assert.ok(
+    audioMgrSrc.includes('export function getSharedSfxAudioContext'),
+    'audio_manager.ts must export getSharedSfxAudioContext'
+  );
+  assert.ok(
+    !/from\s+['"]react['"]/.test(audioMgrSrc),
+    'audio_manager.ts must remain 100% pure TypeScript'
+  );
+
+  // 2) No per-SFX new AudioContext() allocations in Sumo or Taekwondo modals
+  for (const rel of [
+    'games/sumo/SumoArenaModal.tsx',
+    'games/taekwondo/TaekwondoPvpArena.tsx',
+    'games/taekwondo/TaekwondoModal.tsx',
+  ]) {
+    const code = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.ok(
+      code.includes('getSharedSfxAudioContext'),
+      `${rel} must use shared singleton getSharedSfxAudioContext()`
+    );
+    assert.ok(
+      !/new\s+(AudioCtx|AudioContext)\s*\(/.test(code),
+      `${rel} must never allocate a fresh AudioContext per sound effect`
+    );
+  }
+
+  // 3) Sumo uses Three.js cameraShakeRef instead of React setShake
+  const sumoSrc = fs.readFileSync(path.join(repoRoot, 'games/sumo/SumoArenaModal.tsx'), 'utf8');
+  assert.ok(sumoSrc.includes('cameraShakeRef'), 'SumoArenaModal must damp shake inside Three.js camera');
+  assert.ok(!sumoSrc.includes('setShake('), 'SumoArenaModal must not trigger React re-renders for hit shake');
+
+  // 4) Soccer 3v3 uses cached viewport dims, GPU translate3d badges, camera.updateMatrixWorld(), and single-rAF external driver
+  const pitchSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/engine/entities/soccer_pitch_entity.ts'),
+    'utf8'
+  );
+  assert.ok(pitchSrc.includes('translate3d('), 'soccer_pitch_entity.ts must position player HUD tags with GPU translate3d');
+  assert.ok(!pitchSrc.includes('vis.hudEl.style.left'), 'soccer_pitch_entity.ts must not mutate hudEl.style.left per frame');
+  assert.ok(!pitchSrc.includes('vis.hudEl.style.top'), 'soccer_pitch_entity.ts must not mutate hudEl.style.top per frame');
+  assert.ok(pitchSrc.includes('camera.updateMatrixWorld()'), 'soccer_pitch_entity.ts must update camera matrix before projecting HUD badges');
+  assert.ok(pitchSrc.includes('driveExternalLoop'), 'soccer_pitch_entity.ts must support single-rAF driveExternalLoop');
+
+  const soccerSrc = fs.readFileSync(
+    path.join(repoRoot, 'games/soccer/SoccerArenaModal.tsx'),
+    'utf8'
+  );
+  assert.ok(soccerSrc.includes('driveExternalLoop: true'), 'SoccerArenaModal must drive Football 3v3 scene on a single unified rAF loop');
+  assert.ok(soccerSrc.includes('sceneCtrl.renderFrame(dt)'), 'SoccerArenaModal must invoke sceneCtrl.renderFrame(dt) synchronously in step3v3Tick');
+});

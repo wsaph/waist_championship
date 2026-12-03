@@ -10,7 +10,8 @@ export type GameId =
   | 'sumo'
   | 'taekwondo'
   | 'casino'
-  | 'shabu';
+  | 'shabu'
+  | 'partyboard';
 
 export interface GamePlayerSummary {
   id: number;
@@ -96,7 +97,7 @@ export interface GameIslandZoneContext {
   islandD: number;
   sportsPlazaX: number;
   sportsPlazaBackX?: number;
-  zoneOverrides?: Partial<Record<'volleyball' | 'soccer' | 'sumo' | 'taekwondo', SportsZonePlacementOverride>>;
+  zoneOverrides?: Partial<Record<'volleyball' | 'soccer' | 'sumo' | 'taekwondo' | 'partyboard', SportsZonePlacementOverride>>;
   getPlayers: () => GamePlayerSummary[];
   getLiveLobby: (gameId: GameId) => GameLobbyBroadcastInfo | null;
   getWalkingSpectatorId: () => number | null;

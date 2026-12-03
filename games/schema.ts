@@ -5,6 +5,7 @@ import { ensureSumoSchema } from './sumo/schema';
 import { ensureTaekwondoSchema } from './taekwondo/schema';
 import { ensureCasinoSchema } from './casino/schema';
 import { ensureShabuSchema } from './shabu/schema';
+import { ensurePartyBoardSchema } from './partyboard/schema';
 
 /**
  * Runs idempotent DB migrations for every registered competitive/party game module.
@@ -20,4 +21,5 @@ export async function ensureGameSchemas(
   await ensureTaekwondoSchema(client, safeAlter);
   await ensureCasinoSchema(client, safeAlter);
   await ensureShabuSchema(client, safeAlter);
+  await ensurePartyBoardSchema(client, safeAlter);
 }

@@ -13,6 +13,8 @@ const VOLLEYBALL_WIN_BONUS = 5;
 const VOLLEYBALL_DAILY_WIN_CAP = 3;
 const SHABU_DAILY_GP_CAP = 20;
 const SHABU_MAX_GP_PER_GAME = 15;
+const PARTYBOARD_DAILY_GP_CAP = 25;
+const PARTYBOARD_MAX_GP_PER_GAME = 10;
 
 function getBangkokDateKey() {
   const bkk = new Date(Date.now() + 7 * 3600 * 1000);
@@ -265,6 +267,46 @@ export async function POST(req: Request) {
         earnedToday: nextEarnedToday,
         dailyCap: SHABU_DAILY_GP_CAP,
         capReached: nextEarnedToday >= SHABU_DAILY_GP_CAP,
+      });
+    }
+
+    if (type === 'partyboard_finish') {
+      const bkkToday = getBangkokDateKey();
+      const prevDate = String(user.partyboard_gp_date || '');
+      const prevEarned =
+        prevDate === bkkToday ? Number(user.partyboard_gp_earned_today ?? 0) : 0;
+      const requestedGp = Math.max(
+        0,
+        Math.min(PARTYBOARD_MAX_GP_PER_GAME, Math.round(Number(score || 0)))
+      );
+      const remainingCap = Math.max(0, PARTYBOARD_DAILY_GP_CAP - prevEarned);
+      const earned = Math.min(requestedGp, remainingCap);
+
+      if (earned <= 0) {
+        return NextResponse.json({
+          success: true,
+          earned: 0,
+          points: currentPoints,
+          earnedToday: prevEarned,
+          dailyCap: PARTYBOARD_DAILY_GP_CAP,
+          capReached: remainingCap <= 0,
+        });
+      }
+
+      const nextEarnedToday = prevEarned + earned;
+      const nextPoints = currentPoints + earned;
+      await turso.execute({
+        sql: 'UPDATE users SET points = ?, partyboard_gp_date = ?, partyboard_gp_earned_today = ? WHERE id = ?',
+        args: [nextPoints, bkkToday, nextEarnedToday, uid],
+      });
+
+      return NextResponse.json({
+        success: true,
+        earned,
+        points: nextPoints,
+        earnedToday: nextEarnedToday,
+        dailyCap: PARTYBOARD_DAILY_GP_CAP,
+        capReached: nextEarnedToday >= PARTYBOARD_DAILY_GP_CAP,
       });
     }
 

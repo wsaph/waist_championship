@@ -182,6 +182,13 @@ interface PitchPlayerVisual {
   chargeWrapEl: HTMLDivElement;
   chargeFillEl: HTMLDivElement;
   baseDisplayName: string;
+  lastOpacity: string;
+  lastCallForPass: boolean;
+  lastStaminaVisible: boolean;
+  lastStaminaPct: number;
+  lastStaminaDanger: boolean;
+  lastChargeVisible: boolean;
+  lastChargePct: number;
 }
 
 function attachTeamKitAndHeadband(
@@ -442,9 +449,9 @@ async function buildSlotVisual(
 
   // Projected HTML HUD (Call-for-Pass Bubble + Name Badge + Stamina + Shot Charge)
   const hudEl = document.createElement('div');
-  hudEl.className = 'absolute -translate-x-1/2 pointer-events-none flex flex-col items-center gap-0.5';
-  hudEl.style.left = '-999px';
-  hudEl.style.top = '-999px';
+  hudEl.className = 'absolute left-0 top-0 pointer-events-none flex flex-col items-center gap-0.5';
+  hudEl.style.willChange = 'transform';
+  hudEl.style.transform = 'translate3d(-999px, -999px, 0)';
 
   const callBadgeEl = document.createElement('div');
   callBadgeEl.className =
@@ -509,6 +516,13 @@ async function buildSlotVisual(
     chargeWrapEl,
     chargeFillEl,
     baseDisplayName,
+    lastOpacity: '',
+    lastCallForPass: false,
+    lastStaminaVisible: isMe,
+    lastStaminaPct: 100,
+    lastStaminaDanger: false,
+    lastChargeVisible: false,
+    lastChargePct: 0,
   };
 }
 
@@ -542,6 +556,7 @@ export interface RenderPitchSnapshot {
 
 export interface Football3v3SceneController {
   pushRenderState: (snap: RenderPitchSnapshot) => void;
+  renderFrame: (dt: number) => void;
   triggerGoalFx: (scoringTeam: FootballTeam) => void;
   setMuted: (muted: boolean) => void;
   dispose: () => void;
@@ -554,6 +569,7 @@ export function createFootball3v3StadiumScene(opts: {
   entities: FootballPlayerEntity[];
   slotAvatars?: Partial<Record<FootballSlotId, FootballAvatarProfile>>;
   muted?: boolean;
+  driveExternalLoop?: boolean;
 }): Football3v3SceneController {
   const { container, hudOverlay } = opts;
   container.innerHTML = '';
@@ -565,6 +581,8 @@ export function createFootball3v3StadiumScene(opts: {
 
   const initW = container.clientWidth || window.innerWidth;
   const initH = container.clientHeight || window.innerHeight;
+  let viewW = initW;
+  let viewH = initH;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0ea5e9);
@@ -888,14 +906,12 @@ export function createFootball3v3StadiumScene(opts: {
   let goalNetRippleTeam: FootballTeam | null = null;
 
   const projVec = new THREE.Vector3();
-  const clock = new THREE.Clock();
   let elapsed = 0;
   let rafId = 0;
 
-  const animate = () => {
+  const renderFrame = (rawDt: number) => {
     if (disposed) return;
-    rafId = requestAnimationFrame(animate);
-    const dt = Math.min(0.05, clock.getDelta());
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
     elapsed += dt;
 
     const cAmp = goalCelebrationBoost > 0.05 ? 0.25 : 0.04;
@@ -950,28 +966,28 @@ export function createFootball3v3StadiumScene(opts: {
         });
       }
 
-      // Smooth Broadcast Camera Follow
+      // Frame-rate-independent Smooth Broadcast Camera Follow (identical feel on 60Hz & 120Hz!)
       const desiredCamX = Math.max(
         -camMaxTrackX,
         Math.min(camMaxTrackX, latestSnap.ballX * 0.62)
       );
       const desiredCamZ = camOffsetZ + Math.max(-2.2, Math.min(2.6, latestSnap.ballZ * 0.22));
-      camera.position.x = THREE.MathUtils.lerp(camera.position.x, desiredCamX, 0.085);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, camHeightY, 0.08);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, desiredCamZ, 0.085);
+      const camPosT = 1 - Math.exp(-5.4 * dt);
+      const camLookT = 1 - Math.exp(-6.9 * dt);
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, desiredCamX, camPosT);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, camHeightY, camPosT);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, desiredCamZ, camPosT);
 
-      camCurrentLook.x = THREE.MathUtils.lerp(camCurrentLook.x, desiredCamX * 0.92, 0.11);
+      camCurrentLook.x = THREE.MathUtils.lerp(camCurrentLook.x, desiredCamX * 0.92, camLookT);
       camCurrentLook.z = THREE.MathUtils.lerp(
         camCurrentLook.z,
         Math.max(-3.5, Math.min(3.5, latestSnap.ballZ * 0.28)),
-        0.1
+        camLookT
       );
       camera.lookAt(camCurrentLook);
+      camera.updateMatrixWorld();
 
-      const cw = container.clientWidth || window.innerWidth;
-      const ch = container.clientHeight || window.innerHeight;
-
-      // Update all 6 Players + Glowing Rings + Projected HUD!
+      // Update all 6 Players + Glowing Rings + Zero-Reflow GPU Projected HUD!
       for (const pf of latestSnap.players) {
         const vis = visualsById.get(pf.id);
         if (!vis) continue;
@@ -1026,48 +1042,91 @@ export function createFootball3v3StadiumScene(opts: {
           vis.nameBadgeEl.textContent = expectedLabel;
         }
 
-        if (pf.callForPass) {
-          vis.callBadgeEl.classList.remove('hidden');
-        } else {
-          vis.callBadgeEl.classList.add('hidden');
+        if (vis.lastCallForPass !== pf.callForPass) {
+          vis.lastCallForPass = pf.callForPass;
+          if (pf.callForPass) {
+            vis.callBadgeEl.classList.remove('hidden');
+          } else {
+            vis.callBadgeEl.classList.add('hidden');
+          }
         }
 
         projVec.set(pf.x, 2.25, pf.z);
         projVec.project(camera);
         if (projVec.z < 1) {
-          const sx = (projVec.x * 0.5 + 0.5) * cw;
-          const sy = (-projVec.y * 0.5 + 0.5) * ch;
-          vis.hudEl.style.left = `${sx.toFixed(1)}px`;
-          vis.hudEl.style.top = `${sy.toFixed(1)}px`;
-          vis.hudEl.style.opacity = isMe ? '1' : isHuman ? '0.88' : '0.68';
-        } else {
+          const sx = (projVec.x * 0.5 + 0.5) * viewW;
+          const sy = (-projVec.y * 0.5 + 0.5) * viewH;
+          vis.hudEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translateX(-50%)`;
+          const nextOpacity = isMe ? '1' : isHuman ? '0.88' : '0.68';
+          if (vis.lastOpacity !== nextOpacity) {
+            vis.lastOpacity = nextOpacity;
+            vis.hudEl.style.opacity = nextOpacity;
+          }
+        } else if (vis.lastOpacity !== '0') {
+          vis.lastOpacity = '0';
           vis.hudEl.style.opacity = '0';
         }
 
-        vis.staminaTrackEl.style.display = isMe ? 'block' : 'none';
+        if (vis.lastStaminaVisible !== isMe) {
+          vis.lastStaminaVisible = isMe;
+          vis.staminaTrackEl.style.display = isMe ? 'block' : 'none';
+        }
         if (isMe) {
-          vis.staminaFillEl.style.width = `${Math.round(pf.stamina)}%`;
-          vis.staminaFillEl.className =
-            pf.stamina < 25 ? 'h-full bg-orange-400' : 'h-full bg-cyan-400';
+          const stamPct = Math.round(pf.stamina);
+          if (vis.lastStaminaPct !== stamPct) {
+            vis.lastStaminaPct = stamPct;
+            vis.staminaFillEl.style.width = `${stamPct}%`;
+          }
+          const isDanger = pf.stamina < 25;
+          if (vis.lastStaminaDanger !== isDanger) {
+            vis.lastStaminaDanger = isDanger;
+            vis.staminaFillEl.className = isDanger
+              ? 'h-full bg-orange-400'
+              : 'h-full bg-cyan-400';
+          }
         }
 
-        if ((isMe || isHuman) && pf.shootCharge > 2) {
-          vis.chargeWrapEl.classList.remove('hidden');
-          vis.chargeFillEl.style.width = `${Math.min(100, Math.round(pf.shootCharge))}%`;
-        } else {
-          vis.chargeWrapEl.classList.add('hidden');
+        const showCharge = (isMe || isHuman) && pf.shootCharge > 2;
+        if (vis.lastChargeVisible !== showCharge) {
+          vis.lastChargeVisible = showCharge;
+          if (showCharge) {
+            vis.chargeWrapEl.classList.remove('hidden');
+          } else {
+            vis.chargeWrapEl.classList.add('hidden');
+          }
+        }
+        if (showCharge) {
+          const chargePct = Math.min(100, Math.round(pf.shootCharge));
+          if (vis.lastChargePct !== chargePct) {
+            vis.lastChargePct = chargePct;
+            vis.chargeFillEl.style.width = `${chargePct}%`;
+          }
         }
       }
     }
 
     renderer.render(scene, camera);
   };
-  animate();
+
+  if (!opts.driveExternalLoop) {
+    let lastRenderMs = performance.now();
+    const animate = () => {
+      if (disposed) return;
+      rafId = requestAnimationFrame(animate);
+      const nowMs = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastRenderMs) / 1000));
+      lastRenderMs = nowMs;
+      renderFrame(dt);
+    };
+    animate();
+  }
 
   const onResize = () => {
     if (disposed) return;
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    viewW = w;
+    viewH = h;
     updateCameraProfile(w, h);
     renderer.setSize(w, h);
     renderer.setPixelRatio(
@@ -1080,6 +1139,7 @@ export function createFootball3v3StadiumScene(opts: {
     pushRenderState(snap: RenderPitchSnapshot) {
       latestSnap = snap;
     },
+    renderFrame,
     triggerGoalFx(scoringTeam: FootballTeam) {
       goalCelebrationBoost = 1.0;
       goalNetRippleTeam = scoringTeam === 'blue' ? 'red' : 'blue';
@@ -1091,7 +1151,7 @@ export function createFootball3v3StadiumScene(opts: {
     dispose() {
       if (disposed) return;
       disposed = true;
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
       visualsById.forEach((v) => v.markDisposed());
       disposeObject3D(scene);

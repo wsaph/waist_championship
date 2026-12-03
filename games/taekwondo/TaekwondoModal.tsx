@@ -16,6 +16,7 @@ import {
 } from '@/engine/physics/taekwondo_physics';
 import { TaekwondoPvpArena, type TkdCharacterAppearance } from './TaekwondoPvpArena';
 import type { QualityMode } from '@/engine/scene/scene_manager';
+import { getSharedSfxAudioContext } from '@/engine/core/audio_manager';
 import { sessionFetch } from '@/lib/client_session';
 
 import { LockedArenaShowcaseModal } from '@/src/components/lobby/locked_arena_showcase_modal';
@@ -605,11 +606,8 @@ export function TaekwondoModal({
   const playKickSfx = useCallback(
     (kind: 'perfect' | 'good' | 'board' | 'ultimate' | 'bad' | 'miss' | 'rankup') => {
       try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
+        const ctx = getSharedSfxAudioContext();
+        if (!ctx) return;
         const t = ctx.currentTime;
         const tone = (
           f1: number,
@@ -653,7 +651,6 @@ export function TaekwondoModal({
           tone(784, 784, 0.2, 0.1, 'triangle', 0.16);
           tone(1046, 1175, 0.3, 0.28, 'triangle', 0.2);
         }
-        setTimeout(() => ctx.close().catch(() => { }), 750);
       } catch {
         // ignore
       }

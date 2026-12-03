@@ -237,6 +237,7 @@ export function evaluateIslandShoreAndPierFishing(
 export function buildSportsZoneStructureObstacles(spec: {
   sumo?: { x: number; z: number; rotY: number; scaleX: number; scaleZ: number };
   taekwondo?: { x: number; z: number; rotY: number; scaleX: number; scaleZ: number };
+  partyboard?: { x: number; z: number; radius?: number };
 }): IslandObstacle[] {
   const out: IslandObstacle[] = [];
 
@@ -294,6 +295,17 @@ export function buildSportsZoneStructureObstacles(spec: {
         radius: 0.42,
         label: 'เสาโดจังเทควันโด',
       });
+    });
+  }
+
+  if (spec.partyboard) {
+    out.push({
+      id: 'sports_partyboard_table',
+      kind: 'circle',
+      cx: spec.partyboard.x,
+      cz: spec.partyboard.z,
+      radius: spec.partyboard.radius ?? 2.9,
+      label: 'โต๊ะบอร์ดเกมปาร์ตี้',
     });
   }
 
@@ -559,7 +571,7 @@ export function buildDefaultIslandObstacles(
       kind: 'circle',
       cx: layout.onsenCenter.x,
       cz: layout.onsenCenter.z,
-      radius: layout.onsenRadius ?? 9.2,
+      radius: layout.onsenRadius ?? 11.4,
       label: 'บ่อออนเซ็นฮอกไกโด',
     },
     {
@@ -671,7 +683,7 @@ export const HOKKAIDO_TOWN_HANGOUT_SPOTS: readonly TownHangoutSpot[] = [
   { x: 58.5, z: -7.8, facingY: -1.57, zone: 'sports_park' },     // East: Ice Monument north terrace
   { x: -14.5, z: -26.5, facingY: -1.57, zone: 'north_village' }, // North: Real Estate & Village plaza
   { x: 17.5, z: 36.8, facingY: -0.9, zone: 'south_plaza' },      // South-East: In front of 3/4 Windmill Bakery
-  { x: -33.0, z: -25.2, facingY: 1.57, zone: 'onsen' },          // North-West: 2-Tier Onsen terrace
+  { x: -33.0, z: -24.4, facingY: 1.57, zone: 'onsen' },          // North-West: 2-Tier Onsen terrace
   { x: -42.5, z: 23.2, facingY: -1.35, zone: 'south_plaza' },    // South-West: Pet Café front promenade
   { x: 61.0, z: -33.0, facingY: -0.62, zone: 'north_village' },  // NE Cliff Villa: In front of Nordic Tower
   { x: 58.5, z: 14.5, facingY: 1.57, zone: 'sports_park' },      // East-South: Between Sumo & Taekwondo
@@ -731,8 +743,9 @@ export interface IslandTownSpawnResult {
 
 /**
  * Distributes characters broadly across ALL 7 Hokkaido Living Town districts & all 4 quadrants
- * in deterministic interleaved wave order so even small groups (5–15 players) fill the entire
- * 164 × 112 island with wide separation (zero clumping) while staying safely outside obstacles.
+ * in deterministic ID-sorted interleaved wave order so EVERY client (localhost, live site,
+ * guest, or any logged-in account) computes the EXACT same default `(x, z, facingY)` for every
+ * player — zero slot-shifting across accounts and zero clumping!
  */
 export function computeIslandTownSpawnPositions(params: {
   players: readonly IslandTownSpawnPlayerInput[];
@@ -740,40 +753,20 @@ export function computeIslandTownSpawnPositions(params: {
   bounds?: WalkBounds;
   obstacles?: readonly IslandObstacle[];
 }): Map<number, IslandTownSpawnResult> {
-  const { players, currentUserId, bounds, obstacles = [] } = params;
+  const { players, bounds, obstacles = [] } = params;
   const result = new Map<number, IslandTownSpawnResult>();
-  let nextSpotCursor = 0;
+  const ordered = [...players].sort((a, b) => a.id - b.id);
 
-  for (let i = 0; i < players.length; i++) {
-    const p = players[i];
-    if (currentUserId !== null && p.id === currentUserId) {
-      const safe = bounds
-        ? projectWalkTargetOutsideObstacles(
-            ACTIVE_WALKER_DEFAULT_SPAWN.x,
-            ACTIVE_WALKER_DEFAULT_SPAWN.z,
-            0.65,
-            bounds,
-            obstacles
-          )
-        : ACTIVE_WALKER_DEFAULT_SPAWN;
-      result.set(p.id, {
-        x: safe.x,
-        z: safe.z,
-        facingY: ACTIVE_WALKER_DEFAULT_SPAWN.facingY,
-        zone: 'active_promenade',
-      });
-      continue;
-    }
-
+  for (let i = 0; i < ordered.length; i++) {
+    const p = ordered[i];
     let spot: TownHangoutSpot;
-    if (nextSpotCursor < HOKKAIDO_TOWN_HANGOUT_SPOTS.length) {
-      spot = HOKKAIDO_TOWN_HANGOUT_SPOTS[nextSpotCursor++];
+    if (i < HOKKAIDO_TOWN_HANGOUT_SPOTS.length) {
+      spot = HOKKAIDO_TOWN_HANGOUT_SPOTS[i];
     } else {
       // Overflow (> 36 players): golden-angle offset around a scenic spot, projected outside obstacles
-      const overflowIdx = nextSpotCursor++;
-      const base = HOKKAIDO_TOWN_HANGOUT_SPOTS[overflowIdx % HOKKAIDO_TOWN_HANGOUT_SPOTS.length];
-      const ring = Math.floor(overflowIdx / HOKKAIDO_TOWN_HANGOUT_SPOTS.length);
-      const angle = ((p.id * 7 + overflowIdx) * 2.3999632) % (Math.PI * 2);
+      const base = HOKKAIDO_TOWN_HANGOUT_SPOTS[i % HOKKAIDO_TOWN_HANGOUT_SPOTS.length];
+      const ring = Math.floor(i / HOKKAIDO_TOWN_HANGOUT_SPOTS.length);
+      const angle = ((p.id * 7 + i) * 2.3999632) % (Math.PI * 2);
       const radius = 2.6 + (ring - 1) * 1.6;
       spot = {
         x: base.x + Math.cos(angle) * radius,

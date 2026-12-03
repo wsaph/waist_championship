@@ -1982,6 +1982,7 @@ export function PenaltyShootoutGame({
       entities: match.players,
       slotAvatars,
       muted: mutedRef.current,
+      driveExternalLoop: true,
     });
     fbSceneCtrlRef.current = sceneCtrl;
     playPenaltySfx('whistle', mutedRef.current);
@@ -2157,6 +2158,10 @@ export function PenaltyShootoutGame({
         if (lerped) {
           sceneCtrl.pushRenderState(lerped);
         }
+      }
+
+      if (!skipSceneRender) {
+        sceneCtrl.renderFrame(dt);
       }
     };
 

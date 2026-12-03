@@ -472,6 +472,14 @@ function getSfxAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
+/**
+ * Shared singleton WebAudio context for mini-game SFX.
+ * Prevents per-hit `new AudioContext()` allocation stalls & mobile 6-context cap dropouts.
+ */
+export function getSharedSfxAudioContext(): AudioContext | null {
+  return getSfxAudioContext();
+}
+
 /** Playful water splash SFX when splashing friends or tossing yuzu into the Onsen */
 export function playOnsenSplashSfx(): void {
   try {

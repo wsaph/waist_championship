@@ -39,6 +39,37 @@ import {
   type NearbyVillageTarget,
 } from '@/src/components/hud/island_proximity_hud';
 import {
+  OnsenEggModal,
+  OnsenSoakHud,
+  type OnsenEggClaimOutcome,
+} from '@/src/components/hud/onsen_hud';
+import {
+  createIslandOnsenController,
+  type IslandOnsenController,
+  type SoakingCharacterRippleInput,
+} from '@/engine/entities/onsen_entity';
+import {
+  ALL_ONSEN_REALTIME_EVENTS,
+  ONSEN_DAILY_SOAK_REQUIRED_SEC,
+  ONSEN_EGG_DAILY_LIMIT,
+  ONSEN_LOWER_WATER_Y,
+  ONSEN_UPPER_WATER_Y,
+  ONSEN_YUZU_DAILY_LIMIT,
+  clampOnsenWadePosition,
+  computeOnsenSubmergedRootY,
+  getActiveBathBombState,
+  pickAvailableOnsenSeat,
+  pickNextOnsenSeat,
+  resolveBathBombDef,
+  resolveOnsenExitWorld,
+  resolveOnsenSeatById,
+  resolveOnsenSeatWorld,
+  type OnsenBathBombId,
+  type OnsenBathBombState,
+  type OnsenPoolTier,
+  type OnsenUserDailyStatus,
+} from '@/lib/onsen_catalog';
+import {
   getActiveIslandMarketMeta,
   updateChristmasMarketAnimation,
 } from '@/engine/entities/sapporo_christmas_market_mesh';
@@ -77,6 +108,9 @@ import {
 import { createGuardPrankFxRig } from '@/engine/entities/guard_prank_fx_entity';
 import {
   DEFAULT_ISLAND_BGM_TRACK,
+  playOnsenBellSfx,
+  playOnsenBubbleSfx,
+  playOnsenSplashSfx,
   preloadBgm,
   startBgm,
   stopBgm,
@@ -546,6 +580,30 @@ export default function Arena3DPage() {
   const [isNearFoodStall, setIsNearFoodStall] = useState(false);
   const [isNearQuestBoard, setIsNearQuestBoard] = useState(false);
   const [isNearFortune, setIsNearFortune] = useState(false);
+  const [isNearOnsen, setIsNearOnsen] = useState(false);
+  const [myOnsenSeatId, setMyOnsenSeatId] = useState<string | null>(null);
+  const [onsenSoakerVersion, setOnsenSoakerVersion] = useState(0);
+  const [onsenSoakElapsedSec, setOnsenSoakElapsedSec] = useState(0);
+  const [onsenDailyStatus, setOnsenDailyStatus] = useState<OnsenUserDailyStatus>({
+    dayKey: '',
+    soakClaimed: false,
+    eggRewardCount: 0,
+    eggDailyLimit: ONSEN_EGG_DAILY_LIMIT,
+    yuzuRewardCount: 0,
+    yuzuDailyLimit: ONSEN_YUZU_DAILY_LIMIT,
+  });
+  const [activeBathBomb, setActiveBathBomb] = useState<OnsenBathBombState>({
+    formulaId: 'default',
+    actorUserId: null,
+    actorName: '',
+    actorEmoji: '♨️',
+    expiresAtMs: 0,
+  });
+  const [isOnsenEggOpen, setIsOnsenEggOpen] = useState(false);
+  const [claimingOnsenSoak, setClaimingOnsenSoak] = useState(false);
+  const [buyingBathBombId, setBuyingBathBombId] = useState<OnsenBathBombId | null>(null);
+  const [onsenSplashCooldown, setOnsenSplashCooldown] = useState(false);
+  const [onsenYuzuCooldown, setOnsenYuzuCooldown] = useState(false);
   const [isPetCafeOpen, setIsPetCafeOpen] = useState(false);
   const [isContractBoardOpen, setIsContractBoardOpen] = useState(false);
   const [isContractBoardDailyNotice, setIsContractBoardDailyNotice] = useState(false);
@@ -589,6 +647,37 @@ export default function Arena3DPage() {
   const isNearFoodStallRef = useRef<boolean>(false);
   const isNearQuestBoardRef = useRef<boolean>(false);
   const isNearFortuneRef = useRef<boolean>(false);
+  const isNearOnsenRef = useRef<boolean>(false);
+  const myOnsenSeatIdRef = useRef<string | null>(null);
+  const onsenSoakersRef = useRef<
+    Map<
+      number,
+      {
+        seatId: string;
+        tier: OnsenPoolTier;
+        x: number;
+        z: number;
+        facingY: number;
+        enteredAt: number;
+        splashedUntil?: number;
+      }
+    >
+  >(new Map());
+  const onsenCtrlRef = useRef<IslandOnsenController | null>(null);
+  const onsenMetaRef = useRef<{ center: { x: number; z: number }; rotY: number; isRingRoad: boolean }>({
+    center: { x: -33.0, z: -37.5 },
+    rotY: 0.1,
+    isRingRoad: true,
+  });
+  const activeBathBombRef = useRef<OnsenBathBombState>({
+    formulaId: 'default',
+    actorUserId: null,
+    actorName: '',
+    actorEmoji: '♨️',
+    expiresAtMs: 0,
+  });
+  const onsenCapCursorRef = useRef<number>(0);
+  const onsenSoakReadyChimedRef = useRef<boolean>(false);
   const [islandHouses, setIslandHouses] = useState<PublicIslandHouse[]>([]);
   const [isHouseModalOpen, setIsHouseModalOpen] = useState<boolean>(false);
   const [viewingHouseOwnerId, setViewingHouseOwnerId] = useState<number | null>(null);
@@ -1790,6 +1879,547 @@ export default function Arena3DPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fishingPhase, reelInFish]);
 
+  const fetchOnsenStatus = useCallback(async (uid?: number | null) => {
+    try {
+      const q = uid && uid > 0 ? `?userId=${uid}` : '';
+      const res = await fetch(`/api/onsen${q}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.bathBomb) {
+        const cleanBomb = getActiveBathBombState(data.bathBomb);
+        activeBathBombRef.current = cleanBomb;
+        setActiveBathBomb(cleanBomb);
+        onsenCtrlRef.current?.setFormula(cleanBomb.formulaId);
+      }
+      if (data?.daily) {
+        setOnsenDailyStatus(data.daily);
+      }
+    } catch {
+      // ignore transient fetch errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchOnsenStatus(currentUserId);
+  }, [currentUserId, fetchOnsenStatus]);
+
+  // Auto-revert expired Bath Bomb formula back to natural Hokkaido turquoise water
+  useEffect(() => {
+    if (activeBathBomb.formulaId === 'default' || activeBathBomb.expiresAtMs <= 0) return;
+    const remaining = activeBathBomb.expiresAtMs - Date.now();
+    if (remaining <= 0) {
+      const resetBomb = getActiveBathBombState(null);
+      activeBathBombRef.current = resetBomb;
+      setActiveBathBomb(resetBomb);
+      onsenCtrlRef.current?.setFormula('default');
+      return;
+    }
+    const timer = setTimeout(() => {
+      const resetBomb = getActiveBathBombState(null);
+      activeBathBombRef.current = resetBomb;
+      setActiveBathBomb(resetBomb);
+      onsenCtrlRef.current?.setFormula('default');
+    }, Math.min(remaining + 250, 20 * 60 * 1000));
+    return () => clearTimeout(timer);
+  }, [activeBathBomb]);
+
+  const enterOnsen = useCallback(
+    (preferredTier: OnsenPoolTier = 'lower') => {
+      const uid = walkingSpectatorIdRef.current;
+      if (uid === null) return;
+      cancelFishing();
+      walkTargetRef.current = null;
+
+      const occupied: string[] = [];
+      onsenSoakersRef.current.forEach((v, k) => {
+        if (k !== uid) occupied.push(v.seatId);
+      });
+      const meta = onsenMetaRef.current;
+      const seat = pickAvailableOnsenSeat(occupied, preferredTier, meta.isRingRoad);
+      const seatWorld = resolveOnsenSeatWorld(seat, meta.center, meta.rotY, meta.isRingRoad);
+      const clampedStart = clampOnsenWadePosition({
+        worldX: seatWorld.x,
+        worldZ: seatWorld.z,
+        tier: seatWorld.tier,
+        onsenCenter: meta.center,
+        onsenRotY: meta.rotY,
+        isRingRoad: meta.isRingRoad,
+      });
+
+      const prevEntry = onsenSoakersRef.current.get(uid);
+      onsenSoakersRef.current.set(uid, {
+        seatId: seat.id,
+        tier: seatWorld.tier,
+        x: clampedStart.x,
+        z: clampedStart.z,
+        facingY: seatWorld.facingY,
+        enteredAt: prevEntry?.enteredAt ?? Date.now(),
+        splashedUntil: 0,
+      });
+      myOnsenSeatIdRef.current = seat.id;
+      setMyOnsenSeatId(seat.id);
+      if (!prevEntry) {
+        setOnsenSoakElapsedSec(0);
+        onsenSoakReadyChimedRef.current = false;
+      }
+      // Immediately trigger Tier-2 single-character mesh swap into Option 1 Onsen look (0-frame delay!)
+      sceneIncrementalSyncRef.current?.syncPlayers(
+        playersRef.current,
+        rankedPlayersRef.current,
+        pairedActivitiesRef.current,
+        currentUserIdRef.current
+      );
+      setOnsenSoakerVersion((v) => v + 1);
+      playOnsenBubbleSfx();
+
+      onsenCtrlRef.current?.triggerSplash(
+        { x: clampedStart.x, y: clampedStart.waterSurfaceY, z: clampedStart.z },
+        null
+      );
+
+      // Smooth scenic framing showing the bather, capybaras & steaming enlarged 2-tier Onsen
+      cameraLookAtRef.current.set(meta.center.x, 1.5, meta.center.z + 0.8);
+      cameraTargetPosRef.current = new THREE.Vector3(
+        meta.center.x + 1.4,
+        10.2,
+        meta.center.z + 18.8
+      );
+
+      const me = playersRef.current.find((pl) => pl.id === uid);
+      arenaSyncRef.current?.broadcast('onsen_soak', {
+        userId: uid,
+        seatId: seat.id,
+        tier: seatWorld.tier,
+        x: Number(clampedStart.x.toFixed(2)),
+        z: Number(clampedStart.z.toFixed(2)),
+        facingY: Number(seatWorld.facingY.toFixed(2)),
+        userName: me?.name || 'ผู้กล้า',
+        userEmoji: me?.emoji || '♨️',
+      });
+      arenaSyncRef.current?.broadcast('move', {
+        d: encodeCompactIslandMove({
+          userId: uid,
+          x: clampedStart.x,
+          z: clampedStart.z,
+          vx: 0,
+          vz: 0,
+          rotY: seatWorld.facingY,
+          isWalking: false,
+        }),
+      });
+      void fetchOnsenStatus(currentUserIdRef.current);
+    },
+    [cancelFishing, fetchOnsenStatus]
+  );
+
+  const enterOnsenRef = useRef(enterOnsen);
+  enterOnsenRef.current = enterOnsen;
+
+  const exitOnsen = useCallback(() => {
+    const uid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+    const hadSeat = myOnsenSeatIdRef.current !== null;
+    myOnsenSeatIdRef.current = null;
+    setMyOnsenSeatId(null);
+    setOnsenSoakElapsedSec(0);
+    onsenSoakReadyChimedRef.current = false;
+
+    if (uid !== null) {
+      const existed = onsenSoakersRef.current.delete(uid);
+      if (existed || hadSeat) {
+        // Immediately restore original player outfit & props on exit
+        sceneIncrementalSyncRef.current?.syncPlayers(
+          playersRef.current,
+          rankedPlayersRef.current,
+          pairedActivitiesRef.current,
+          currentUserIdRef.current
+        );
+        setOnsenSoakerVersion((v) => v + 1);
+        const meta = onsenMetaRef.current;
+        const exitPt = resolveOnsenExitWorld(meta.center, meta.isRingRoad);
+        const myMesh = charMeshMapRef.current.get(uid);
+        if (myMesh) {
+          myMesh.rootGroup.position.set(exitPt.x, 0.2, exitPt.z);
+          myMesh.targetPos.set(exitPt.x, 0.2, exitPt.z);
+          myMesh.rootGroup.rotation.y = exitPt.facingY;
+        }
+        savedSpectatorPosRef.current[uid] = {
+          x: exitPt.x,
+          y: 0.2,
+          z: exitPt.z,
+          rotY: exitPt.facingY,
+        };
+        if (hadSeat) {
+          playOnsenSplashSfx();
+          arenaSyncRef.current?.broadcast('onsen_soak', {
+            userId: uid,
+            seatId: null,
+          });
+          arenaSyncRef.current?.broadcast('move', {
+            d: encodeCompactIslandMove({
+              userId: uid,
+              x: exitPt.x,
+              z: exitPt.z,
+              vx: 0,
+              vz: 0,
+              rotY: exitPt.facingY,
+              isWalking: false,
+            }),
+          });
+        }
+      }
+    }
+  }, []);
+
+  const handleOnsenSwitchTier = useCallback((targetTier: OnsenPoolTier) => {
+    const uid = walkingSpectatorIdRef.current;
+    if (uid === null) return;
+    walkTargetRef.current = null;
+    const currentSeat = myOnsenSeatIdRef.current;
+    const occupied = Array.from(onsenSoakersRef.current.values()).map((v) => v.seatId);
+    const meta = onsenMetaRef.current;
+    const nextSeat = pickNextOnsenSeat(currentSeat, occupied, targetTier, meta.isRingRoad);
+    const seatWorld = resolveOnsenSeatWorld(nextSeat, meta.center, meta.rotY, meta.isRingRoad);
+    const clampedPos = clampOnsenWadePosition({
+      worldX: seatWorld.x,
+      worldZ: seatWorld.z,
+      tier: seatWorld.tier,
+      onsenCenter: meta.center,
+      onsenRotY: meta.rotY,
+      isRingRoad: meta.isRingRoad,
+    });
+    const prevEntry = onsenSoakersRef.current.get(uid);
+    onsenSoakersRef.current.set(uid, {
+      seatId: nextSeat.id,
+      tier: seatWorld.tier,
+      x: clampedPos.x,
+      z: clampedPos.z,
+      facingY: seatWorld.facingY,
+      enteredAt: prevEntry?.enteredAt ?? Date.now(),
+      splashedUntil: 0,
+    });
+    myOnsenSeatIdRef.current = nextSeat.id;
+    setMyOnsenSeatId(nextSeat.id);
+    playOnsenSplashSfx();
+
+    onsenCtrlRef.current?.triggerSplash(
+      { x: clampedPos.x, y: clampedPos.waterSurfaceY, z: clampedPos.z },
+      null
+    );
+    const me = playersRef.current.find((pl) => pl.id === uid);
+    arenaSyncRef.current?.broadcast('onsen_soak', {
+      userId: uid,
+      seatId: nextSeat.id,
+      tier: seatWorld.tier,
+      x: Number(clampedPos.x.toFixed(2)),
+      z: Number(clampedPos.z.toFixed(2)),
+      facingY: Number(seatWorld.facingY.toFixed(2)),
+      userName: me?.name || 'ผู้กล้า',
+      userEmoji: me?.emoji || '♨️',
+    });
+    arenaSyncRef.current?.broadcast('move', {
+      d: encodeCompactIslandMove({
+        userId: uid,
+        x: clampedPos.x,
+        z: clampedPos.z,
+        vx: 0,
+        vz: 0,
+        rotY: seatWorld.facingY,
+        isWalking: false,
+      }),
+    });
+  }, []);
+
+  const handleOnsenSwitchTierRef = useRef(handleOnsenSwitchTier);
+  handleOnsenSwitchTierRef.current = handleOnsenSwitchTier;
+
+  const handleOnsenSplash = useCallback(() => {
+    const uid = walkingSpectatorIdRef.current;
+    const myEntry = uid !== null ? onsenSoakersRef.current.get(uid) : null;
+    if (uid === null || !myEntry || onsenSplashCooldown) return;
+    setOnsenSplashCooldown(true);
+    setTimeout(() => setOnsenSplashCooldown(false), 1100);
+
+    const myWaterY = myEntry.tier === 'upper' ? ONSEN_UPPER_WATER_Y : ONSEN_LOWER_WATER_Y;
+    const fromPos = { x: myEntry.x, y: myWaterY, z: myEntry.z };
+
+    // Pick another soaking player as splash target using their live wading position!
+    let targetUid: number | null = null;
+    let targetPos: { x: number; y: number; z: number } | null = null;
+    let bestDist = Infinity;
+    onsenSoakersRef.current.forEach((entry, otherId) => {
+      if (otherId === uid) return;
+      const d = Math.hypot(entry.x - myEntry.x, entry.z - myEntry.z);
+      if (d < bestDist) {
+        bestDist = d;
+        targetUid = otherId;
+        targetPos = {
+          x: entry.x,
+          y: entry.tier === 'upper' ? ONSEN_UPPER_WATER_Y : ONSEN_LOWER_WATER_Y,
+          z: entry.z,
+        };
+      }
+    });
+
+    onsenCtrlRef.current?.triggerSplash(fromPos, targetPos);
+    playOnsenSplashSfx();
+
+    if (targetUid !== null) {
+      const targetEntry = onsenSoakersRef.current.get(targetUid);
+      if (targetEntry) {
+        targetEntry.splashedUntil = performance.now() + 950;
+      }
+      const targetPlayer = playersRef.current.find((pl) => pl.id === targetUid);
+      showToast(
+        '💧',
+        `สาดน้ำใส่ ${targetPlayer?.name || 'เพื่อนในบ่อ'}!`,
+        'ซ่าาา! สดชื่นตื่นเต็มตากลางบ่อออนเซ็น!'
+      );
+    }
+
+    const me = playersRef.current.find((pl) => pl.id === uid);
+    arenaSyncRef.current?.broadcast('onsen_splash', {
+      fromUserId: uid,
+      fromName: me?.name || 'เพื่อนในบ่อ',
+      targetUserId: targetUid,
+      x: Number(fromPos.x.toFixed(2)),
+      y: Number(fromPos.y.toFixed(2)),
+      z: Number(fromPos.z.toFixed(2)),
+      targetX: targetPos ? Number((targetPos as { x: number; y: number; z: number }).x.toFixed(2)) : null,
+      targetY: targetPos ? Number((targetPos as { x: number; y: number; z: number }).y.toFixed(2)) : null,
+      targetZ: targetPos ? Number((targetPos as { x: number; y: number; z: number }).z.toFixed(2)) : null,
+    });
+  }, [onsenSplashCooldown, showToast]);
+
+  const handleOnsenFeedYuzu = useCallback(async () => {
+    const uid = walkingSpectatorIdRef.current;
+    const myEntry = uid !== null ? onsenSoakersRef.current.get(uid) : null;
+    if (uid === null || !myEntry || onsenYuzuCooldown) return;
+    setOnsenYuzuCooldown(true);
+    setTimeout(() => setOnsenYuzuCooldown(false), 1800);
+
+    const myWaterY = myEntry.tier === 'upper' ? ONSEN_UPPER_WATER_Y : ONSEN_LOWER_WATER_Y;
+    const capyIndex = onsenCapCursorRef.current % 3;
+    onsenCapCursorRef.current += 1;
+
+    onsenCtrlRef.current?.triggerYuzuToss(
+      { x: myEntry.x, y: myWaterY, z: myEntry.z },
+      capyIndex
+    );
+    playOnsenSplashSfx();
+
+    const me = playersRef.current.find((pl) => pl.id === uid);
+    try {
+      const res = await sessionFetch('/api/onsen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'feed_yuzu',
+          userId: currentUserIdRef.current,
+        }),
+      });
+      const data = await res.json();
+      const quote =
+        typeof data?.quote === 'string' && data.quote
+          ? data.quote
+          : '🍊 งั่มๆ ส้มยูซุหวานฉ่ำ คาปิบาร่าฟินสุดๆ!';
+      if (typeof data?.yuzuRewardCount === 'number') {
+        setOnsenDailyStatus((prev) => ({
+          ...prev,
+          yuzuRewardCount: data.yuzuRewardCount,
+          yuzuDailyLimit: data.yuzuDailyLimit ?? prev.yuzuDailyLimit,
+        }));
+      }
+      if (data?.coinsEarned > 0) {
+        playOnsenBellSfx();
+        showToast(
+          '🍊',
+          `คาปิบาร่าดีใจ! +${data.coinsEarned} 🪙 (${data.yuzuRewardCount}/${data.yuzuDailyLimit})`,
+          quote
+        );
+        void fetchArenaData({ force: true });
+      } else {
+        showToast('🍊', 'โยนส้มยูซุให้น้องคาปิบาร่า!', quote);
+      }
+      arenaSyncRef.current?.broadcast('onsen_yuzu', {
+        userId: uid,
+        userName: me?.name || 'ผู้กล้า',
+        capyIndex,
+        quote,
+      });
+    } catch {
+      showToast('🍊', 'โยนส้มยูซุให้น้องคาปิบาร่า!', 'น้องคาปิบาร่าเด้งดึ๋งรับส้มไปเทินหัวแล้ว!');
+    }
+  }, [onsenYuzuCooldown, showToast, fetchArenaData]);
+
+  const handleOnsenClaimDailySoak = useCallback(async () => {
+    const uid = currentUserIdRef.current;
+    if (!uid || uid <= 0 || claimingOnsenSoak || onsenDailyStatus.soakClaimed) return;
+    setClaimingOnsenSoak(true);
+    try {
+      const hTemp = bkkWeatherRef.current?.temp ?? null;
+      const res = await sessionFetch('/api/onsen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'claim_soak',
+          userId: uid,
+          hokkaidoTempC: hTemp,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast('⚠️', 'รับรางวัลเช็กอินไม่สำเร็จ', data?.error || 'กรุณาลองใหม่');
+        return;
+      }
+      setOnsenDailyStatus((prev) => ({ ...prev, soakClaimed: true }));
+      if (!data.alreadyClaimed) {
+        playOnsenBellSfx();
+        confetti({ particleCount: 55, spread: 68, origin: { y: 0.72 } });
+        const detoxTxt =
+          data.detoxRemoved > 0
+            ? ` + ดีท็อกซ์คลายแต้มอิ่มมารผจญ -${data.detoxRemoved} แต้ม!`
+            : '';
+        const freezeTxt = data.freezeBonus > 0 ? ` (รวมโบนัสอากาศติดลบ +${data.freezeBonus} 🪙)` : '';
+        showToast(
+          '♨️',
+          `เช็กอินออนเซ็นสำเร็จ! +${data.coinsEarned} 🪙`,
+          `ตัวอุ่นผ่อนคลายพร้อมลุยต่อ${freezeTxt}${detoxTxt}`
+        );
+        await fetchArenaData({ force: true });
+      }
+    } catch {
+      showToast('⚠️', 'เชื่อมต่อไม่สำเร็จ', 'กรุณาลองกดรับใหม่อีกครั้ง');
+    } finally {
+      setClaimingOnsenSoak(false);
+    }
+  }, [claimingOnsenSoak, onsenDailyStatus.soakClaimed, showToast, fetchArenaData]);
+
+  const handleOnsenBuyBathBomb = useCallback(
+    async (formulaId: OnsenBathBombId) => {
+      const uid = currentUserIdRef.current;
+      if (!uid || uid <= 0 || buyingBathBombId) return;
+      setBuyingBathBombId(formulaId);
+      try {
+        const res = await sessionFetch('/api/onsen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'bath_bomb',
+            userId: uid,
+            formulaId,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast('⚠️', 'โยนบาธบอมบ์ไม่สำเร็จ', data?.error || 'กรุณาลองใหม่');
+          return;
+        }
+        const bomb: OnsenBathBombState = data.bathBomb;
+        const def = resolveBathBombDef(bomb.formulaId);
+        activeBathBombRef.current = bomb;
+        setActiveBathBomb(bomb);
+        onsenCtrlRef.current?.triggerBathBombBurst(bomb.formulaId);
+        playOnsenBubbleSfx();
+        confetti({ particleCount: 45, spread: 75, origin: { y: 0.65 } });
+        showToast(
+          def.icon,
+          `เปลี่ยนบ่อออนเซ็นเป็น ${def.nameTh}!`,
+          `${bomb.actorEmoji} ${bomb.actorName} โยนบาธบอมบ์ (-${data.cost} 🪙) ทุกคนบนเกาะเห็นเหมือนกัน 15 นาที!`
+        );
+        arenaSyncRef.current?.broadcast('onsen_bath_bomb', {
+          formulaId: bomb.formulaId,
+          actorUserId: bomb.actorUserId,
+          actorName: bomb.actorName,
+          actorEmoji: bomb.actorEmoji,
+          expiresAtMs: bomb.expiresAtMs,
+        });
+        await fetchArenaData({ force: true });
+      } catch {
+        showToast('⚠️', 'เชื่อมต่อไม่สำเร็จ', 'กรุณาลองใหม่');
+      } finally {
+        setBuyingBathBombId(null);
+      }
+    },
+    [buyingBathBombId, showToast, fetchArenaData]
+  );
+
+  const handleOnsenSubmitEgg = useCallback(
+    async (tempC: number): Promise<OnsenEggClaimOutcome | null> => {
+      try {
+        const hTemp = bkkWeatherRef.current?.temp ?? null;
+        const res = await sessionFetch('/api/onsen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'claim_egg',
+            userId: currentUserIdRef.current,
+            tempC,
+            hokkaidoTempC: hTemp,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.result) return null;
+        if (typeof data.eggRewardCount === 'number') {
+          setOnsenDailyStatus((prev) => ({
+            ...prev,
+            eggRewardCount: data.eggRewardCount,
+            eggDailyLimit: data.eggDailyLimit ?? prev.eggDailyLimit,
+          }));
+        }
+        if (data.result.grade === 'perfect') {
+          playOnsenBellSfx();
+          confetti({ particleCount: 42, spread: 64, origin: { y: 0.65 } });
+        } else {
+          playOnsenSplashSfx();
+        }
+        if (data.coinsEarned > 0) {
+          void fetchArenaData({ force: true });
+        }
+        return {
+          result: data.result,
+          coinsEarned: data.coinsEarned ?? 0,
+          points: data.points ?? null,
+          eggRewardCount: data.eggRewardCount ?? 0,
+          eggDailyLimit: data.eggDailyLimit ?? ONSEN_EGG_DAILY_LIMIT,
+          quotaReached: Boolean(data.quotaReached),
+          guestMode: Boolean(data.guestMode),
+        };
+      } catch {
+        return null;
+      }
+    },
+    [fetchArenaData]
+  );
+
+  // Live 20-second daily soak countdown while soaking in the Onsen
+  useEffect(() => {
+    if (!myOnsenSeatId || onsenDailyStatus.soakClaimed) return;
+    const uid = walkingSpectatorIdRef.current;
+    const iv = setInterval(() => {
+      const entry = uid !== null ? onsenSoakersRef.current.get(uid) : null;
+      if (!entry) return;
+      const elapsedSec = Math.max(0, (Date.now() - entry.enteredAt) / 1000);
+      setOnsenSoakElapsedSec(elapsedSec);
+      if (
+        elapsedSec >= ONSEN_DAILY_SOAK_REQUIRED_SEC &&
+        !onsenSoakReadyChimedRef.current &&
+        currentUserIdRef.current &&
+        currentUserIdRef.current > 0
+      ) {
+        onsenSoakReadyChimedRef.current = true;
+        playOnsenBellSfx();
+      }
+    }, 250);
+    return () => clearInterval(iv);
+  }, [myOnsenSeatId, onsenDailyStatus.soakClaimed]);
+
+  // Auto-exit Onsen cleanly if player opens a competitive game or enters a house
+  useEffect(() => {
+    if (myOnsenSeatId && (games.isAnyGameOpen || isHouseModalOpen)) {
+      exitOnsen();
+    }
+  }, [myOnsenSeatId, games.isAnyGameOpen, isHouseModalOpen, exitOnsen]);
+
   useEffect(() => {
     walkingSpectatorIdRef.current = walkingSpectatorId;
     if (walkingSpectatorId === null) {
@@ -1805,10 +2435,16 @@ export default function Arena3DPage() {
       setIsNearQuestBoard(false);
       isNearFortuneRef.current = false;
       setIsNearFortune(false);
+      isNearOnsenRef.current = false;
+      setIsNearOnsen(false);
+      setIsOnsenEggOpen(false);
+      if (myOnsenSeatIdRef.current !== null) {
+        exitOnsen();
+      }
       setFishingResult(null);
       cancelFishing();
     }
-  }, [walkingSpectatorId, cancelFishing]);
+  }, [walkingSpectatorId, cancelFishing, exitOnsen]);
 
   useEffect(() => {
     const handleIncomingRealtimeEvent = (event: string, payload: any) => {
@@ -1853,6 +2489,14 @@ export default function Arena3DPage() {
         const movePkt = decodeCompactIslandMove(payload);
         if (!movePkt) return;
         if (movePkt.userId === walkingSpectatorIdRef.current) return;
+        // Auto-clear stale remote soak state if a remote bather walked away outside the enlarged Onsen
+        if (onsenSoakersRef.current.has(movePkt.userId)) {
+          const meta = onsenMetaRef.current;
+          if (Math.hypot(movePkt.x - meta.center.x, movePkt.z - meta.center.z) > 12.6) {
+            onsenSoakersRef.current.delete(movePkt.userId);
+            setOnsenSoakerVersion((v) => v + 1);
+          }
+        }
         const prevSavedY = savedSpectatorPosRef.current[movePkt.userId]?.y ?? 0.2;
         const resolvedY = typeof movePkt.y === 'number' ? movePkt.y : prevSavedY;
         islandInterpolatorRef.current.recordMove(
@@ -1926,6 +2570,32 @@ export default function Arena3DPage() {
               label: reply.b.trim(),
               updatedAt: performance.now(),
             };
+          }
+          if (typeof reply.o === 'string' && resolveOnsenSeatById(reply.o)) {
+            const existingSoak = onsenSoakersRef.current.get(replyUid);
+            const meta = onsenMetaRef.current;
+            const sw = resolveOnsenSeatWorld(reply.o, meta.center, meta.rotY, meta.isRingRoad);
+            const savedRemote = savedSpectatorPosRef.current[replyUid];
+            const clampedInit = clampOnsenWadePosition({
+              worldX: savedRemote ? savedRemote.x : sw.x,
+              worldZ: savedRemote ? savedRemote.z : sw.z,
+              tier: sw.tier,
+              onsenCenter: meta.center,
+              onsenRotY: meta.rotY,
+              isRingRoad: meta.isRingRoad,
+            });
+            if (!existingSoak || existingSoak.seatId !== reply.o) {
+              onsenSoakersRef.current.set(replyUid, {
+                seatId: reply.o,
+                tier: sw.tier,
+                x: clampedInit.x,
+                z: clampedInit.z,
+                facingY: savedRemote?.rotY ?? sw.facingY,
+                enteredAt: existingSoak?.enteredAt ?? Date.now(),
+                splashedUntil: 0,
+              });
+              setOnsenSoakerVersion((v) => v + 1);
+            }
           }
         }
       } else if (event === 'guard_eject') {
@@ -2218,6 +2888,109 @@ export default function Arena3DPage() {
             fetchArenaDataRef.current({ force: true });
           }, 1150);
         }
+      } else if (event === 'onsen_soak') {
+        const uid = Number(payload.userId || 0);
+        if (!uid || uid === walkingSpectatorIdRef.current) return;
+        const seatId = typeof payload.seatId === 'string' ? payload.seatId : null;
+        if (seatId && resolveOnsenSeatById(seatId)) {
+          const prev = onsenSoakersRef.current.get(uid);
+          const meta = onsenMetaRef.current;
+          const sw = resolveOnsenSeatWorld(seatId, meta.center, meta.rotY, meta.isRingRoad);
+          const tier: OnsenPoolTier =
+            payload.tier === 'upper' || payload.tier === 'lower' ? payload.tier : sw.tier;
+          const clamped = clampOnsenWadePosition({
+            worldX: typeof payload.x === 'number' ? payload.x : sw.x,
+            worldZ: typeof payload.z === 'number' ? payload.z : sw.z,
+            tier,
+            onsenCenter: meta.center,
+            onsenRotY: meta.rotY,
+            isRingRoad: meta.isRingRoad,
+          });
+          onsenSoakersRef.current.set(uid, {
+            seatId,
+            tier,
+            x: clamped.x,
+            z: clamped.z,
+            facingY: typeof payload.facingY === 'number' ? payload.facingY : sw.facingY,
+            enteredAt: prev?.enteredAt ?? Date.now(),
+            splashedUntil: 0,
+          });
+          setOnsenSoakerVersion((v) => v + 1);
+          onsenCtrlRef.current?.triggerSplash(
+            { x: clamped.x, y: clamped.waterSurfaceY, z: clamped.z },
+            null
+          );
+          if (!prev && payload.userName && myOnsenSeatIdRef.current) {
+            showToast(
+              '♨️',
+              `${payload.userEmoji || '♨️'} ${payload.userName} ลงมาแช่ออนเซ็นด้วย!`,
+              'เดินเล่นในบ่อหรือกดปุ่ม 💧 สาดน้ำทักทายเพื่อนได้เลย!'
+            );
+          }
+        } else if (onsenSoakersRef.current.delete(uid)) {
+          setOnsenSoakerVersion((v) => v + 1);
+        }
+      } else if (event === 'onsen_splash') {
+        const fromPos = {
+          x: Number(payload.x ?? onsenMetaRef.current.center.x),
+          y: Number(payload.y ?? 0.36),
+          z: Number(payload.z ?? onsenMetaRef.current.center.z),
+        };
+        const targetPos =
+          typeof payload.targetX === 'number' && typeof payload.targetZ === 'number'
+            ? {
+                x: Number(payload.targetX),
+                y: Number(payload.targetY ?? 0.36),
+                z: Number(payload.targetZ),
+              }
+            : null;
+        onsenCtrlRef.current?.triggerSplash(fromPos, targetPos);
+        const targetUid = typeof payload.targetUserId === 'number' ? payload.targetUserId : null;
+        if (targetUid !== null) {
+          const entry = onsenSoakersRef.current.get(targetUid);
+          if (entry) entry.splashedUntil = performance.now() + 950;
+          if (targetUid === walkingSpectatorIdRef.current) {
+            playOnsenSplashSfx();
+            showToast(
+              '💧',
+              `${payload.fromName || 'เพื่อนในบ่อ'} สาดน้ำออนเซ็นใส่คุณ!`,
+              'ซ่าาา! กดปุ่ม 💧 สาดน้ำเอาคืนได้เลย!'
+            );
+          }
+        }
+      } else if (event === 'onsen_yuzu') {
+        const uid = Number(payload.userId || 0);
+        const capyIndex = Number(payload.capyIndex ?? 0);
+        const entry = uid ? onsenSoakersRef.current.get(uid) : null;
+        const meta = onsenMetaRef.current;
+        const fromPos = entry
+          ? {
+              x: entry.x,
+              y: entry.tier === 'upper' ? ONSEN_UPPER_WATER_Y : ONSEN_LOWER_WATER_Y,
+              z: entry.z,
+            }
+          : { x: meta.center.x, y: 0.36, z: meta.center.z + 4.0 };
+        onsenCtrlRef.current?.triggerYuzuToss(fromPos, capyIndex);
+      } else if (event === 'onsen_bath_bomb') {
+        const bomb: OnsenBathBombState = getActiveBathBombState({
+          formulaId: resolveBathBombDef(payload.formulaId).id,
+          actorUserId: typeof payload.actorUserId === 'number' ? payload.actorUserId : null,
+          actorName: String(payload.actorName ?? 'เพื่อนบนเกาะ'),
+          actorEmoji: String(payload.actorEmoji ?? '♨️'),
+          expiresAtMs: Number(payload.expiresAtMs ?? 0),
+        });
+        activeBathBombRef.current = bomb;
+        setActiveBathBomb(bomb);
+        onsenCtrlRef.current?.triggerBathBombBurst(bomb.formulaId);
+        if (bomb.formulaId !== 'default') {
+          const def = resolveBathBombDef(bomb.formulaId);
+          playOnsenBubbleSfx();
+          showToast(
+            def.icon,
+            `💣 บ่อออนเซ็นเปลี่ยนเป็น ${def.nameTh}!`,
+            `${bomb.actorEmoji} ${bomb.actorName} โยนบาธบอมบ์ลงบ่อแล้ว รีบไปแช่กัน!`
+          );
+        }
       } else if (event === 'contract_board_sync') {
         setContractBoardSyncVersion((v) => v + 1);
       } else if (ALL_FESTIVAL_REALTIME_EVENTS.includes(event)) {
@@ -2251,6 +3024,7 @@ export default function Arena3DPage() {
         'busy_status',
         'session_kick',
         'contract_board_sync',
+        ...ALL_ONSEN_REALTIME_EVENTS,
         ...ALL_FESTIVAL_REALTIME_EVENTS,
         ...ALL_GAME_REALTIME_EVENTS,
       ],
@@ -2268,6 +3042,30 @@ export default function Arena3DPage() {
             userId: pending.userId,
             sessionToken: pending.sessionToken,
           });
+        }
+        // Announce our own starting pose immediately so peers already on the island see us in the exact spot
+        const myId = walkingSpectatorIdRef.current;
+        const myMesh = myId !== null ? charMeshMapRef.current.get(myId) : null;
+        if (myId !== null && myMesh) {
+          const announce: IslandHelloReplyPacket = {
+            m: encodeCompactIslandMove({
+              userId: myId,
+              x: myMesh.rootGroup.position.x,
+              z: myMesh.rootGroup.position.z,
+              vx: 0,
+              vz: 0,
+              rotY: myMesh.rootGroup.rotation.y,
+              isWalking: false,
+            }),
+            a: [String(myMesh.workoutType || 'cheer'), String(myMesh.activityLabel || '')],
+          };
+          if (myBusyLabelRef.current && currentUserIdRef.current && currentUserIdRef.current > 0) {
+            announce.b = myBusyLabelRef.current;
+          }
+          if (myOnsenSeatIdRef.current) {
+            announce.o = myOnsenSeatIdRef.current;
+          }
+          sendRemoteOnly('hello_reply', announce as Record<string, unknown>);
         }
       },
       onHelloRequest: (sendRemoteOnly) => {
@@ -2297,6 +3095,9 @@ export default function Arena3DPage() {
         }
         if (myBusyLabelRef.current && currentUserIdRef.current && currentUserIdRef.current > 0) {
           reply.b = myBusyLabelRef.current;
+        }
+        if (myOnsenSeatIdRef.current) {
+          reply.o = myOnsenSeatIdRef.current;
         }
         sendRemoteOnly('hello_reply', reply as Record<string, unknown>);
       },
@@ -2999,20 +3800,42 @@ export default function Arena3DPage() {
     if (!snap) return null;
     const activeUid = walkingSpectatorIdRef.current ?? currentUserIdRef.current ?? 0;
     const meshes = charMeshesRef.current || [];
-    const playerDots = meshes.map((m) => ({
-      id: Number(m.id),
-      x: Number(m.rootGroup?.position?.x ?? 0),
-      z: Number(m.rootGroup?.position?.z ?? 0),
-      rotY: Number(m.rootGroup?.rotation?.y ?? 0),
-      colorHex: String(m.player?.colorHex || '#38bdf8'),
-      isMe: activeUid > 0 && Number(m.id) === activeUid,
-      isWalking: walkingSpectatorIdRef.current === Number(m.id),
-    }));
+    const nowPerf = performance.now();
+    const playerDots = meshes.map((m) => {
+      const uid = Number(m.id);
+      const px = Number(m.rootGroup?.position?.x ?? 0);
+      const pz = Number(m.rootGroup?.position?.z ?? 0);
+      const isMe = activeUid > 0 && uid === activeUid;
+      const remoteSample = !isMe ? islandInterpolatorRef.current.getSample(uid) : undefined;
+      const busyInfo = !isMe ? remoteBusyStatusRef.current[uid] : undefined;
+      const sampleAgeMs = remoteSample ? nowPerf - remoteSample.updatedAt : Infinity;
+      const busyAgeMs = busyInfo ? nowPerf - busyInfo.updatedAt : Infinity;
+      const isOnline = isMe || sampleAgeMs < 90_000 || busyAgeMs < 45_000;
+      const isWalking = isMe
+        ? Boolean(wasWalkingRef.current || walkTargetRef.current)
+        : Boolean(
+            remoteSample &&
+              sampleAgeMs < 4_500 &&
+              (remoteSample.isWalking || Math.hypot(px - remoteSample.x, pz - remoteSample.z) > 0.15)
+          );
+      return {
+        id: uid,
+        x: px,
+        z: pz,
+        rotY: Number(m.rootGroup?.rotation?.y ?? 0),
+        colorHex: String(m.player?.colorHex || '#38bdf8'),
+        isMe,
+        isOnline,
+        isWalking,
+        name: String(m.player?.name || ''),
+        emoji: String(m.player?.emoji || ''),
+      };
+    });
 
     const liveLandmarks = snap.landmarks.map((lm) => {
       if (lm.kind !== 'sport') return lm;
       const lobby = getLiveGameLobbyRef.current(
-        lm.id as 'volleyball' | 'soccer' | 'sumo' | 'taekwondo'
+        lm.id as 'volleyball' | 'soccer' | 'sumo' | 'taekwondo' | 'partyboard'
       );
       return {
         ...lm,
@@ -3674,6 +4497,7 @@ export default function Arena3DPage() {
       palmCrowns,
       otaruLamps,
       onsenSteamPuffs,
+      onsenRig,
       decorObstacles,
       christmasMarketAnim,
     } = buildFantasyArenaDecor(
@@ -3701,6 +4525,16 @@ export default function Arena3DPage() {
       }
     );
     scene.add(decorGroup);
+
+    const onsenController = createIslandOnsenController({ scene, onsenRig });
+    onsenCtrlRef.current = onsenController;
+    onsenMetaRef.current = {
+      center: { x: onsenCenter.x, z: onsenCenter.z },
+      rotY: onsenRig.rotY,
+      isRingRoad: onsenRig.isRingRoad,
+    };
+    const liveBombOnInit = getActiveBathBombState(activeBathBombRef.current);
+    onsenController.setFormula(liveBombOnInit.formulaId);
 
     // Clean Landmark Tags for West Food Market (seasonal theme-aware), North Onsen, and NW Lighthouse Cape
     const activeMarketMeta = getActiveIslandMarketMeta();
@@ -3736,14 +4570,20 @@ export default function Arena3DPage() {
     onsenTagEl.className = 'player-tag cursor-pointer';
     onsenTagEl.onclick = () => {
       if (walkingSpectatorIdRef.current !== null) {
-        walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 10.6);
+        if (isNearOnsenRef.current && !myOnsenSeatIdRef.current) {
+          enterOnsenRef.current('lower');
+          return;
+        }
+        walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 12.6);
+      } else {
+        showToast('♨️', 'บ่อออนเซ็นฮอกไกโด 2 ชั้น', 'เข้าสู่ระบบตัวละครก่อนเพื่อกดลงแช่ออนเซ็นได้เลย!');
       }
-      cameraLookAtRef.current.set(onsenCenter.x, 2.2, onsenCenter.z);
-      cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 12.5, onsenCenter.z + 18.5);
+      cameraLookAtRef.current.set(onsenCenter.x, 2.4, onsenCenter.z);
+      cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 14.5, onsenCenter.z + 22.0);
     };
     onsenTagEl.innerHTML = `
       <div class="player-tag-pill">
-        ♨️ ออนเซ็น<span class="tag-detail"> • บ่อน้ำพุร้อน 2 ชั้น</span>
+        ♨️ ออนเซ็น<span class="tag-detail"> • กดลงแช่ 2 ชั้น & ต้มไข่</span>
       </div>
     `;
     labelsContainer.appendChild(onsenTagEl);
@@ -4119,6 +4959,12 @@ export default function Arena3DPage() {
           scaleX: 1.84,
           scaleY: 1.56,
           scaleZ: 1.86,
+        },
+        partyboard: {
+          x: 58.5,
+          z: 26.5,
+          rotY: -0.42,
+          proximityRadius: 6.8,
         },
       },
       getPlayers: () => playersRef.current,
@@ -4817,7 +5663,8 @@ export default function Arena3DPage() {
       p: Player,
       activePropType: string,
       netPower: number,
-      isPetRacingOnTrack: boolean
+      isPetRacingOnTrack: boolean,
+      isSoakingInOnsen: boolean
     ) => {
       const powerTier =
         netPower >= 6 ? 2 : netPower >= 3 ? 1 : netPower <= -6 ? -2 : netPower <= -3 ? -1 : 0;
@@ -4841,6 +5688,7 @@ export default function Arena3DPage() {
         activePropType,
         powerTier,
         isPetRacingOnTrack,
+        isSoakingInOnsen,
       ]);
     };
 
@@ -4928,6 +5776,7 @@ export default function Arena3DPage() {
         ? resolvePowerBoostMeta(p.cheerCount ?? 0, p.temptCount ?? 0)
         : null;
       const netPower = powerMeta ? powerMeta.netPower : 0;
+      const isSoakingInOnsen = onsenSoakersRef.current.has(p.id);
       const charParts = buildCharacterMesh({
         colorHex: p.colorHex || style.bodyColor,
         accessory: 'none',
@@ -4948,6 +5797,7 @@ export default function Arena3DPage() {
         animMode: 'spectator',
         animSeed: idx,
         netPower,
+        onsenSoakMode: isSoakingInOnsen,
       });
       const { rootGroup, bounceGroup, bodyMesh, legL, legR, armL, armR, normalEyes, happyFace, angryFace } = charParts;
       rootGroup.position.copy(targetPos);
@@ -4961,7 +5811,9 @@ export default function Arena3DPage() {
       const petType = !isLegacySpectator ? resolvePlayerPetType(p) : 'none';
       const isPetRacingOnTrack = petRacingUserIds.has(p.id);
       const petParts =
-        !isPetRacingOnTrack && petType !== 'none' ? buildPetMesh(petType, p.propColors?.pet) : null;
+        !isSoakingInOnsen && !isPetRacingOnTrack && petType !== 'none'
+          ? buildPetMesh(petType, p.propColors?.pet)
+          : null;
       if (petParts) {
         rootGroup.add(petParts.petGroup);
         if (petParts.leashMesh) rootGroup.add(petParts.leashMesh);
@@ -5012,7 +5864,7 @@ export default function Arena3DPage() {
       return {
         id: p.id,
         player: p,
-        modelKey: computePlayerModelKey(p, activePropType, netPower, isPetRacingOnTrack),
+        modelKey: computePlayerModelKey(p, activePropType, netPower, isPetRacingOnTrack, isSoakingInOnsen),
         rankScale,
         isSpectator: isBeachWalker,
         cheerCount: p.cheerCount ?? 0,
@@ -5358,7 +6210,7 @@ export default function Arena3DPage() {
         fortuneRotY,
         fortuneRadius: 4.9,
         onsenCenter,
-        onsenRadius: 9.2,
+        onsenRadius: 11.4,
         foodZoneCenter,
         foodZoneRotY: 0.12,
         foodHalfW: 4.5,
@@ -5384,6 +6236,7 @@ export default function Arena3DPage() {
           ...buildSportsZoneStructureObstacles({
             sumo: { x: 50.0, z: 15.5, rotY: -0.52, scaleX: 1.64, scaleZ: 1.64 },
             taekwondo: { x: 67.5, z: 15.5, rotY: -0.35, scaleX: 1.84, scaleZ: 1.86 },
+            partyboard: { x: 58.5, z: 26.5, radius: 2.9 },
           }),
         ],
       });
@@ -5403,6 +6256,25 @@ export default function Arena3DPage() {
       m.rootGroup.position.set(safe.x, sampleIslandGroundY(safe.x, safe.z), safe.z);
       m.targetPos.copy(m.rootGroup.position);
     });
+
+    // Once our 3D mesh is placed, announce our exact starting pose to online peers if realtime is already connected
+    const readyUid = walkingSpectatorIdRef.current;
+    const readyMesh = readyUid !== null ? meshMap.get(readyUid) : null;
+    if (readyUid !== null && readyMesh && realtimeSubscribedRef.current) {
+      arenaSyncRef.current?.sendRemoteOnly('hello_reply', {
+        m: encodeCompactIslandMove({
+          userId: readyUid,
+          x: readyMesh.rootGroup.position.x,
+          z: readyMesh.rootGroup.position.z,
+          vx: 0,
+          vz: 0,
+          rotY: readyMesh.rootGroup.rotation.y,
+          isWalking: false,
+        }),
+        a: [String(readyMesh.workoutType || 'cheer'), String(readyMesh.activityLabel || '')],
+        ...(myOnsenSeatIdRef.current ? { o: myOnsenSeatIdRef.current } : {}),
+      });
+    }
 
     const buildCameraColliders = (vc: ReturnType<typeof createIslandVillageController>) => [
       island,
@@ -5558,6 +6430,15 @@ export default function Arena3DPage() {
         label: 'เทควันโด',
         kind: 'sport',
       },
+      {
+        id: 'partyboard',
+        x: 58.5,
+        z: 26.5,
+        color: '#f59e0b',
+        icon: '🎲',
+        label: 'บอร์ดปาร์ตี้',
+        kind: 'sport',
+      },
     ];
 
     minimapSceneRef.current = {
@@ -5606,6 +6487,7 @@ export default function Arena3DPage() {
     let lastSyncedPlayersSig = JSON.stringify({
       uid: initialCurrentUserId,
       paired: initialPaired,
+      soakers: Array.from(onsenSoakersRef.current.keys()).sort((a, b) => a - b),
       players: initialPlayers.map((p) => [
         p.id,
         p.name,
@@ -5643,6 +6525,7 @@ export default function Arena3DPage() {
         const nextPlayersSig = JSON.stringify({
           uid: nextCurrentUserId,
           paired: nextPaired,
+          soakers: Array.from(onsenSoakersRef.current.keys()).sort((a, b) => a - b),
           players: nextPlayers.map((p) => [
             p.id,
             p.name,
@@ -5739,7 +6622,14 @@ export default function Arena3DPage() {
           const netPower = powerMeta ? powerMeta.netPower : 0;
           const isPetRacingOnTrack = nextPetRacingIds.has(p.id);
           const isWalkingPetFromTrack = nextPetWalkingIds.has(p.id);
-          const nextModelKey = computePlayerModelKey(p, activePropType, netPower, isPetRacingOnTrack);
+          const isSoakingInOnsen = onsenSoakersRef.current.has(p.id);
+          const nextModelKey = computePlayerModelKey(
+            p,
+            activePropType,
+            netPower,
+            isPetRacingOnTrack,
+            isSoakingInOnsen
+          );
 
           const existing = meshMap.get(p.id);
           if (!existing) {
@@ -6070,21 +6960,23 @@ export default function Arena3DPage() {
           posAttr.needsUpdate = true;
         }
 
-        // Outdoor Rotenburo Onsen Rising Steam (thicker & taller when Hokkaido temperature drops <= 0°C!)
+        // Outdoor Rotenburo Onsen Rising Steam (thicker & taller when Hokkaido temperature drops <= 0°C or Milk Bath Bomb active!)
         const steamColdMult =
           bkkW && bkkW.temp <= 0 ? 1.42 : bkkW && bkkW.temp <= 8 ? 1.15 : 0.85;
+        const onsenFormulaSteamBoost = onsenController.getSteamBoost();
         for (let si = 0; si < onsenSteamPuffs.length; si++) {
           const sp = onsenSteamPuffs[si];
+          const mult = sp.isOnsenPoolSteam ? steamColdMult * onsenFormulaSteamBoost : steamColdMult;
           const cycle = (elapsed * sp.speed + sp.phase) % 1;
           const fade = cycle < 0.25 ? cycle / 0.25 : 1 - (cycle - 0.25) / 0.75;
           sp.sprite.position.set(
             sp.baseX + Math.sin(elapsed * 1.2 + sp.phase * 4) * 0.35,
-            sp.baseY + cycle * (2.6 * steamColdMult),
+            sp.baseY + cycle * (2.6 * mult),
             sp.baseZ + Math.cos(elapsed * 1.1 + sp.phase * 3) * 0.28
           );
-          const sScale = sp.radius * (0.75 + cycle * 0.95) * steamColdMult;
+          const sScale = sp.radius * (0.75 + cycle * 0.95) * mult;
           sp.sprite.scale.set(sScale, sScale, 1);
-          sp.sprite.material.opacity = Math.min(0.55, fade * 0.38 * steamColdMult);
+          sp.sprite.material.opacity = Math.min(0.62, fade * 0.38 * mult);
         }
 
         // Update active Character Frost Breath Puffs
@@ -6127,17 +7019,241 @@ export default function Arena3DPage() {
         });
 
         const liveCurrentUserId = currentUserIdRef.current;
+        const soakingRipplesFrame: SoakingCharacterRippleInput[] = [];
 
         meshes.forEach((c, idx) => {
           const hScale = c.charParts?.formHeightScale ?? 1;
+          const soakEntry = onsenSoakersRef.current.get(c.id);
           if (c.charParts) {
             c.glbGroup = c.charParts.glbGroup;
             c.mixer = c.charParts.mixer;
             c.rpgBones = c.charParts.rpgBones;
             c.isChibiAnimalGlb = c.charParts.isChibiAnimalGlb;
-            c.charParts.mixer?.update(delta * (c.charParts.animSpeedMult ?? 1));
+            if (!soakEntry) {
+              c.charParts.mixer?.update(delta * (c.charParts.animSpeedMult ?? 1));
+            }
           }
           c.petParts?.mixer?.update(delta);
+          if (soakEntry) {
+            let isWading = false;
+            let wadeDx = 0;
+            let wadeDz = 0;
+
+            if (activeWalkerId === c.id) {
+              const { right: inputRight, forward: inputForward } =
+                globalInputManager.getCombinedMoveAxes();
+              const isSprintHeld = globalInputManager.isActionHeld('sprint');
+
+              if (Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04) {
+                walkTargetRef.current = null;
+                camera.getWorldDirection(scratchCamForward);
+                scratchCamForward.y = 0;
+                if (scratchCamForward.lengthSq() > 0.0001) scratchCamForward.normalize();
+                else scratchCamForward.set(0, 0, -1);
+                scratchCamRight.set(-scratchCamForward.z, 0, scratchCamForward.x).normalize();
+                scratchMoveVec
+                  .set(0, 0, 0)
+                  .addScaledVector(scratchCamRight, inputRight)
+                  .addScaledVector(scratchCamForward, inputForward);
+                const moveLen = scratchMoveVec.length();
+                if (moveLen > 1) scratchMoveVec.divideScalar(moveLen);
+                wadeDx = scratchMoveVec.x;
+                wadeDz = scratchMoveVec.z;
+                isWading = true;
+              } else if (walkTargetRef.current) {
+                const toX = walkTargetRef.current.x - soakEntry.x;
+                const toZ = walkTargetRef.current.z - soakEntry.z;
+                const dist = Math.hypot(toX, toZ);
+                if (dist > 0.22) {
+                  wadeDx = toX / dist;
+                  wadeDz = toZ / dist;
+                  isWading = true;
+                } else {
+                  walkTargetRef.current = null;
+                }
+              }
+
+              const wadeSpeed = isSprintHeld ? 0.135 : 0.095;
+              if (isWading) {
+                const prevTier = soakEntry.tier;
+                const clamped = clampOnsenWadePosition({
+                  worldX: soakEntry.x + wadeDx * wadeSpeed,
+                  worldZ: soakEntry.z + wadeDz * wadeSpeed,
+                  tier: soakEntry.tier,
+                  onsenCenter,
+                  onsenRotY: onsenRig.rotY,
+                  isRingRoad: onsenRig.isRingRoad,
+                });
+                const movedDist = Math.hypot(clamped.x - soakEntry.x, clamped.z - soakEntry.z);
+                soakEntry.x = clamped.x;
+                soakEntry.z = clamped.z;
+                soakEntry.facingY = Math.atan2(-wadeDz, wadeDx);
+                if (clamped.tier !== prevTier) {
+                  soakEntry.tier = clamped.tier;
+                  const nextSeatId = clamped.tier === 'upper' ? 'upper_e' : 'lower_s';
+                  soakEntry.seatId = nextSeatId;
+                  myOnsenSeatIdRef.current = nextSeatId;
+                  setMyOnsenSeatId(nextSeatId);
+                  playOnsenSplashSfx();
+                  onsenController.triggerSplash(
+                    { x: clamped.x, y: clamped.waterSurfaceY, z: clamped.z },
+                    null
+                  );
+                  const meP = playersRef.current.find((pl) => pl.id === c.id);
+                  arenaSyncRef.current?.broadcast('onsen_soak', {
+                    userId: c.id,
+                    seatId: nextSeatId,
+                    tier: clamped.tier,
+                    x: Number(clamped.x.toFixed(2)),
+                    z: Number(clamped.z.toFixed(2)),
+                    facingY: Number(soakEntry.facingY.toFixed(2)),
+                    userName: meP?.name || 'ผู้กล้า',
+                    userEmoji: meP?.emoji || '♨️',
+                  });
+                }
+                if (movedDist < 0.004 && walkTargetRef.current) {
+                  walkTargetRef.current = null;
+                  isWading = false;
+                }
+                if (isWading && activeCamMode === 'follow') {
+                  cameraController.notifyTargetMoving(wadeDx, wadeDz, delta);
+                }
+              }
+
+              if (
+                arenaSyncRef.current &&
+                shouldSendIslandMoveBroadcast({
+                  nowMs: now,
+                  lastSentAtMs: lastMoveBroadcastAtRef.current,
+                  isWalking: isWading,
+                  wasWalking: wasWalkingRef.current,
+                  dx: wadeDx,
+                  dz: wadeDz,
+                  lastDx: lastMoveDirRef.current.dx,
+                  lastDz: lastMoveDirRef.current.dz,
+                })
+              ) {
+                lastMoveBroadcastAtRef.current = now;
+                lastMoveDirRef.current.dx = isWading ? wadeDx : 0;
+                lastMoveDirRef.current.dz = isWading ? wadeDz : 0;
+                arenaSyncRef.current.broadcast('move', {
+                  d: encodeCompactIslandMove({
+                    userId: c.id,
+                    x: soakEntry.x,
+                    z: soakEntry.z,
+                    vx: isWading ? wadeDx * (wadeSpeed * 60) : 0,
+                    vz: isWading ? wadeDz * (wadeSpeed * 60) : 0,
+                    rotY: soakEntry.facingY,
+                    isWalking: isWading,
+                  }),
+                });
+              }
+              wasWalkingRef.current = isWading;
+              fishingRigGroup.visible = false;
+              biteAlertSprite.visible = false;
+              if (!isNearOnsenRef.current) {
+                isNearOnsenRef.current = true;
+                setIsNearOnsen(true);
+              }
+            } else {
+              // Remote soaking player: smoothly follow incoming realtime wading pose clamped inside their pool tier
+              const remoteSoakPose = islandInterpolatorRef.current.samplePose(
+                c.id,
+                soakEntry.x,
+                0.2,
+                soakEntry.z,
+                soakEntry.facingY,
+                now,
+                delta
+              );
+              if (remoteSoakPose) {
+                const clampedRemote = clampOnsenWadePosition({
+                  worldX: remoteSoakPose.x,
+                  worldZ: remoteSoakPose.z,
+                  tier: soakEntry.tier,
+                  onsenCenter,
+                  onsenRotY: onsenRig.rotY,
+                  isRingRoad: onsenRig.isRingRoad,
+                });
+                const stepD = Math.hypot(clampedRemote.x - soakEntry.x, clampedRemote.z - soakEntry.z);
+                soakEntry.x = clampedRemote.x;
+                soakEntry.z = clampedRemote.z;
+                soakEntry.tier = clampedRemote.tier;
+                soakEntry.facingY = remoteSoakPose.rotY;
+                isWading = remoteSoakPose.isWalking || stepD > 0.015;
+              }
+            }
+
+            // Sample live pool surface Y + smooth stair elevation for seamless 2-tier climbing!
+            const surfaceEval = clampOnsenWadePosition({
+              worldX: soakEntry.x,
+              worldZ: soakEntry.z,
+              tier: soakEntry.tier,
+              onsenCenter,
+              onsenRotY: onsenRig.rotY,
+              isRingRoad: onsenRig.isRingRoad,
+            });
+            const waterSurfaceY = surfaceEval.waterSurfaceY;
+            const rScSoak = c.rankScale ?? 1;
+            const submergedY =
+              computeOnsenSubmergedRootY(waterSurfaceY, {
+                rankScale: rScSoak,
+                formHeightScale: hScale,
+                isChibiAnimalGlb: c.isChibiAnimalGlb,
+              }) + surfaceEval.stairLift;
+            const isSplashed = now < (soakEntry.splashedUntil ?? 0);
+            const bob = isWading
+              ? Math.sin(elapsed * 6.8 + idx) * 0.048
+              : Math.sin(elapsed * 1.85 + idx * 1.1) * 0.028;
+            const splashHop = isSplashed ? Math.abs(Math.sin(elapsed * 22)) * 0.14 : 0;
+            c.rootGroup.position.set(soakEntry.x, submergedY + bob + splashHop, soakEntry.z);
+            c.targetPos.copy(c.rootGroup.position);
+            c.rootGroup.rotation.y =
+              soakEntry.facingY + (isSplashed ? Math.sin(elapsed * 28) * 0.18 : 0);
+            c.bounceGroup.position.set(0, 0, 0);
+            c.bounceGroup.rotation.set(
+              0,
+              0,
+              isWading
+                ? Math.sin(elapsed * 7.2 + idx) * 0.065
+                : Math.sin(elapsed * 1.3 + idx) * 0.025
+            );
+            if (c.charParts?.groundPropGroup) {
+              c.charParts.groundPropGroup.visible = false;
+            }
+            setCharacterExpression(c, isSplashed ? 'angry' : isWading ? 'normal' : 'happy');
+            if (c.rpgBones) {
+              if (c.rpgBones.armLeftBone) {
+                c.rpgBones.armLeftBone.rotation.set(
+                  isWading ? 0.35 + Math.sin(elapsed * 7.5 + idx) * 0.45 : 0.18,
+                  isWading ? 0.35 + Math.cos(elapsed * 7.5 + idx) * 0.32 : 0.25,
+                  -0.38 + Math.sin(elapsed * (isWading ? 7.5 : 1.6) + idx) * (isWading ? 0.16 : 0.05)
+                );
+              }
+              if (c.rpgBones.armRightBone) {
+                c.rpgBones.armRightBone.rotation.set(
+                  isWading ? 0.35 - Math.sin(elapsed * 7.5 + idx) * 0.45 : 0.18,
+                  isWading ? -0.35 + Math.cos(elapsed * 7.5 + idx) * 0.32 : -0.25,
+                  0.38 - Math.sin(elapsed * (isWading ? 7.5 : 1.6) + idx) * (isWading ? 0.16 : 0.05)
+                );
+              }
+              if (c.rpgBones.headBone) {
+                c.rpgBones.headBone.rotation.set(
+                  -0.05 + Math.sin(elapsed * (isWading ? 4.2 : 1.2) + idx) * 0.04,
+                  Math.sin(elapsed * 0.7 + idx) * (isWading ? 0.07 : 0.14),
+                  Math.sin(elapsed * (isWading ? 6.5 : 1.1) + idx) * 0.05
+                );
+              }
+            }
+            if (!surfaceEval.onStairs) {
+              soakingRipplesFrame.push({
+                x: soakEntry.x,
+                z: soakEntry.z,
+                waterSurfaceY,
+                phaseOffset: (idx * 0.31) % 1,
+              });
+            }
+          }
           if (c.id === liveCurrentUserId) {
             foundCurrentUserMesh = true;
             const rSc = c.rankScale ?? 1;
@@ -6150,7 +7266,7 @@ export default function Arena3DPage() {
             );
             plumbobMesh.rotation.y = elapsed * 2.4;
           }
-          if (activeWalkerId === c.id) {
+          if (!soakEntry && activeWalkerId === c.id) {
             const { right: inputRight, forward: inputForward } =
               globalInputManager.getCombinedMoveAxes();
             const isSprintHeld = globalInputManager.isActionHeld('sprint');
@@ -6331,6 +7447,16 @@ export default function Arena3DPage() {
               setIsNearFortune(nearFortuneNow);
             }
 
+            const distToOnsen = Math.hypot(
+              c.rootGroup.position.x - onsenCenter.x,
+              c.rootGroup.position.z - onsenCenter.z
+            );
+            const nearOnsenNow = distToOnsen < 15.0;
+            if (nearOnsenNow !== isNearOnsenRef.current) {
+              isNearOnsenRef.current = nearOnsenNow;
+              setIsNearOnsen(nearOnsenNow);
+            }
+
             // ตรวจระยะใกล้ขอบทะเลโค้งรอบเกาะ (<= 3.8 หน่วยจากขอบเกาะโค้งและสะพานปลา) เพื่อเปิดกิจกรรมตกปลา 🎣
             const shoreHit = evaluateIslandShoreAndPierFishing(
               c.rootGroup.position.x,
@@ -6433,7 +7559,7 @@ export default function Arena3DPage() {
               fishingRigGroup.visible = false;
               biteAlertSprite.visible = false;
             }
-          } else {
+          } else if (!soakEntry) {
             const remoteFish = remoteFishingStateRef.current[c.id];
             const isRemoteFishing =
               Boolean(remoteFish) &&
@@ -6584,8 +7710,8 @@ export default function Arena3DPage() {
           const rScale = c.rankScale ?? 1;
           const riderLift = (c.charParts?.riderGroup?.position.y ?? 0) * hScale * rScale;
 
-          // Emit rhythmic white Frost Breath Puff when live Hokkaido temperature is <= 4°C
-          if (!activeFestivalWeather && bkkW && bkkW.temp <= 4) {
+          // Emit rhythmic white Frost Breath Puff when live Hokkaido temperature is <= 4°C (skip while warm in Onsen!)
+          if (!soakEntry && !activeFestivalWeather && bkkW && bkkW.temp <= 4) {
             const lastB = lastCharBreathAt[c.id] ?? -10 + (idx % 7) * 0.27;
             if (elapsed - lastB >= 1.85) {
               lastCharBreathAt[c.id] = elapsed;
@@ -6658,6 +7784,7 @@ export default function Arena3DPage() {
         });
 
         if (!foundCurrentUserMesh) plumbobMesh.visible = false;
+        onsenController.update(delta, elapsed, soakingRipplesFrame);
 
         const delivery = pendingDeliveryRef.current;
         if (delivery) {
@@ -7578,6 +8705,62 @@ export default function Arena3DPage() {
         return;
       }
 
+      // Clicking directly on the 3D 2-Tier Onsen pool:
+      // - While already soaking: click anywhere in the water to wade there (or click Upper Pool to hop up!)
+      // - While outside: enters immediately when near, or walks right up to the pool rim!
+      {
+        const onsenHits = raycaster.intersectObject(onsenRig.group, true);
+        if (onsenHits.length > 0) {
+          const hitObj = onsenHits[0].object;
+          const hitPt = onsenHits[0].point;
+          const clickedUpper = Boolean(
+            onsenRig.upperPoolMesh &&
+              (hitObj === onsenRig.upperPoolMesh || hitPt.y >= 0.72)
+          );
+          const myUid = walkingSpectatorIdRef.current;
+          if (myOnsenSeatIdRef.current && myUid !== null) {
+            const curEntry = onsenSoakersRef.current.get(myUid);
+            if (curEntry) {
+              const targetTier: OnsenPoolTier = clickedUpper ? 'upper' : 'lower';
+              if (targetTier !== curEntry.tier && onsenRig.isRingRoad) {
+                handleOnsenSwitchTierRef.current(targetTier);
+              }
+              const clampedDest = clampOnsenWadePosition({
+                worldX: hitPt.x,
+                worldZ: hitPt.z,
+                tier: onsenRig.isRingRoad ? targetTier : 'lower',
+                onsenCenter,
+                onsenRotY: onsenRig.rotY,
+                isRingRoad: onsenRig.isRingRoad,
+              });
+              walkTargetRef.current = new THREE.Vector3(
+                clampedDest.x,
+                clampedDest.waterSurfaceY,
+                clampedDest.z
+              );
+            }
+            return;
+          }
+          if (myUid !== null) {
+            if (isNearOnsenRef.current) {
+              enterOnsenRef.current(clickedUpper ? 'upper' : 'lower');
+            } else {
+              walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 12.6);
+              showToast('♨️', 'กำลังเดินไปที่บ่อออนเซ็น', 'เดินถึงหน้าบ่อแล้วกดปุ่ม ♨️ ลงแช่ออนเซ็น หรือคลิกบ่ออีกรอบได้เลย!');
+            }
+          } else {
+            cameraLookAtRef.current.set(onsenCenter.x, 2.4, onsenCenter.z);
+            cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 14.5, onsenCenter.z + 22.0);
+            showToast('♨️', 'บ่อออนเซ็นฮอกไกโด 2 ชั้น', 'เข้าสู่ระบบตัวละครก่อนเพื่อลงแช่ออนเซ็นนะครับ!');
+          }
+          return;
+        }
+        // Prevent clicking dry ground outside the Onsen from walking out while soaking
+        if (myOnsenSeatIdRef.current) {
+          return;
+        }
+      }
+
       // Clicking a 3D character mesh expands their full floating tag in Overview mode
       {
         const clickCandidates: THREE.Object3D[] = [];
@@ -7675,17 +8858,29 @@ export default function Arena3DPage() {
         m.rootGroup.userData.disposed = true;
         if (m.petParts) m.petParts.petGroup.userData.disposed = true;
         if (m.isSpectator && activeWalkerPersistId !== null && m.id === activeWalkerPersistId) {
-          savedSpectatorPosRef.current[m.id] = {
-            x: m.rootGroup.position.x,
-            y: m.rootGroup.position.y,
-            z: m.rootGroup.position.z,
-            rotY: m.rootGroup.rotation.y,
-          };
+          if (onsenSoakersRef.current.has(m.id)) {
+            const safeExit = resolveOnsenExitWorld(onsenCenter, onsenRig.isRingRoad);
+            savedSpectatorPosRef.current[m.id] = {
+              x: safeExit.x,
+              y: 0.2,
+              z: safeExit.z,
+              rotY: safeExit.facingY,
+            };
+          } else {
+            savedSpectatorPosRef.current[m.id] = {
+              x: m.rootGroup.position.x,
+              y: m.rootGroup.position.y,
+              z: m.rootGroup.position.z,
+              rotY: m.rootGroup.rotation.y,
+            };
+          }
           spectatorPosDirtyRef.current = true;
         }
       });
       flushSavedSpectatorPositions(true);
       islandLoop.dispose();
+      onsenController.dispose();
+      onsenCtrlRef.current = null;
       fortuneBoothController.dispose();
       fountainTagEl?.remove();
       foodMarketTagEl?.remove();
@@ -7740,7 +8935,7 @@ export default function Arena3DPage() {
       pairedActivitiesRef.current,
       currentUserId
     );
-  }, [playersLoadedOnce, sceneSignature, rankedPlayers, pairedActivities, currentUserId]);
+  }, [playersLoadedOnce, sceneSignature, rankedPlayers, pairedActivities, currentUserId, onsenSoakerVersion]);
 
   // Incremental North Village House Sync (updates village meshes & obstacles without tearing down main THREE.Scene)
   useEffect(() => {
@@ -11073,6 +12268,8 @@ export default function Arena3DPage() {
               isNearCafe,
               isNearFortune,
               isNearQuestBoard,
+              isNearOnsen,
+              isSoakingInOnsen: Boolean(myOnsenSeatId),
               isNearOcean,
               nearbyHouse,
               currentUserOwnsHouse,
@@ -11087,6 +12284,8 @@ export default function Arena3DPage() {
                 setIsContractBoardDailyNotice(false);
                 setIsContractBoardOpen(true);
               },
+              onEnterOnsen: () => enterOnsen('lower'),
+              onOpenOnsenEgg: () => setIsOnsenEggOpen(true),
               onEnterOwnHouse: () => {
                 setViewingHouseOwnerId(null);
                 setSelectedHousePlotIndex(null);
@@ -11113,6 +12312,8 @@ export default function Arena3DPage() {
         const isIslandGamepadVisible =
           showTouchGamepad &&
           walkingSpectatorId !== null &&
+          !myOnsenSeatId &&
+          !isOnsenEggOpen &&
           !games.isAnyGameOpen &&
           !isJoinOpen &&
           !isHouseModalOpen &&
@@ -11148,6 +12349,8 @@ export default function Arena3DPage() {
               isNearCafe={isNearCafe}
               isNearFortune={isNearFortune}
               isNearQuestBoard={isNearQuestBoard}
+              isNearOnsen={isNearOnsen}
+              isSoakingInOnsen={Boolean(myOnsenSeatId)}
               isNearOcean={isNearOcean}
               nearbyHouse={nearbyHouse}
               currentUserOwnsHouse={currentUserOwnsHouse}
@@ -11169,6 +12372,8 @@ export default function Arena3DPage() {
                 setIsContractBoardDailyNotice(false);
                 setIsContractBoardOpen(true);
               }}
+              onEnterOnsen={() => enterOnsen('lower')}
+              onOpenOnsenEgg={() => setIsOnsenEggOpen(true)}
               onEnterOwnHouse={() => {
                 setViewingHouseOwnerId(null);
                 setSelectedHousePlotIndex(null);
@@ -11196,6 +12401,45 @@ export default function Arena3DPage() {
                 openRadialActivityMenu(window.innerWidth / 2, window.innerHeight / 2)
               }
               onToggleRoam={handleToggleRoam}
+            />
+            <OnsenSoakHud
+              myTier={
+                myOnsenSeatId
+                  ? (resolveOnsenSeatById(myOnsenSeatId)?.tier ?? 'lower')
+                  : null
+              }
+              isRingRoad={onsenMetaRef.current.isRingRoad}
+              batherCount={onsenSoakersRef.current.size}
+              soakElapsedSec={onsenSoakElapsedSec}
+              dailyStatus={onsenDailyStatus}
+              activeBathBomb={activeBathBomb}
+              currentUserPoints={
+                currentUserId
+                  ? (players.find((pl) => pl.id === currentUserId)?.points ?? null)
+                  : null
+              }
+              isLoggedIn={Boolean(currentUserId && currentUserId > 0)}
+              hokkaidoTempC={bkkWeather?.temp ?? null}
+              claimingSoak={claimingOnsenSoak}
+              buyingBathBombId={buyingBathBombId}
+              splashCooldown={onsenSplashCooldown}
+              yuzuCooldown={onsenYuzuCooldown}
+              onExitOnsen={exitOnsen}
+              onSwitchTier={handleOnsenSwitchTier}
+              onSplash={handleOnsenSplash}
+              onFeedYuzu={handleOnsenFeedYuzu}
+              onClaimDailySoak={handleOnsenClaimDailySoak}
+              onBuyBathBomb={handleOnsenBuyBathBomb}
+              onOpenEggGame={() => setIsOnsenEggOpen(true)}
+            />
+
+            <OnsenEggModal
+              isOpen={isOnsenEggOpen}
+              dailyStatus={onsenDailyStatus}
+              hokkaidoTempC={bkkWeather?.temp ?? null}
+              isLoggedIn={Boolean(currentUserId && currentUserId > 0)}
+              onClose={() => setIsOnsenEggOpen(false)}
+              onSubmitBoil={handleOnsenSubmitEgg}
             />
           </>
         );

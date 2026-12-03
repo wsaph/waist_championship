@@ -10,6 +10,7 @@ import {
   getQualityConfig,
   type QualityMode,
 } from '@/engine/scene/scene_manager';
+import { getSharedSfxAudioContext } from '@/engine/core/audio_manager';
 import { sessionFetch } from '@/lib/client_session';
 import {
   BaseRoomController,
@@ -336,7 +337,7 @@ export function SumoArenaModal({
     promotedName?: string;
   } | null>(null);
   const [sparks, setSparks] = useState<SumoSpark[]>([]);
-  const [shake, setShake] = useState<boolean>(false);
+  const cameraShakeRef = useRef<number>(0);
 
   const [cdTsuppariUntil, setCdTsuppariUntil] = useState<number>(0);
   const [cdYorikiriUntil, setCdYorikiriUntil] = useState<number>(0);
@@ -559,11 +560,8 @@ export function SumoArenaModal({
 
   const playSumoSfx = useCallback((kind: 'taiko' | 'slap' | 'charge' | 'quake' | 'ringout') => {
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getSharedSfxAudioContext();
+      if (!ctx) return;
       const t = ctx.currentTime;
       const tone = (f1: number, f2: number, start: number, dur: number, type: OscillatorType, vol: number) => {
         const osc = ctx.createOscillator();
@@ -593,7 +591,6 @@ export function SumoArenaModal({
         tone(150, 42, 0, 0.42, 'sawtooth', 0.34);
         tone(523.25, 783.99, 0.16, 0.3, 'triangle', 0.22);
       }
-      setTimeout(() => ctx.close().catch(() => {}), 800);
     } catch {
       // ignore audio error
     }
@@ -710,6 +707,7 @@ export function SumoArenaModal({
       ringOutFall: 0,
     };
     bodiesRef.current.quakeWave = { x: 0, z: 0, startedAt: 0, active: false };
+    cameraShakeRef.current = 0;
     remoteTargetRef.current = {
       x: mySideRef.current === 'p1' ? 1.42 : -1.42,
       z: 0,
@@ -837,8 +835,7 @@ export function SumoArenaModal({
       const loserSide = roundWinner === 'p1' ? 'p2' : 'p1';
       bodiesRef.current[loserSide].ringOutFall = 0.01;
       playSumoSfx('ringout');
-      setShake(true);
-      setTimeout(() => setShake(false), 340);
+      cameraShakeRef.current = Math.max(cameraShakeRef.current, 0.34);
 
       const nextScores = {
         p1: roundScoreRef.current.p1 + (roundWinner === 'p1' ? 1 : 0),
@@ -974,8 +971,7 @@ export function SumoArenaModal({
           active: true,
         };
         playSumoSfx('quake');
-        setShake(true);
-        setTimeout(() => setShake(false), 240);
+        cameraShakeRef.current = Math.max(cameraShakeRef.current, 0.22);
       }
 
       if (dist <= move.reach) {
@@ -1506,8 +1502,11 @@ export function SumoArenaModal({
     };
     window.addEventListener('resize', onResize);
 
-    const clock = new THREE.Clock();
+    const BASE_CAM_X = 0;
+    const BASE_CAM_Y = 6.2;
+    const BASE_CAM_Z = 7.6;
     let frameId = 0;
+    let elapsedSec = 0;
     let hostSimSec = 0;
     let broadcastAccumSec = 0;
     let lastBotActionAt = 0;
@@ -1536,10 +1535,11 @@ export function SumoArenaModal({
 
     const stepSumoTick = (dt: number, elapsed: number, nowPerf: number, skipWebgl: boolean) => {
       if (!skipWebgl) {
-        // Gentle snowfall
+        // Gentle frame-rate-independent snowfall
         const sAttr = snowGeo.getAttribute('position') as THREE.BufferAttribute;
+        const snowStep = 0.028 * dt * 60;
         for (let i = 0; i < snowCount; i++) {
-          let sy = sAttr.getY(i) - 0.028;
+          let sy = sAttr.getY(i) - snowStep;
           if (sy < -0.5) sy = 7.5;
           sAttr.setY(i, sy);
         }
@@ -1625,6 +1625,7 @@ export function SumoArenaModal({
           const stepRes = stepSumoRingPhysics(b1, b2, dt, DOHYO_RING_RADIUS);
           if (stepRes.collided && stepRes.impactSpeed > 2.4) {
             playSumoSfx('slap');
+            cameraShakeRef.current = Math.max(cameraShakeRef.current, 0.08);
             addSpark((b1.x + b2.x) * 0.5, (b1.z + b2.z) * 0.5, '💥 พุงชนพุง!!', '#facc15');
           }
 
@@ -1679,6 +1680,7 @@ export function SumoArenaModal({
           const stepRes = stepSumoRingPhysics(b1, b2, dt, DOHYO_RING_RADIUS);
           if (stepRes.collided && stepRes.impactSpeed > 2.4) {
             playSumoSfx('slap');
+            cameraShakeRef.current = Math.max(cameraShakeRef.current, 0.08);
             addSpark((b1.x + b2.x) * 0.5, (b1.z + b2.z) * 0.5, '💥 พุงชนพุง!!', '#facc15');
           }
 
@@ -1775,6 +1777,7 @@ export function SumoArenaModal({
           const stepRes = stepSumoRingPhysics(b1, b2, dt, DOHYO_RING_RADIUS);
           if (stepRes.collided && stepRes.impactSpeed > 2.4) {
             playSumoSfx('slap');
+            cameraShakeRef.current = Math.max(cameraShakeRef.current, 0.08);
             addSpark((b1.x + b2.x) * 0.5, (b1.z + b2.z) * 0.5, '💥 พุงชนพุง!!', '#facc15');
           }
           if (stepRes.p1RingOut && stepRes.p2RingOut) {
@@ -1850,18 +1853,33 @@ export function SumoArenaModal({
       });
 
       if (!skipWebgl) {
+        if (cameraShakeRef.current > 0.001) {
+          const mag = cameraShakeRef.current;
+          camera.position.set(
+            BASE_CAM_X + (Math.random() - 0.5) * mag * 1.35,
+            BASE_CAM_Y + (Math.random() - 0.5) * mag * 1.1,
+            BASE_CAM_Z
+          );
+          cameraShakeRef.current = Math.max(0, cameraShakeRef.current - dt * 1.15);
+        } else if (camera.position.x !== BASE_CAM_X || camera.position.y !== BASE_CAM_Y) {
+          camera.position.set(BASE_CAM_X, BASE_CAM_Y, BASE_CAM_Z);
+        }
         renderer.render(scene, camera);
       }
     };
 
+    let lastFrameMs = performance.now();
     const animate = () => {
       frameId = requestAnimationFrame(animate);
+      const nowPerf = performance.now();
       if (typeof document !== 'undefined' && document.hidden) {
-        clock.getDelta();
+        lastFrameMs = nowPerf;
         return;
       }
-      const dt = Math.min(0.05, clock.getDelta());
-      stepSumoTick(dt, clock.elapsedTime, performance.now(), false);
+      const dt = Math.min(0.05, Math.max(0.001, (nowPerf - lastFrameMs) / 1000));
+      lastFrameMs = nowPerf;
+      elapsedSec += dt;
+      stepSumoTick(dt, elapsedSec, nowPerf, false);
     };
 
     let lastBgSumoMs = performance.now();
@@ -1869,7 +1887,8 @@ export function SumoArenaModal({
       if (!isBotMatchRef.current && mySideRef.current === 'p1' && modeStateRef.current === 'fighting') {
         const bgDt = Math.min(0.05, Math.max(0.016, (bgNowMs - lastBgSumoMs) / 1000));
         lastBgSumoMs = bgNowMs;
-        stepSumoTick(bgDt, clock.elapsedTime, bgNowMs, true);
+        elapsedSec += bgDt;
+        stepSumoTick(bgDt, elapsedSec, bgNowMs, true);
       }
     }, 50);
 
@@ -1918,11 +1937,7 @@ export function SumoArenaModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 select-none">
-      <div
-        className={`relative w-full max-w-3xl max-h-[95dvh] flex flex-col rounded-2xl border-2 border-amber-400/90 bg-gradient-to-b from-purple-950 via-slate-950 to-zinc-950 shadow-[0_0_50px_rgba(245,158,11,0.38)] overflow-hidden transition-transform duration-75 ${
-          shake ? 'translate-x-1.5 -translate-y-1' : ''
-        }`}
-      >
+      <div className="relative w-full max-w-3xl max-h-[95dvh] flex flex-col rounded-2xl border-2 border-amber-400/90 bg-gradient-to-b from-purple-950 via-slate-950 to-zinc-950 shadow-[0_0_50px_rgba(245,158,11,0.38)] overflow-hidden">
         {/* Top Kokugikan Sumo Header */}
         <div className="px-4 py-2.5 bg-gradient-to-r from-purple-950 via-red-950 to-amber-950 border-b-2 border-amber-400/80 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">

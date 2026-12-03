@@ -381,8 +381,8 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       `Expected >= 4.5 units clearance from top house back (${northMetrics.topHouseBackZ}) to north pines (${northMetrics.northPineZ})`
     );
 
-    // Verify generous breathing gap between 2-Tier Onsen East edge and Village Plot #0 West edge
-    const onsenEastEdge = onsenCenter.x + 9.5; // -23.5
+    // Verify generous breathing gap between enlarged 1.25x 2-Tier Onsen East edge and Village Plot #0 West edge
+    const onsenEastEdge = onsenCenter.x + 11.5; // -21.5
     const firstHouseWestEdge = slots[0].position.x - slots[0].halfW; // -2.2 - 6.5 = -8.7
     assert.ok(
       firstHouseWestEdge - onsenEastEdge >= 10.0,
@@ -404,7 +404,7 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       { name: 'GoldenDumbbell', minX: 25.8 - 1.5, maxX: 25.8 + 1.5, minZ: 9.8 - 0.9, maxZ: 9.8 + 0.9 },
       { name: 'FoodMarket', minX: foodZoneCenter.x - 12.0, maxX: foodZoneCenter.x + 12.0, minZ: foodZoneCenter.z - 9.5, maxZ: foodZoneCenter.z + 9.5 },
       { name: 'LighthouseHill', minX: lighthousePos.x - 10.0, maxX: lighthousePos.x + 10.0, minZ: lighthousePos.z - 10.0, maxZ: lighthousePos.z + 10.0 },
-      { name: 'Onsen2Tier', minX: onsenCenter.x - 9.5, maxX: onsenCenter.x + 9.5, minZ: onsenCenter.z - 9.5, maxZ: onsenCenter.z + 9.5 },
+      { name: 'Onsen2Tier', minX: onsenCenter.x - 11.5, maxX: onsenCenter.x + 11.5, minZ: onsenCenter.z - 11.5, maxZ: onsenCenter.z + 11.5 },
       { name: 'PetCafe', minX: cafePos.x - 5.48, maxX: cafePos.x + 5.48, minZ: cafePos.z - 5.98, maxZ: cafePos.z + 5.98 },
       { name: 'FortuneBooth', minX: fortunePos.x - 4.9, maxX: fortunePos.x + 4.9, minZ: fortunePos.z - 4.9, maxZ: fortunePos.z + 4.9 },
       { name: 'QuestBoard', minX: questBoardPos.x - 3.3, maxX: questBoardPos.x + 3.3, minZ: questBoardPos.z - 2.1, maxZ: questBoardPos.z + 2.1 },
@@ -483,7 +483,7 @@ test('Full Island Spatial Layout Audit (Hero-Scale Living Town 164×112): ZERO o
       fortuneRotY: 0.48,
       fortuneRadius: 4.9,
       onsenCenter,
-      onsenRadius: 9.2,
+      onsenRadius: 11.4,
       foodZoneCenter,
       foodZoneRotY: 0.12,
       foodHalfW: 4.5,
@@ -1170,6 +1170,33 @@ test('Hokkaido Living Town Character Distribution: spreads 36 characters cleanly
   const coords = Array.from(spawnMap.entries());
   const zones = new Set(coords.map(([, v]) => v.zone));
   assert.ok(zones.size >= 7, `Expected characters across >= 7 town zones, got ${Array.from(zones).join(', ')}`);
+
+  // Cross-client determinism: changing currentUserId or shuffling player order yields 100% IDENTICAL spawns!
+  const reversedPlayers = [...samplePlayers].reverse();
+  const guestMap = collision.computeIslandTownSpawnPositions({
+    players: reversedPlayers,
+    currentUserId: null,
+    bounds: walkBounds,
+    obstacles: allObstacles,
+  });
+  const otherAccountMap = collision.computeIslandTownSpawnPositions({
+    players: reversedPlayers,
+    currentUserId: 12,
+    bounds: walkBounds,
+    obstacles: allObstacles,
+  });
+  for (const [uid, pos] of coords) {
+    assert.deepEqual(
+      guestMap.get(uid),
+      pos,
+      `Spawn for player #${uid} must be identical for guests & reversed order`
+    );
+    assert.deepEqual(
+      otherAccountMap.get(uid),
+      pos,
+      `Spawn for player #${uid} must be identical regardless of logged-in currentUserId`
+    );
+  }
 
   // Verify even a small 8-player room spreads across ALL 4 island quadrants (ZERO clumping!)
   const smallMap = collision.computeIslandTownSpawnPositions({

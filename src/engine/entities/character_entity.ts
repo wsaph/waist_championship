@@ -5636,7 +5636,9 @@ export function buildCharacterMesh({
   );
   headGroup.add(powerTransform.powerHeadGroup, powerTransform.powerFaceGroup);
   bounceGroup.add(powerTransform.powerFx.auraGroup);
-  powerTransform.decorateFallbackTorso(bodyMesh);
+  if (!onsenSoakMode) {
+    powerTransform.decorateFallbackTorso(bodyMesh);
+  }
   if (powerTransform.lockPowerFace) {
     normalEyes.visible = false;
   }
@@ -5780,7 +5782,9 @@ export function buildCharacterMesh({
 
     fallbackGroup.visible = false;
     riderGroup.add(rig.group);
-    powerTransform.decoratePlushTorso(rig.torsoVisualGroup, rig.torsoBone);
+    if (!onsenSoakMode) {
+      powerTransform.decoratePlushTorso(rig.torsoVisualGroup, rig.torsoBone);
+    }
     if (mountParts && !isInitFloorProp) {
       rig.legLeftBone.rotation.set(-0.92, 0.2, 0.36);
       rig.legRightBone.rotation.set(-0.92, -0.2, -0.36);
@@ -9882,14 +9886,14 @@ export function buildFantasyArenaDecor(
       [-47.5, -42.5, 11.6],
       [-52.5, -37.5, 10.2],
       [-46.0, -48.5, 13.2],
-      [-44.5, -35.0, 9.6],
+      [-47.2, -35.0, 9.6],
       [-48.5, -32.5, 12.0],
-      // Onsen north & east forest wrap
-      [-39.5, -49.5, 13.8],
-      [-33.0, -50.2, 11.4],
-      [-26.5, -49.2, 14.0],
-      [-21.5, -46.5, 10.6],
-      [-23.0, -41.5, 9.2],
+      // Onsen north & east forest wrap (spaced cleanly around the enlarged 1.25x 2-Tier Onsen)
+      [-40.5, -50.8, 13.8],
+      [-33.0, -51.6, 11.4],
+      [-26.0, -50.4, 14.0],
+      [-20.5, -47.2, 10.6],
+      [-19.6, -42.0, 9.2],
       // Dynamic dense forest curtain directly behind the staggered North Village row (hugging northEdgeZ)
       [-15.5, northEdgeZ, 13.6],
       [-11.0, northEdgeZ + 2.4, 10.4],
@@ -10397,18 +10401,19 @@ export function buildFantasyArenaDecor(
           ? Math.abs(northEdgeZ) - 1.4
           : trackWidth / 2 + 8.5 + Math.max(0, specRows - 1) * 3.4);
 
-  // 6A. Hero 2-Tier Cascading Volcanic-Rock Rotenburo Onsen (r = 9.5 in Ring-Road mode, upper & lower linked steaming pools, giant boulders & Capybaras!)
+  // 6A. Grand 2-Tier Cascading Volcanic-Rock Rotenburo Onsen (1.25× expanded hero scale: r = 11.4 in Ring-Road mode, upper & lower linked steaming pools, giant boulders & Capybaras!)
   {
     const onsenX = onsenCenter.x;
     const onsenZ = onsenCenter.z;
-    const onsenScale = isRingRoad ? 2.2 : 1.0;
+    const grand = isRingRoad ? 1.25 : 1.0;
+    const onsenScale = isRingRoad ? 2.2 * grand : 1.0;
     const onsenGroup = new THREE.Group();
     onsenGroup.position.set(onsenX, 0.0, onsenZ);
     onsenGroup.rotation.y = isRingRoad ? 0.1 : isPlazaLayout ? 0.14 : 0;
 
     // Grounded soft contact shadow beneath the entire Onsen rock complex
     onsenGroup.add(
-      createSoftContactShadowMesh(isRingRoad ? 10.6 : 4.2, isRingRoad ? 9.8 : 3.8, {
+      createSoftContactShadowMesh(isRingRoad ? 10.6 * grand : 4.2, isRingRoad ? 9.8 * grand : 3.8, {
         y: CONTACT_SHADOW_DEFAULT_Y,
         opacity: 0.34,
       })
@@ -10424,10 +10429,10 @@ export function buildFantasyArenaDecor(
       opacity: 0.92,
     });
 
-    // Lower Wide Turquoise Mineral Pool (r = 8.4 in Ring-Road mode)
-    const waterRad = isRingRoad ? 8.4 : 2.9;
+    // Lower Wide Turquoise Mineral Pool (r = 10.5 in enlarged Ring-Road mode!)
+    const waterRad = isRingRoad ? 8.4 * grand : 2.9;
     const waterPool = new THREE.Mesh(
-      new THREE.CylinderGeometry(waterRad, waterRad * 0.96, 0.32, 34),
+      new THREE.CylinderGeometry(waterRad, waterRad * 0.96, 0.32, 38),
       onsenWaterMat
     );
     waterPool.scale.set(1.0, 1, isRingRoad ? 0.92 : 0.85);
@@ -10442,15 +10447,18 @@ export function buildFantasyArenaDecor(
     // Upper Elevated Cascading Terrace Pool + Waterfall Cascade (Ring-Road Hero Onsen 2-Tier feature!)
     if (isRingRoad) {
       const upperTerraceRock = new THREE.Mesh(
-        new THREE.CylinderGeometry(4.5, 5.2, 0.86, 20),
+        new THREE.CylinderGeometry(4.5 * grand, 5.2 * grand, 0.86, 24),
         getCachedToonMaterial('onsen_upper_terrace_stone', { color: '#6b7588', outline: false })
       );
-      upperTerraceRock.position.set(-2.4, 0.45, -2.5);
+      upperTerraceRock.position.set(-2.4 * grand, 0.45, -2.5 * grand);
       upperTerraceRock.receiveShadow = true;
       upperTerraceRock.castShadow = true;
 
-      const upperPool = new THREE.Mesh(new THREE.CylinderGeometry(3.85, 3.85, 0.24, 24), onsenWaterMat);
-      upperPool.position.set(-2.4, 0.88, -2.5);
+      const upperPool = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.85 * grand, 3.85 * grand, 0.24, 28),
+        onsenWaterMat
+      );
+      upperPool.position.set(-2.4 * grand, 0.88, -2.5 * grand);
       upperPoolMesh = upperPool;
 
       // Glowing turquoise waterfall sheet cascading from upper pool down into lower soaking pool (dedicated material for Bath Bombs)
@@ -10462,25 +10470,80 @@ export function buildFantasyArenaDecor(
         transparent: true,
         opacity: 0.86,
       });
-      const cascade = new THREE.Mesh(createRoundedBoxGeometry(1.75, 0.86, 0.48, 2, 0.14), cascadeMat);
-      cascade.position.set(-0.2, 0.56, -0.35);
+      const cascade = new THREE.Mesh(
+        createRoundedBoxGeometry(1.75 * grand, 0.86, 0.48 * grand, 2, 0.14),
+        cascadeMat
+      );
+      cascade.position.set(-0.2 * grand, 0.56, -0.35 * grand);
       cascade.rotation.y = 0.72;
       cascade.rotation.x = 0.32;
       cascadeMesh = cascade;
       onsenGroup.add(upperTerraceRock, upperPool, cascade);
 
       // Snow-capped giant terrace boulders crowning the upper spring pool
-      for (let ur = 0; ur < 8; ur++) {
-        const ua = Math.PI * 0.72 + (ur / 7) * Math.PI * 1.38;
-        const ux = -2.4 + Math.cos(ua) * 4.35;
-        const uz = -2.5 + Math.sin(ua) * 4.25;
-        const uRock = createOrganicRock(1.15 + (ur % 3) * 0.28, 170 + ur * 7, {
+      for (let ur = 0; ur < 9; ur++) {
+        const ua = Math.PI * 0.72 + (ur / 8) * Math.PI * 1.38;
+        const ux = -2.4 * grand + Math.cos(ua) * 4.35 * grand;
+        const uz = -2.5 * grand + Math.sin(ua) * 4.25 * grand;
+        const uRock = createOrganicRock(1.22 + (ur % 3) * 0.28, 170 + ur * 7, {
           rockColorHex: ur % 2 === 0 ? '#697487' : '#7c879b',
           snowCap: true,
         });
         uRock.position.set(ux, 0.62 + (ur % 2) * 0.12, uz);
         onsenGroup.add(uRock);
       }
+
+      // 4-Step Volcanic Stone Onsen Staircase linking Lower Pool <-> Upper Terrace Pool (ray angle 1.28 rad)
+      const stairAngle = 1.28;
+      const sDirX = Math.cos(stairAngle);
+      const sDirZ = Math.sin(stairAngle);
+      const ucx = -2.4 * grand;
+      const ucz = -2.5 * grand;
+      const stepStoneMat = getCachedToonMaterial('onsen_stair_slab', {
+        color: '#8e98aa',
+        outline: true,
+        outlineThickness: 0.0026,
+      });
+      const stepTrimMat = getCachedToonMaterial('onsen_stair_trim', {
+        color: '#b6c0cf',
+        outline: false,
+      });
+      const stairSteps: ReadonlyArray<{ r: number; y: number; h: number }> = [
+        { r: 4.55, y: 0.76, h: 0.42 },
+        { r: 5.35, y: 0.58, h: 0.42 },
+        { r: 6.15, y: 0.42, h: 0.36 },
+        { r: 6.9, y: 0.27, h: 0.28 },
+      ];
+      stairSteps.forEach((st) => {
+        const stepGroup = new THREE.Group();
+        const slab = new THREE.Mesh(
+          createRoundedBoxGeometry(2.65, st.h, 1.08, 2, 0.09),
+          stepStoneMat
+        );
+        slab.receiveShadow = true;
+        slab.castShadow = true;
+        const tread = new THREE.Mesh(
+          createRoundedBoxGeometry(2.42, 0.06, 0.9, 1, 0.03),
+          stepTrimMat
+        );
+        tread.position.y = st.h * 0.5 + 0.01;
+        stepGroup.add(slab, tread);
+        stepGroup.position.set(ucx + sDirX * st.r, st.y, ucz + sDirZ * st.r);
+        stepGroup.rotation.y = Math.atan2(sDirX, sDirZ);
+        onsenGroup.add(stepGroup);
+      });
+
+      // Twin warm stone step markers flanking the staircase entrance so players spot the walkable steps immediately
+      [-1.58, 1.58].forEach((sideOff, si) => {
+        const postX = ucx + sDirX * 6.55 - sDirZ * sideOff;
+        const postZ = ucz + sDirZ * 6.55 + sDirX * sideOff;
+        const markerRock = createOrganicRock(0.68, 240 + si * 9, {
+          rockColorHex: '#737e91',
+          snowCap: true,
+        });
+        markerRock.position.set(postX, 0.34, postZ);
+        onsenGroup.add(markerRock);
+      });
     }
 
     // Delicate soft-white surface water ripples floating inside the pool (outline: false)
@@ -10503,16 +10566,16 @@ export function buildFantasyArenaDecor(
       onsenGroup.add(ring);
     });
 
-    // Oversized Organic snow-capped boulders encircling outer perimeter (r ≈ 9.5 in Ring-Road mode) w/ grounded shadows
-    const rockCount = isRingRoad ? 18 : 14;
-    const ringRx = isRingRoad ? 8.85 : 2.92;
-    const ringRz = isRingRoad ? 8.15 : 2.52;
+    // Oversized Organic snow-capped boulders encircling outer perimeter (r ≈ 11.4 in enlarged Ring-Road mode) w/ grounded shadows
+    const rockCount = isRingRoad ? 22 : 14;
+    const ringRx = isRingRoad ? 8.85 * grand : 2.92;
+    const ringRz = isRingRoad ? 8.15 * grand : 2.52;
     for (let r = 0; r < rockCount; r++) {
       const a = (r / rockCount) * Math.PI * 2 + (r % 2 === 0 ? 0.04 : -0.05);
       const radJitter = 0.94 + (r % 3) * 0.05;
       const rx = Math.cos(a) * ringRx * radJitter;
       const rz = Math.sin(a) * ringRz * radJitter;
-      const rSize = (isRingRoad ? 1.32 : 0.48) + ((r * 5) % 4) * (isRingRoad ? 0.22 : 0.095);
+      const rSize = (isRingRoad ? 1.42 : 0.48) + ((r * 5) % 4) * (isRingRoad ? 0.22 : 0.095);
       const rockCol = r % 3 === 0 ? '#697487' : r % 3 === 1 ? '#7c879b' : '#5e687a';
       const rockObj = createOrganicRock(rSize, 50 + r * 3, {
         rockColorHex: rockCol,
@@ -10526,8 +10589,8 @@ export function buildFantasyArenaDecor(
 
     // Traditional Bamboo Privacy Fence built from rounded vertical bamboo poles + rope ties + pure-white snow top
     const bambooGroup = new THREE.Group();
-    bambooGroup.position.set(0, 0, isRingRoad ? -8.6 : -2.92);
-    if (isRingRoad) bambooGroup.scale.set(2.15, 1.72, 1.35);
+    bambooGroup.position.set(0, 0, isRingRoad ? -8.6 * grand : -2.92);
+    if (isRingRoad) bambooGroup.scale.set(2.15 * grand, 1.82, 1.35);
     const bambooMatA = getCachedToonMaterial('onsen_bamboo_a', { color: '#b48a4e', outline: true, outlineThickness: 0.0032 });
     const bambooMatB = getCachedToonMaterial('onsen_bamboo_b', { color: '#9f763d', outline: true, outlineThickness: 0.0032 });
     const bambooTieMat = getCachedToonMaterial('onsen_bamboo_tie', { color: '#3b2516', outline: false });
@@ -10608,18 +10671,20 @@ export function buildFantasyArenaDecor(
     const capyEyeMat = getCachedToonMaterial('capybara_eye_line', { color: '#2b1810', outline: false });
     const capyTowelMat = getCachedToonMaterial('capybara_towel_white', { color: '#fffdf7', outline: true, outlineThickness: 0.0024 });
 
-    const capyCoords: ReadonlyArray<[number, number, number]> = isRingRoad
+    const capyCoords: ReadonlyArray<[number, number, number, number]> = isRingRoad
       ? [
-          [-2.2, -0.4, 0.38],
-          [1.8, -0.9, -0.42],
-          [-0.2, 1.9, 0.12],
+          // Capybara #0 chilling up in the Upper Terrace Pool!
+          [-3.5 * grand, -2.8 * grand, 0.55, 0.64],
+          // Capybara #1 & #2 soaking in the East & SW Lower Pool (clear of the stone staircase!)
+          [3.0 * grand, -1.2 * grand, -0.45, 0],
+          [-3.8 * grand, 2.8 * grand, 0.42, 0],
         ]
       : [
-          [-0.78, -0.12, 0.38],
-          [0.58, -0.32, -0.42],
+          [-0.78, -0.12, 0.38, 0],
+          [0.58, -0.32, -0.42, 0],
         ];
 
-    capyCoords.forEach(([cx, cz, crot], ci) => {
+    capyCoords.forEach(([cx, cz, crot, cy], ci) => {
       const capy = new THREE.Group();
       if (isRingRoad) capy.scale.setScalar(1.38);
 
@@ -10669,9 +10734,9 @@ export function buildFantasyArenaDecor(
       headLeaf.position.set(ci === 0 ? 0.04 : 0.07, 0.93, -0.01);
       capy.add(headYuzu, headLeaf);
 
-      capy.position.set(cx, 0, cz);
+      capy.position.set(cx, cy, cz);
       capy.rotation.y = crot;
-      capy.userData.baseY = 0;
+      capy.userData.baseY = cy;
       capy.userData.baseRotY = crot;
       onsenGroup.add(capy);
       onsenCapybaraGroups.push(capy);
@@ -10680,7 +10745,7 @@ export function buildFantasyArenaDecor(
     decorGroup.add(onsenGroup);
 
     // Rising Onsen Steam Puffs (animated continuously in frame loop; denser when freezing!)
-    const steamCount = isRingRoad ? 14 : 10;
+    const steamCount = isRingRoad ? 18 : 10;
     for (let sp = 0; sp < steamCount; sp++) {
       const steamSprite = new THREE.Sprite(
         new THREE.SpriteMaterial({
@@ -10692,7 +10757,7 @@ export function buildFantasyArenaDecor(
         })
       );
       const angle = (sp / steamCount) * Math.PI * 2;
-      const rad = (0.5 + (sp % 3) * 0.65) * (isRingRoad ? 2.2 : 1);
+      const rad = (0.5 + (sp % 3) * 0.65) * (isRingRoad ? 2.2 * grand : 1);
       const bx = onsenX + Math.cos(angle) * rad;
       const bz = onsenZ + Math.sin(angle) * (rad * 0.88);
       steamSprite.position.set(bx, 0.6, bz);

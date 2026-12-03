@@ -18,8 +18,9 @@ import { ensureOnsenSchemas } from '@/lib/onsen_schema';
  * - v2: Composite performance indexes (`idx_weight_logs_user_latest`, `idx_interactions_created_target_kind`, `idx_season_entries_season_user`).
  * - v3: Special Contract Board betting & voting tables (`contract_boards`, `contract_board_bets`, `contract_board_votes`).
  * - v4: Hokkaido 2-Tier Onsen interactive bath bomb & daily soak/egg/yuzu tables (`onsen_state`, `onsen_daily_logs`).
+ * - v5: Party Dice Board mini-game (`partyboard_stats` table + `users.partyboard_gp_date`, `users.partyboard_gp_earned_today`).
  */
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 const url = process.env.TURSO_DATABASE_URL || 'file:local.db';
 const authToken = process.env.TURSO_AUTH_TOKEN;
