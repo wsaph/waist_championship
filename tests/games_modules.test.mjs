@@ -148,10 +148,10 @@ const {
   discardOldMaidPairs,
 } = await import('../src/engine/physics/casino_rules.ts');
 
-test('GAME_MODULES registers all 7 competitive & party games with singleSessionLock and unique events', () => {
+test('GAME_MODULES registers all 8 competitive & party games with singleSessionLock and unique events', () => {
   const ids = GAME_MODULES.map((m) => m.definition.id);
-  assert.deepEqual(ids, ['volleyball', 'soccer', 'sumo', 'taekwondo', 'casino', 'shabu', 'partyboard']);
-  assert.equal(new Set(ALL_GAME_REALTIME_EVENTS).size, 7);
+  assert.deepEqual(ids, ['volleyball', 'soccer', 'sumo', 'taekwondo', 'casino', 'shabu', 'partyboard', 'snowball']);
+  assert.equal(new Set(ALL_GAME_REALTIME_EVENTS).size, 8);
 
   for (const mod of GAME_MODULES) {
     assert.equal(mod.definition.singleSessionLock, true);
@@ -164,6 +164,7 @@ test('GAME_MODULES registers all 7 competitive & party games with singleSessionL
   assert.equal(getGameModuleById('volleyball').definition.proximitySource, 'own_zone');
   assert.equal(getGameModuleById('soccer').definition.proximitySource, 'own_zone');
   assert.equal(getGameModuleById('partyboard').definition.proximitySource, 'own_zone');
+  assert.equal(getGameModuleById('snowball').definition.proximitySource, 'own_zone');
 });
 
 test('isViewerLockedOutOfActiveMatch locks non-participants out of started matches while allowing active players', () => {
@@ -311,6 +312,7 @@ test('ensureGameSchemas migrates all 7 game tables and user columns idempotently
     'partyboard_stats',
     'penalty_matches',
     'penalty_player_stats',
+    'snowball_stats',
     'sumo_progress',
     'taekwondo_progress',
     'vb_match_history',
@@ -349,8 +351,8 @@ test('createIslandGameZonesController mounts 5 3D Sports Plaza zones, updates li
     openGame: () => { },
   });
 
-  assert.equal(controller.zones.length, 5);
-  assert.equal(labelsContainer.children.length, 5);
+  assert.equal(controller.zones.length, 6);
+  assert.equal(labelsContainer.children.length, 6);
 
   // Verify symmetrical 2×2 Hokkaido Grand Sports Park layout & facing angles
   const vbZone = controller.getZone('volleyball');
@@ -405,7 +407,7 @@ test('createIslandGameZonesController mounts 5 3D Sports Plaza zones, updates li
   );
 
   assert.equal(proximities.soccer, true);
-  assert.equal(labelsContainer.children.length, 5); // 5 zone tags only (no fake looping showcase actor tags)
+  assert.equal(labelsContainer.children.length, 6); // 6 zone tags only (no fake looping showcase actor tags)
   const soccerLiveTag = labelsContainer.children.find((el) =>
     String(el.innerHTML).includes('ฟุตบอล 2:1')
   );

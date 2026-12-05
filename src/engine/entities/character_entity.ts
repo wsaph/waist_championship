@@ -10863,7 +10863,7 @@ export function buildFantasyArenaDecor(
       [-24.0, 46.5, -0.18],
       [24.0, 46.5, 0.18],
       [58.0, 36.5, 0.62],
-      [76.5, 0.0, 1.57],
+      [76.5, -7.8, 1.57],
     ];
     coastalGazebos.forEach(([gx, gz, gRot], gi) => {
       const [colA, colB] = skiPalette[gi % skiPalette.length];

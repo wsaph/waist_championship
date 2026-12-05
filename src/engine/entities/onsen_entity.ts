@@ -25,6 +25,7 @@ export interface IslandOnsenController {
     fromPos: { x: number; y: number; z: number },
     targetPos?: { x: number; y: number; z: number } | null
   ) => void;
+  triggerClickRipple: (pos: { x: number; y: number; z: number }) => void;
   triggerYuzuToss: (
     fromPos: { x: number; y: number; z: number },
     capyIndex: number
@@ -490,6 +491,10 @@ export function createIslandOnsenController(params: {
     }
   };
 
+  const triggerClickRipple: IslandOnsenController['triggerClickRipple'] = (pos) => {
+    spawnImpactRing(pos.x, pos.y, pos.z, 2.0, 0x7dd3fc);
+  };
+
   const triggerYuzuToss: IslandOnsenController['triggerYuzuToss'] = (fromPos, capyIndex) => {
     const safeIdx =
       onsenRig.capybaras.length > 0
@@ -706,6 +711,7 @@ export function createIslandOnsenController(params: {
     getFormula: () => currentFormulaId,
     getSteamBoost: () => activeSteamBoost,
     triggerSplash,
+    triggerClickRipple,
     triggerYuzuToss,
     triggerBathBombBurst,
     update,

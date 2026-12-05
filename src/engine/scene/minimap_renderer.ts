@@ -3,12 +3,24 @@
  * Zero React imports — strictly adheres to `src/engine/**` architecture boundaries.
  */
 
+export interface MinimapIslandExtension {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  cornerRadius?: number;
+  kind: 'bridge' | 'islet';
+}
+
 export interface MinimapWorldBounds {
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
   cornerRadius: number;
+  /** Optional connected bridges & satellite islets (e.g. East Snow Fort Islet). */
+  extensions?: readonly MinimapIslandExtension[];
 }
 
 export interface MinimapHouseMarker {
@@ -68,6 +80,31 @@ export interface MinimapTransform {
   offsetY: number;
   mapW: number;
   mapH: number;
+  viewMinX: number;
+  viewMaxX: number;
+  viewMinZ: number;
+  viewMaxZ: number;
+}
+
+function resolveMinimapViewExtent(bounds: MinimapWorldBounds): {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+} {
+  let minX = bounds.minX;
+  let maxX = bounds.maxX;
+  let minZ = bounds.minZ;
+  let maxZ = bounds.maxZ;
+  if (bounds.extensions && bounds.extensions.length > 0) {
+    for (const ext of bounds.extensions) {
+      if (ext.minX < minX) minX = ext.minX;
+      if (ext.maxX > maxX) maxX = ext.maxX;
+      if (ext.minZ < minZ) minZ = ext.minZ;
+      if (ext.maxZ > maxZ) maxZ = ext.maxZ;
+    }
+  }
+  return { minX, maxX, minZ, maxZ };
 }
 
 export function computeMinimapTransform(
@@ -76,8 +113,9 @@ export function computeMinimapTransform(
   height: number,
   paddingPx = 10
 ): MinimapTransform {
-  const worldW = Math.max(1, bounds.maxX - bounds.minX);
-  const worldH = Math.max(1, bounds.maxZ - bounds.minZ);
+  const extent = resolveMinimapViewExtent(bounds);
+  const worldW = Math.max(1, extent.maxX - extent.minX);
+  const worldH = Math.max(1, extent.maxZ - extent.minZ);
   const availW = Math.max(16, width - paddingPx * 2);
   const availH = Math.max(16, height - paddingPx * 2);
   const scale = Math.min(availW / worldW, availH / worldH);
@@ -85,7 +123,17 @@ export function computeMinimapTransform(
   const mapH = worldH * scale;
   const offsetX = (width - mapW) * 0.5;
   const offsetY = (height - mapH) * 0.5;
-  return { scale, offsetX, offsetY, mapW, mapH };
+  return {
+    scale,
+    offsetX,
+    offsetY,
+    mapW,
+    mapH,
+    viewMinX: extent.minX,
+    viewMaxX: extent.maxX,
+    viewMinZ: extent.minZ,
+    viewMaxZ: extent.maxZ,
+  };
 }
 
 export function worldToMinimapPoint(
@@ -98,8 +146,8 @@ export function worldToMinimapPoint(
 ): { x: number; y: number } {
   const tf = computeMinimapTransform(bounds, width, height, paddingPx);
   return {
-    x: tf.offsetX + (wx - bounds.minX) * tf.scale,
-    y: tf.offsetY + (wz - bounds.minZ) * tf.scale,
+    x: tf.offsetX + (wx - tf.viewMinX) * tf.scale,
+    y: tf.offsetY + (wz - tf.viewMinZ) * tf.scale,
   };
 }
 
@@ -113,8 +161,27 @@ export function minimapPointToWorld(
   walkInset = 2.6
 ): { x: number; z: number } {
   const tf = computeMinimapTransform(bounds, width, height, paddingPx);
-  const rawX = bounds.minX + (px - tf.offsetX) / tf.scale;
-  const rawZ = bounds.minZ + (py - tf.offsetY) / tf.scale;
+  const rawX = tf.viewMinX + (px - tf.offsetX) / tf.scale;
+  const rawZ = tf.viewMinZ + (py - tf.offsetY) / tf.scale;
+
+  // If clicking on a connected bridge or satellite islet extension, clamp inside it cleanly
+  if (bounds.extensions && bounds.extensions.length > 0) {
+    for (const ext of bounds.extensions) {
+      const pad = ext.kind === 'islet' ? 1.8 : 0.8;
+      if (
+        rawX >= ext.minX - 2.0 &&
+        rawX <= ext.maxX + 2.0 &&
+        rawZ >= ext.minZ - 2.0 &&
+        rawZ <= ext.maxZ + 2.0
+      ) {
+        return {
+          x: Math.max(ext.minX + pad, Math.min(ext.maxX - pad, rawX)),
+          z: Math.max(ext.minZ + pad, Math.min(ext.maxZ - pad, rawZ)),
+        };
+      }
+    }
+  }
+
   const insetX = Math.min(walkInset, (bounds.maxX - bounds.minX) * 0.25);
   const insetZ = Math.min(walkInset, (bounds.maxZ - bounds.minZ) * 0.25);
   return {
@@ -158,8 +225,8 @@ export function renderIslandMinimap(
     data;
   const tf = computeMinimapTransform(bounds, width, height, paddingPx);
 
-  const toX = (wx: number) => tf.offsetX + (wx - bounds.minX) * tf.scale;
-  const toY = (wz: number) => tf.offsetY + (wz - bounds.minZ) * tf.scale;
+  const toX = (wx: number) => tf.offsetX + (wx - tf.viewMinX) * tf.scale;
+  const toY = (wz: number) => tf.offsetY + (wz - tf.viewMinZ) * tf.scale;
 
   ctx.clearRect(0, 0, width, height);
 
@@ -171,14 +238,18 @@ export function renderIslandMinimap(
   ctx.fillStyle = oceanGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Soft Seafoam Halo + Rounded Snow Island Silhouette
+  // 2. Soft Seafoam Halo + Rounded Snow Island Silhouette (+ Connected Bridges & Satellite Islets)
+  const mainX = toX(bounds.minX);
+  const mainY = toY(bounds.minZ);
+  const mainW = (bounds.maxX - bounds.minX) * tf.scale;
+  const mainH = (bounds.maxZ - bounds.minZ) * tf.scale;
   const islandR = bounds.cornerRadius * tf.scale;
-  drawRoundedRectPath(ctx, tf.offsetX - 3, tf.offsetY - 3, tf.mapW + 6, tf.mapH + 6, islandR + 3);
+  drawRoundedRectPath(ctx, mainX - 3, mainY - 3, mainW + 6, mainH + 6, islandR + 3);
   ctx.fillStyle = 'rgba(186, 230, 253, 0.34)';
   ctx.fill();
 
-  drawRoundedRectPath(ctx, tf.offsetX, tf.offsetY, tf.mapW, tf.mapH, islandR);
-  const snowGrad = ctx.createLinearGradient(tf.offsetX, tf.offsetY, tf.offsetX, tf.offsetY + tf.mapH);
+  drawRoundedRectPath(ctx, mainX, mainY, mainW, mainH, islandR);
+  const snowGrad = ctx.createLinearGradient(mainX, mainY, mainX, mainY + mainH);
   snowGrad.addColorStop(0, '#f0f9ff');
   snowGrad.addColorStop(0.6, '#e2eef8');
   snowGrad.addColorStop(1, '#d3e4f4');
@@ -187,6 +258,39 @@ export function renderIslandMinimap(
   ctx.lineWidth = showLabels ? 2 : 1.35;
   ctx.strokeStyle = 'rgba(125, 211, 252, 0.9)';
   ctx.stroke();
+
+  if (bounds.extensions && bounds.extensions.length > 0) {
+    // Draw wooden bridges first, then satellite snow islets on top
+    for (const ext of bounds.extensions) {
+      if (ext.kind !== 'bridge') continue;
+      const ex = toX(ext.minX);
+      const ey = toY(ext.minZ);
+      const ew = Math.max(3, (ext.maxX - ext.minX) * tf.scale);
+      const eh = Math.max(3, (ext.maxZ - ext.minZ) * tf.scale);
+      ctx.fillStyle = '#b45309';
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = showLabels ? 1.2 : 0.85;
+      ctx.fillRect(ex, ey, ew, eh);
+      ctx.strokeRect(ex, ey, ew, eh);
+    }
+    for (const ext of bounds.extensions) {
+      if (ext.kind !== 'islet') continue;
+      const ex = toX(ext.minX);
+      const ey = toY(ext.minZ);
+      const ew = Math.max(6, (ext.maxX - ext.minX) * tf.scale);
+      const eh = Math.max(6, (ext.maxZ - ext.minZ) * tf.scale);
+      const er = (ext.cornerRadius ?? 6) * tf.scale;
+      drawRoundedRectPath(ctx, ex - 2.5, ey - 2.5, ew + 5, eh + 5, er + 2.5);
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.34)';
+      ctx.fill();
+      drawRoundedRectPath(ctx, ex, ey, ew, eh, er);
+      ctx.fillStyle = '#f0f9ff';
+      ctx.fill();
+      ctx.lineWidth = showLabels ? 1.8 : 1.2;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.95)';
+      ctx.stroke();
+    }
+  }
 
   // 3. Cobblestone Ring-Road Loop around central track
   const ringPadX = 14 * tf.scale;

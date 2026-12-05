@@ -1,24 +1,52 @@
 import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
+import {
+  ensureCurrentMonthlySeason,
+  getMonthlyHallOfFame,
+  invalidateMonthlySeasonCache,
+} from '@/lib/monthly_season';
 
 export const dynamic = 'force-dynamic';
 
 const ADMIN_PIN = '9999';
 const DEFAULT_STEP_TARGET = 300000;
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    const urlObj = new URL(req.url);
+    const includeHistory = urlObj.searchParams.get('includeHistory') === '1';
+
+    await ensureCurrentMonthlySeason(turso);
+
     const res = await turso.execute(`SELECT * FROM seasons ORDER BY id DESC`);
     const seasons = res.rows.map((r) => ({
       id: Number(r.id),
       name: String(r.name),
       endDate: String(r.end_date || ''),
       stepTarget: Math.max(1000, Number(r.step_target || DEFAULT_STEP_TARGET)),
+      monthKey: String(r.month_key || ''),
       isActive: Number(r.is_active) === 1,
       createdAt: String(r.created_at || ''),
     }));
     const activeSeason = seasons.find((s) => s.isActive) || seasons[0] || null;
-    return NextResponse.json({ seasons, activeSeason });
+
+    if (includeHistory) {
+      const hof = await getMonthlyHallOfFame(turso);
+      return NextResponse.json(
+        {
+          seasons,
+          activeSeason,
+          monthlyHistory: hof.months,
+          allTimeLeaders: hof.allTimeLeaders,
+        },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
+    }
+
+    return NextResponse.json(
+      { seasons, activeSeason },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (error) {
     console.error('GET /api/seasons error:', error);
     return NextResponse.json({ error: 'ดึงข้อมูลซีซันไม่สำเร็จ' }, { status: 500 });
@@ -46,6 +74,7 @@ export async function POST(req: Request) {
     });
 
     const newSeasonId = Number(ins.lastInsertRowid);
+    invalidateMonthlySeasonCache(turso);
     return NextResponse.json({ success: true, id: newSeasonId, stepTarget: safeStepTarget });
   } catch (error) {
     console.error('POST /api/seasons error:', error);
@@ -86,6 +115,7 @@ export async function PATCH(req: Request) {
       });
     }
 
+    invalidateMonthlySeasonCache(turso);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('PATCH /api/seasons error:', error);

@@ -208,7 +208,10 @@ export function OnsenSoakHud({
             </span>
             <button
               type="button"
-              onClick={onExitOnsen}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onExitOnsen();
+              }}
               className="bg-rose-500 hover:bg-rose-400 text-white border-2 border-white rounded-full px-2.5 py-0.5 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] cursor-pointer shadow-xs"
             >
               🚪 ขึ้นจากบ่อ
@@ -262,7 +265,10 @@ export function OnsenSoakHud({
           {isRingRoad && (
             <button
               type="button"
-              onClick={() => onSwitchTier(currentTier === 'lower' ? 'upper' : 'lower')}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSwitchTier(currentTier === 'lower' ? 'upper' : 'lower');
+              }}
               className="neo-btn bg-sky-400 hover:bg-sky-300 text-slate-950 border-2 border-white rounded-full px-2.5 py-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] cursor-pointer shadow-[0_2px_0_#000]"
             >
               {currentTier === 'lower' ? '🔼 ขึ้นบ่อชั้นบน' : '🔽 ลงบ่อล่าง'}
@@ -272,7 +278,10 @@ export function OnsenSoakHud({
           <button
             type="button"
             disabled={splashCooldown}
-            onClick={onSplash}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onSplash();
+            }}
             className="neo-btn bg-gradient-to-r from-cyan-400 to-teal-300 text-slate-950 border-2 border-white rounded-full px-2.5 py-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] cursor-pointer shadow-[0_2px_0_#000] disabled:opacity-55"
           >
             💧 สาดน้ำ
@@ -281,7 +290,10 @@ export function OnsenSoakHud({
           <button
             type="button"
             disabled={yuzuCooldown}
-            onClick={onFeedYuzu}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onFeedYuzu();
+            }}
             className="neo-btn bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 border-2 border-white rounded-full px-2.5 py-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] cursor-pointer shadow-[0_2px_0_#000] disabled:opacity-55"
           >
             🍊 โยนส้มให้คาปิบาร่า
@@ -289,7 +301,10 @@ export function OnsenSoakHud({
 
           <button
             type="button"
-            onClick={() => setShowBathBombs((v) => !v)}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setShowBathBombs((v) => !v);
+            }}
             className={`neo-btn border-2 border-white rounded-full px-2.5 py-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] cursor-pointer shadow-[0_2px_0_#000] ${
               showBathBombs
                 ? 'bg-pink-400 text-slate-950'
@@ -301,7 +316,10 @@ export function OnsenSoakHud({
 
           <button
             type="button"
-            onClick={onOpenEggGame}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenEggGame();
+            }}
             className="neo-btn bg-gradient-to-r from-yellow-300 to-amber-400 text-slate-950 border-2 border-white rounded-full px-2.5 py-1 font-[family-name:var(--font-kanit)] font-extrabold text-[11px] cursor-pointer shadow-[0_2px_0_#000]"
           >
             🥚 ต้มไข่ออนเซ็น

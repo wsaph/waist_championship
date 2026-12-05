@@ -3,14 +3,15 @@ import { turso } from '@/lib/turso_client';
 import { GOAL_TYPES, parsePropColors } from '@/lib/rpg_catalog';
 import { ensureUserSyncKey } from '@/lib/health_sync';
 import { assertActiveUserSession, issueUserSessionToken } from '@/lib/session_guard';
+import { sanitizePlayerPoseInput } from '@/lib/player_pose';
+import { ensureCurrentMonthlySeason } from '@/lib/monthly_season';
 
 const VALID_GOAL_TYPES = new Set<string>(GOAL_TYPES.map((g) => g.id));
 const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v);
 
-async function getActiveSeasonId(requestedSeasonId?: number): Promise<number> {
-  if (requestedSeasonId && requestedSeasonId > 0) return requestedSeasonId;
-  const sRes = await turso.execute(`SELECT id FROM seasons WHERE is_active = 1 ORDER BY id DESC LIMIT 1`);
-  return sRes.rows.length > 0 ? Number(sRes.rows[0].id) : 1;
+async function getActiveSeasonId(_requestedSeasonId?: number): Promise<number> {
+  const active = await ensureCurrentMonthlySeason(turso);
+  return active.id;
 }
 
 export async function POST(req: Request) {
@@ -232,6 +233,29 @@ export async function PATCH(req: Request) {
         args: [body.isRoaming ? 1 : 0, Number(userId)],
       });
       return NextResponse.json({ success: true, isRoaming: Boolean(body.isRoaming) });
+    }
+
+    if (body.positionOnly && userId && isSelf) {
+      const cleanPose = sanitizePlayerPoseInput(body);
+      if (!cleanPose) {
+        return NextResponse.json({ error: 'พิกัดตำแหน่งตัวละครไม่ถูกต้อง' }, { status: 400 });
+      }
+      await turso.execute({
+        sql: `
+          UPDATE users
+          SET last_pos_x = ?, last_pos_z = ?, last_rot_y = ?, last_onsen_seat_id = ?, last_onsen_tier = ?
+          WHERE id = ?
+        `,
+        args: [
+          cleanPose.x,
+          cleanPose.z,
+          cleanPose.rotY,
+          cleanPose.onsenSeatId,
+          cleanPose.onsenTier,
+          Number(userId),
+        ],
+      });
+      return NextResponse.json({ success: true, savedPose: cleanPose });
     }
 
     if (!userId || (!isSelf && !pinCode)) {

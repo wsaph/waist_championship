@@ -16,8 +16,10 @@ const {
   pickAvailableOnsenSeat,
   pickNextOnsenSeat,
   resolveBathBombDef,
+  resolveOnsenClickTarget,
   resolveOnsenExitWorld,
   resolveOnsenSeatWorld,
+  stepOnsenClickWalk,
 } = await import('@/lib/onsen_catalog');
 
 const {
@@ -323,6 +325,7 @@ test('3D Character Onsen Option 1 mode (bare fur animal & towel-wrapped hero) + 
   ctrl.triggerBathBombBurst('sakura');
   assert.equal(ctrl.getFormula(), 'sakura');
   ctrl.triggerSplash({ x: -33, y: 0.36, z: -33 }, { x: -31, y: 0.36, z: -34 });
+  ctrl.triggerClickRipple({ x: -32, y: 0.36, z: -34 });
   ctrl.triggerYuzuToss({ x: -33, y: 0.36, z: -33 }, 0);
   for (let step = 0; step < 30; step++) {
     ctrl.update(0.05, step * 0.05, [
@@ -350,4 +353,95 @@ test('Onsen DB schema migration v4 creates onsen_state & onsen_daily_logs idempo
   );
   assert.equal(logTables.rows.length, 1);
   memClient.close();
+});
+
+test('Onsen click-to-walk target resolution prevents false upper-pool warps on rocks/fence and slides around obstacles', () => {
+  const center = { x: -33.0, z: -37.5 };
+  const rotY = 0.1;
+
+  // 1. Clicking a tall outer boulder on the lower pool rim (y = 1.45 > 0.72) must STAY in lower pool
+  const outerRockClick = resolveOnsenClickTarget({
+    hitX: center.x + 8.5,
+    hitY: 1.45,
+    hitZ: center.z + 5.0,
+    hitIsUpperPoolMesh: false,
+    currentTier: 'lower',
+    onsenCenter: center,
+    onsenRotY: rotY,
+    isRingRoad: true,
+  });
+  assert.equal(outerRockClick.tier, 'lower');
+  assert.equal(outerRockClick.shouldSwitchTier, false);
+
+  // 2. Clicking the tall bamboo fence behind the pool (y = 2.4) must STAY in lower pool
+  const fenceClick = resolveOnsenClickTarget({
+    hitX: center.x - 1.5,
+    hitY: 2.4,
+    hitZ: center.z - 10.6,
+    hitIsUpperPoolMesh: false,
+    currentTier: 'lower',
+    onsenCenter: center,
+    onsenRotY: rotY,
+    isRingRoad: true,
+  });
+  assert.equal(fenceClick.tier, 'lower');
+  assert.equal(fenceClick.shouldSwitchTier, false);
+
+  // 3. Clicking the upper pool water selects 'upper' and triggers tier switch from lower
+  const upperSeat = resolveOnsenSeatWorld('upper_n', center, rotY, true);
+  const upperClick = resolveOnsenClickTarget({
+    hitX: upperSeat.x,
+    hitY: ONSEN_UPPER_WATER_Y,
+    hitZ: upperSeat.z,
+    hitIsUpperPoolMesh: true,
+    currentTier: 'lower',
+    onsenCenter: center,
+    onsenRotY: rotY,
+    isRingRoad: true,
+  });
+  assert.equal(upperClick.tier, 'upper');
+  assert.equal(upperClick.shouldSwitchTier, true);
+
+  // 4. Clicking across the lower pool behind the upper terrace stone base glides around and reaches target
+  const startSeat = resolveOnsenSeatWorld('lower_sw', center, rotY, true);
+  const destSeat = resolveOnsenSeatWorld('lower_n', center, rotY, true);
+  let curX = startSeat.x;
+  let curZ = startSeat.z;
+  let curTier = 'lower';
+  let prevDx = 0;
+  let prevDz = 0;
+  let arrived = false;
+  let blockedCount = 0;
+
+  for (let frame = 0; frame < 260; frame++) {
+    const step = stepOnsenClickWalk({
+      curX,
+      curZ,
+      curTier,
+      targetX: destSeat.x,
+      targetZ: destSeat.z,
+      stepSpeed: 0.095,
+      prevDirX: prevDx,
+      prevDirZ: prevDz,
+      onsenCenter: center,
+      onsenRotY: rotY,
+      isRingRoad: true,
+    });
+    if (step.arrived) {
+      arrived = true;
+      break;
+    }
+    if (step.blocked) {
+      blockedCount++;
+      break;
+    }
+    curX = step.x;
+    curZ = step.z;
+    curTier = step.tier;
+    prevDx = step.dx;
+    prevDz = step.dz;
+  }
+
+  assert.equal(blockedCount, 0, 'Click-to-walk around upper terrace & capybaras should not prematurely block');
+  assert.equal(arrived, true, 'Click-to-walk should slide around obstacles and arrive at clicked water spot');
 });

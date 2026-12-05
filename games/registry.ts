@@ -6,6 +6,7 @@ import { taekwondoGameModule } from './taekwondo';
 import { casinoGameModule } from './casino';
 import { shabuGameModule } from './shabu';
 import { partyBoardGameModule } from './partyboard';
+import { snowballGameModule } from './snowball';
 import type {
   GameId,
   GameIslandZoneContext,
@@ -22,6 +23,7 @@ export const GAME_MODULES: readonly GameModule[] = [
   casinoGameModule,
   shabuGameModule,
   partyBoardGameModule,
+  snowballGameModule,
 ];
 
 export const ALL_GAME_REALTIME_EVENTS: readonly string[] = GAME_MODULES.map(

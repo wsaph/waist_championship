@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Client } from '@libsql/client';
 import { turso } from '@/lib/turso_client';
+import { ensureCurrentMonthlySeason } from '@/lib/monthly_season';
 
 export type StepSyncMode = 'daily_sync' | 'add' | 'set';
 export type StepSyncSource =
@@ -28,6 +29,8 @@ export interface RecordStepsResult {
   stepCount: number;
   stepTarget: number;
   seasonId: number;
+  monthKey: string;
+  seasonName: string;
   isInFoodStall: false;
   dailyLogBonus: number;
   earnedPoints: number;
@@ -203,45 +206,40 @@ export async function findUserBySyncKey(syncKey: string, db: Client = turso) {
 }
 
 export async function resolveActiveSeason(
-  requestedSeasonId?: number,
-  db: Client = turso
-): Promise<{ seasonId: number; stepTarget: number }> {
-  const DEFAULT_STEP_TARGET = 300000;
-  const reqId = Number(requestedSeasonId || 0);
-  if (reqId > 0) {
-    const sRes = await db.execute({
-      sql: `SELECT id, step_target FROM seasons WHERE id = ? LIMIT 1`,
-      args: [reqId],
-    });
-    if (sRes.rows.length > 0) {
-      return {
-        seasonId: Number(sRes.rows[0].id),
-        stepTarget: Math.max(1000, Number(sRes.rows[0].step_target || DEFAULT_STEP_TARGET)),
-      };
-    }
-  }
-
-  const sRes = await db.execute(
-    `SELECT id, step_target FROM seasons WHERE is_active = 1 ORDER BY id DESC LIMIT 1`
-  );
-  if (sRes.rows.length > 0) {
-    return {
-      seasonId: Number(sRes.rows[0].id),
-      stepTarget: Math.max(1000, Number(sRes.rows[0].step_target || DEFAULT_STEP_TARGET)),
-    };
-  }
-  return { seasonId: 1, stepTarget: DEFAULT_STEP_TARGET };
+  _requestedSeasonId?: number,
+  db: Client = turso,
+  nowMs?: number
+): Promise<{
+  seasonId: number;
+  stepTarget: number;
+  monthKey: string;
+  seasonName: string;
+  seasonEndDate: string;
+}> {
+  const active = await ensureCurrentMonthlySeason(db, nowMs);
+  return {
+    seasonId: active.id,
+    stepTarget: active.stepTarget,
+    monthKey: active.monthKey,
+    seasonName: active.name,
+    seasonEndDate: active.endDate,
+  };
 }
 
 export async function getTodaySyncStatus(
   userId: number,
   requestedSeasonId?: number,
-  nowMs: number = Date.now(),
+  nowMs?: number,
   db: Client = turso
 ) {
+  const effectiveNowMs = nowMs ?? Date.now();
   const syncKey = await ensureUserSyncKey(userId, db);
-  const { seasonId, stepTarget } = await resolveActiveSeason(requestedSeasonId, db);
-  const syncDate = getBangkokDateKey(nowMs);
+  const { seasonId, stepTarget, monthKey, seasonName, seasonEndDate } = await resolveActiveSeason(
+    requestedSeasonId,
+    db,
+    nowMs
+  );
+  const syncDate = getBangkokDateKey(effectiveNowMs);
 
   const [dailyRes, entryRes] = await Promise.all([
     db.execute({
@@ -260,6 +258,9 @@ export async function getTodaySyncStatus(
   return {
     syncKey,
     seasonId,
+    monthKey,
+    seasonName,
+    seasonEndDate,
     stepTarget,
     stepCount,
     syncDate,
@@ -339,9 +340,10 @@ export async function recordStepsWithRewards(
       ? 'manual_set'
       : 'manual_add',
     note,
-    nowMs = Date.now(),
+    nowMs: requestedNowMs,
     broadcastServerRealtime = false,
   } = params;
+  const nowMs = requestedNowMs ?? Date.now();
 
   const rawSteps = Math.round(Number(stepsInput));
   if (!Number.isFinite(rawSteps)) {
@@ -369,10 +371,12 @@ export async function recordStepsWithRewards(
   const userName = String(user.name || 'ผู้กล้า');
   const userEmoji = String(user.avatar_emoji || '👟');
 
-  const { seasonId: targetSeasonId, stepTarget: seasonStepTarget } = await resolveActiveSeason(
-    requestedSeasonId,
-    db
-  );
+  const {
+    seasonId: targetSeasonId,
+    stepTarget: seasonStepTarget,
+    monthKey: targetMonthKey,
+    seasonName: targetSeasonName,
+  } = await resolveActiveSeason(requestedSeasonId, db, requestedNowMs);
 
   // Ensure season_entries row exists atomically
   const defaultStartVal = Number(user.start_weight || 65);
@@ -455,6 +459,8 @@ export async function recordStepsWithRewards(
           stepCount: curSteps,
           stepTarget: seasonStepTarget,
           seasonId: targetSeasonId,
+          monthKey: targetMonthKey,
+          seasonName: targetSeasonName,
           isInFoodStall: false,
           dailyLogBonus: 0,
           earnedPoints: 0,
@@ -589,11 +595,11 @@ export async function recordStepsWithRewards(
   const roastText =
     mode === 'daily_sync'
       ? prevSyncedToday > 0
-        ? `👟 ซิงก์ยอดวันนี้ ${rawSteps.toLocaleString()} ก้าว (บวกส่วนต่าง +${diff.toLocaleString()} ก้าว) รวมซีซั่น ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`
-        : `👟 ซิงก์ก้าววันนี้ +${diff.toLocaleString()} ก้าว! รวมซีซั่น ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`
+        ? `👟 ซิงก์ยอดวันนี้ ${rawSteps.toLocaleString()} ก้าว (บวกส่วนต่าง +${diff.toLocaleString()} ก้าว) รวมเดือนนี้ ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`
+        : `👟 ซิงก์ก้าววันนี้ +${diff.toLocaleString()} ก้าว! รวมเดือนนี้ ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`
       : diff > 0
-      ? `👟 สับขาสุดปัง! สะสมเพิ่ม +${diff.toLocaleString()} ก้าว รวม ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`
-      : `👟 อัปเดตยอดก้าวเดินรวมเป็น ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`;
+      ? `👟 สับขาสุดปัง! สะสมเพิ่ม +${diff.toLocaleString()} ก้าว รวมเดือนนี้ ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`
+      : `👟 อัปเดตยอดก้าวเดินเดือนนี้เป็น ${nextStepCount.toLocaleString()} / ${seasonStepTarget.toLocaleString()} ก้าว (${nextPct}%)`;
 
   const shortcutMessage =
     earnedPoints > 0
@@ -625,6 +631,8 @@ export async function recordStepsWithRewards(
     stepCount: nextStepCount,
     stepTarget: seasonStepTarget,
     seasonId: targetSeasonId,
+    monthKey: targetMonthKey,
+    seasonName: targetSeasonName,
     isInFoodStall: false,
     dailyLogBonus,
     earnedPoints,

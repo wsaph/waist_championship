@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import { issueUserSessionToken } from '@/lib/session_guard';
+import { parseDbPlayerPose } from '@/lib/player_pose';
 
 export async function POST(req: Request) {
   try {
@@ -23,6 +24,7 @@ export async function POST(req: Request) {
     const u = res.rows[0];
     const uid = Number(u.id);
     const sessionToken = await issueUserSessionToken(uid);
+    const savedPose = parseDbPlayerPose(u as Record<string, unknown>);
 
     return NextResponse.json({
       exists: true,
@@ -39,6 +41,7 @@ export async function POST(req: Request) {
         equipMarker: u.equip_marker ? String(u.equip_marker) : 'marker_wood',
         workoutType: u.workout_type ? String(u.workout_type) : 'fit',
         petType: u.pet_type ? String(u.pet_type) : 'none',
+        ...(savedPose ? { savedPose } : {}),
       },
     });
   } catch (error) {

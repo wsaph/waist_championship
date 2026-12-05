@@ -4,6 +4,12 @@ import { ensureGameSchemas } from '@/games/schema';
 import { ensureHousingSchemas } from '@/lib/housing_schema';
 import { ensureContractBoardSchemas } from '@/lib/contract_board_schema';
 import { ensureOnsenSchemas } from '@/lib/onsen_schema';
+import {
+  DEFAULT_MONTHLY_STEP_TARGET,
+  buildMonthlySeasonName,
+  getBangkokMonthKey,
+  getMonthEndDate,
+} from '@/lib/monthly_season_helpers';
 
 /**
  * Bump `CURRENT_SCHEMA_VERSION` whenever ANY DDL/index/column changes in:
@@ -19,8 +25,10 @@ import { ensureOnsenSchemas } from '@/lib/onsen_schema';
  * - v3: Special Contract Board betting & voting tables (`contract_boards`, `contract_board_bets`, `contract_board_votes`).
  * - v4: Hokkaido 2-Tier Onsen interactive bath bomb & daily soak/egg/yuzu tables (`onsen_state`, `onsen_daily_logs`).
  * - v5: Party Dice Board mini-game (`partyboard_stats` table + `users.partyboard_gp_date`, `users.partyboard_gp_earned_today`).
+ * - v6: Cross-device character position & Onsen soak state persistence (`users.last_pos_x`, `last_pos_z`, `last_rot_y`, `last_onsen_seat_id`, `last_onsen_tier`).
+ * - v7: Automatic monthly Step Challenge rollover (`seasons.month_key` + partial unique index `idx_seasons_month_key_unique`).
  */
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 const url = process.env.TURSO_DATABASE_URL || 'file:local.db';
 const authToken = process.env.TURSO_AUTH_TOKEN;
@@ -79,6 +87,11 @@ const CORE_TABLE_DDL: readonly string[] = [
       sync_key TEXT DEFAULT '',
       active_session_token TEXT DEFAULT '',
       last_feedback_bonus_date TEXT DEFAULT '',
+      last_pos_x REAL DEFAULT NULL,
+      last_pos_z REAL DEFAULT NULL,
+      last_rot_y REAL DEFAULT NULL,
+      last_onsen_seat_id TEXT DEFAULT NULL,
+      last_onsen_tier TEXT DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `,
@@ -88,6 +101,7 @@ const CORE_TABLE_DDL: readonly string[] = [
       name TEXT NOT NULL,
       end_date TEXT DEFAULT '',
       step_target INTEGER NOT NULL DEFAULT 300000,
+      month_key TEXT DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
@@ -225,7 +239,13 @@ const LEGACY_COLUMN_ALTERS: ReadonlyArray<{
   { table: 'users', column: 'sync_key', sql: `ALTER TABLE users ADD COLUMN sync_key TEXT DEFAULT ''` },
   { table: 'users', column: 'active_session_token', sql: `ALTER TABLE users ADD COLUMN active_session_token TEXT DEFAULT ''` },
   { table: 'users', column: 'last_feedback_bonus_date', sql: `ALTER TABLE users ADD COLUMN last_feedback_bonus_date TEXT DEFAULT ''` },
+  { table: 'users', column: 'last_pos_x', sql: `ALTER TABLE users ADD COLUMN last_pos_x REAL DEFAULT NULL` },
+  { table: 'users', column: 'last_pos_z', sql: `ALTER TABLE users ADD COLUMN last_pos_z REAL DEFAULT NULL` },
+  { table: 'users', column: 'last_rot_y', sql: `ALTER TABLE users ADD COLUMN last_rot_y REAL DEFAULT NULL` },
+  { table: 'users', column: 'last_onsen_seat_id', sql: `ALTER TABLE users ADD COLUMN last_onsen_seat_id TEXT DEFAULT NULL` },
+  { table: 'users', column: 'last_onsen_tier', sql: `ALTER TABLE users ADD COLUMN last_onsen_tier TEXT DEFAULT NULL` },
   { table: 'seasons', column: 'step_target', sql: `ALTER TABLE seasons ADD COLUMN step_target INTEGER NOT NULL DEFAULT 300000` },
+  { table: 'seasons', column: 'month_key', sql: `ALTER TABLE seasons ADD COLUMN month_key TEXT DEFAULT ''` },
   { table: 'season_entries', column: 'step_count', sql: `ALTER TABLE season_entries ADD COLUMN step_count INTEGER NOT NULL DEFAULT 0` },
   { table: 'interactions', column: 'sender_id', sql: `ALTER TABLE interactions ADD COLUMN sender_id INTEGER DEFAULT NULL` },
 ];
@@ -235,6 +255,7 @@ export const CORE_INDEX_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_weight_logs_user_latest ON weight_logs(user_id, logged_at DESC, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_interactions_created_target_kind ON interactions(created_at, target_user_id, kind)`,
   `CREATE INDEX IF NOT EXISTS idx_season_entries_season_user ON season_entries(season_id, user_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_seasons_month_key_unique ON seasons(month_key) WHERE month_key IS NOT NULL AND month_key != ''`,
 ];
 
 function createSafeAlter(targetClient: Client) {
@@ -316,12 +337,18 @@ export async function ensureSchemaOnClient(
   // 5. Core + composite performance indexes in a single write batch
   await targetClient.batch([...CORE_INDEX_DDL], 'write');
 
-  // 6. Seed default season if empty (only checked during migration)
+  // 6. Seed default current monthly season if empty (only checked during migration)
   const seasonCheck = await targetClient.execute(`SELECT id FROM seasons LIMIT 1`);
   if (seasonCheck.rows.length === 0) {
+    const initialMonthKey = getBangkokMonthKey();
     await targetClient.execute({
-      sql: `INSERT INTO seasons (name, end_date, is_active) VALUES (?, ?, 1)`,
-      args: ['SEASON 1: ขุนศึกเพาะกาย & สลัดพุงมังกร', '2026-12-31'],
+      sql: `INSERT INTO seasons (name, end_date, step_target, month_key, is_active) VALUES (?, ?, ?, ?, 1)`,
+      args: [
+        buildMonthlySeasonName(initialMonthKey),
+        getMonthEndDate(initialMonthKey),
+        DEFAULT_MONTHLY_STEP_TARGET,
+        initialMonthKey,
+      ],
     });
   }
 

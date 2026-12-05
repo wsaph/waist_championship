@@ -169,6 +169,7 @@ export interface ActiveSeasonSummary {
   name: string;
   endDate: string;
   stepTarget: number;
+  monthKey?: string;
 }
 
 export interface IslandProximityState {

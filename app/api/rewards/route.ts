@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import { assertActiveUserSession } from '@/lib/session_guard';
 import { resolveDailyCheckinReward } from '@/lib/morning_champion';
+import { ensureCurrentMonthlySeason } from '@/lib/monthly_season';
 import {
   getBangkokLunchRushStatus,
   getOrSpawnLunchCoins,
@@ -15,6 +16,8 @@ const SHABU_DAILY_GP_CAP = 20;
 const SHABU_MAX_GP_PER_GAME = 15;
 const PARTYBOARD_DAILY_GP_CAP = 25;
 const PARTYBOARD_MAX_GP_PER_GAME = 10;
+const SNOWBALL_DAILY_GP_CAP = 25;
+const SNOWBALL_MAX_GP_PER_GAME = 10;
 
 function getBangkokDateKey() {
   const bkk = new Date(Date.now() + 7 * 3600 * 1000);
@@ -65,11 +68,8 @@ export async function POST(req: Request) {
         );
       }
 
-      const seasonRes = await turso.execute(
-        `SELECT id FROM seasons WHERE is_active = 1 ORDER BY id DESC LIMIT 1`
-      );
-      const activeSeasonId =
-        seasonRes.rows.length > 0 ? Number(seasonRes.rows[0].id) : 1;
+      const activeMonthlySeason = await ensureCurrentMonthlySeason(turso);
+      const activeSeasonId = activeMonthlySeason.id;
 
       const snapRes = await turso.execute({
         sql: `
@@ -307,6 +307,46 @@ export async function POST(req: Request) {
         earnedToday: nextEarnedToday,
         dailyCap: PARTYBOARD_DAILY_GP_CAP,
         capReached: nextEarnedToday >= PARTYBOARD_DAILY_GP_CAP,
+      });
+    }
+
+    if (type === 'snowball_finish') {
+      const bkkToday = getBangkokDateKey();
+      const prevDate = String(user.snowball_gp_date || '');
+      const prevEarned =
+        prevDate === bkkToday ? Number(user.snowball_gp_earned_today ?? 0) : 0;
+      const requestedGp = Math.max(
+        0,
+        Math.min(SNOWBALL_MAX_GP_PER_GAME, Math.round(Number(score || 0)))
+      );
+      const remainingCap = Math.max(0, SNOWBALL_DAILY_GP_CAP - prevEarned);
+      const earned = Math.min(requestedGp, remainingCap);
+
+      if (earned <= 0) {
+        return NextResponse.json({
+          success: true,
+          earned: 0,
+          points: currentPoints,
+          earnedToday: prevEarned,
+          dailyCap: SNOWBALL_DAILY_GP_CAP,
+          capReached: remainingCap <= 0,
+        });
+      }
+
+      const nextEarnedToday = prevEarned + earned;
+      const nextPoints = currentPoints + earned;
+      await turso.execute({
+        sql: 'UPDATE users SET points = ?, snowball_gp_date = ?, snowball_gp_earned_today = ? WHERE id = ?',
+        args: [nextPoints, bkkToday, nextEarnedToday, uid],
+      });
+
+      return NextResponse.json({
+        success: true,
+        earned,
+        points: nextPoints,
+        earnedToday: nextEarnedToday,
+        dailyCap: SNOWBALL_DAILY_GP_CAP,
+        capReached: nextEarnedToday >= SNOWBALL_DAILY_GP_CAP,
       });
     }
 

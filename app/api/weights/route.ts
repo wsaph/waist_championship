@@ -24,6 +24,8 @@ import {
   verifyOrMigrateSessionToken,
 } from '@/lib/session_guard';
 import { formatWeakEtag, matchesIfNoneMatch } from '@/lib/weights_perf_helpers';
+import { parseDbPlayerPose } from '@/lib/player_pose';
+import { ensureCurrentMonthlySeason } from '@/lib/monthly_season';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +57,9 @@ export async function GET(req: Request) {
 
     const todayKey = new Date().toISOString().slice(0, 10);
     const bkkSyncDate = getBangkokDateKey();
+
+    // Ensure the Step Challenge rolls over automatically at 00:00 Asia/Bangkok on the 1st of every month
+    await ensureCurrentMonthlySeason(turso);
 
     const seasonIdExpr = `COALESCE(
       (SELECT id FROM seasons WHERE id = ? LIMIT 1),
@@ -134,6 +139,7 @@ export async function GET(req: Request) {
       name: String(r.name),
       endDate: String(r.end_date || ''),
       stepTarget: Math.max(1000, Number(r.step_target || 300000)),
+      monthKey: String(r.month_key || ''),
       isActive: Number(r.is_active) === 1,
       createdAt: String(r.created_at || ''),
     }));
@@ -215,6 +221,7 @@ export async function GET(req: Request) {
       const checkedInToday = String(u.last_checkin_date || '') === todayKey;
       const beachCoinsToday =
         String(u.coin_pickups_date || '') === todayKey ? Number(u.coin_pickups_count ?? 0) : 0;
+      const savedPose = parseDbPlayerPose(u as Record<string, unknown>);
 
       return {
         id: uid,
@@ -271,6 +278,7 @@ export async function GET(req: Request) {
         taunt: String(u.latest_taunt),
         cheerCount: cheerByUser[uid] ?? 0,
         temptCount: temptByUser[uid] ?? 0,
+        ...(savedPose ? { savedPose } : {}),
       };
     });
 
@@ -391,26 +399,10 @@ export async function POST(req: Request) {
       }
     }
 
-    // Resolve active season & step target
-    let targetSeasonId = Number(seasonId || 0);
-    let seasonStepTarget = 300000;
-    if (targetSeasonId > 0) {
-      const sRes = await turso.execute({
-        sql: `SELECT id, step_target FROM seasons WHERE id = ? LIMIT 1`,
-        args: [targetSeasonId],
-      });
-      if (sRes.rows.length > 0) {
-        seasonStepTarget = Math.max(1000, Number(sRes.rows[0].step_target || 300000));
-      }
-    } else {
-      const sRes = await turso.execute(`SELECT id, step_target FROM seasons WHERE is_active = 1 ORDER BY id DESC LIMIT 1`);
-      if (sRes.rows.length > 0) {
-        targetSeasonId = Number(sRes.rows[0].id);
-        seasonStepTarget = Math.max(1000, Number(sRes.rows[0].step_target || 300000));
-      } else {
-        targetSeasonId = 1;
-      }
-    }
+    // Resolve active monthly season & step target (auto-rolls over on the 1st of each Bangkok month)
+    const activeMonthlySeason = await ensureCurrentMonthlySeason(turso);
+    const targetSeasonId = activeMonthlySeason.id;
+    const seasonStepTarget = activeMonthlySeason.stepTarget;
 
     const entryRes = await turso.execute({
       sql: `SELECT * FROM season_entries WHERE season_id = ? AND user_id = ? LIMIT 1`,

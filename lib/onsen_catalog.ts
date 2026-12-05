@@ -619,6 +619,380 @@ export function clampOnsenWadePosition(params: {
   };
 }
 
+export interface OnsenClickTargetResult {
+  x: number;
+  z: number;
+  tier: OnsenPoolTier;
+  waterSurfaceY: number;
+  shouldSwitchTier: boolean;
+  onStairs: boolean;
+}
+
+/**
+ * Classifies a 3D raycast hit on the Onsen group geometrically in local pool space so:
+ * - Clicking the upper pool water or upper terrace rim selects `'upper'`
+ * - Clicking lower-pool outer boulders or the tall bamboo fence NEVER falsely warps to `'upper'`
+ * - Clicking on the 4-step stone staircase lets the player wade continuously along the steps
+ */
+export function resolveOnsenClickTarget(params: {
+  hitX: number;
+  hitY: number;
+  hitZ: number;
+  hitIsUpperPoolMesh?: boolean;
+  currentTier: OnsenPoolTier;
+  onsenCenter: { x: number; z: number };
+  onsenRotY: number;
+  isRingRoad?: boolean;
+}): OnsenClickTargetResult {
+  const {
+    hitX,
+    hitZ,
+    hitIsUpperPoolMesh = false,
+    currentTier,
+    onsenCenter,
+    onsenRotY,
+    isRingRoad = true,
+  } = params;
+
+  if (!isRingRoad) {
+    const clamped = clampOnsenWadePosition({
+      worldX: hitX,
+      worldZ: hitZ,
+      tier: 'lower',
+      onsenCenter,
+      onsenRotY,
+      isRingRoad: false,
+    });
+    return {
+      x: clamped.x,
+      z: clamped.z,
+      tier: 'lower',
+      waterSurfaceY: clamped.waterSurfaceY,
+      shouldSwitchTier: false,
+      onStairs: false,
+    };
+  }
+
+  const grand = ONSEN_HERO_SCALE;
+  const cosR = Math.cos(onsenRotY);
+  const sinR = Math.sin(onsenRotY);
+  const dx = hitX - onsenCenter.x;
+  const dz = hitZ - onsenCenter.z;
+  const lx = dx * cosR - dz * sinR;
+  const lz = dx * sinR + dz * cosR;
+
+  const ucx = -2.4 * grand; // -3.0
+  const ucz = -2.5 * grand; // -3.125
+  const odx = lx - ucx;
+  const odz = lz - ucz;
+  const distToUpper = Math.hypot(odx, odz);
+
+  const stairDirX = Math.cos(ONSEN_STAIR_ANGLE_RAD);
+  const stairDirZ = Math.sin(ONSEN_STAIR_ANGLE_RAD);
+  const along = odx * stairDirX + odz * stairDirZ;
+  const absPerp = Math.abs(-odx * stairDirZ + odz * stairDirX);
+  const inStairCorridor =
+    absPerp <= ONSEN_STAIR_HALF_WIDTH + 0.25 &&
+    along >= ONSEN_STAIR_TOP_R - 0.35 &&
+    along <= ONSEN_STAIR_BOTTOM_R + 0.55;
+
+  // Upper pool radius is 3.85 * grand (4.8125); 4.15 * grand (5.19) covers upper pool + rim cleanly
+  // while staying well inside the outer lower boulders (>= 6.29) and bamboo fence (>= 7.62).
+  const clickedUpper =
+    hitIsUpperPoolMesh || (!inStairCorridor && distToUpper <= 4.15 * grand);
+
+  const targetTier: OnsenPoolTier = clickedUpper
+    ? 'upper'
+    : inStairCorridor
+      ? currentTier
+      : 'lower';
+  const shouldSwitchTier = !inStairCorridor && targetTier !== currentTier;
+
+  const clamped = clampOnsenWadePosition({
+    worldX: hitX,
+    worldZ: hitZ,
+    tier: targetTier,
+    onsenCenter,
+    onsenRotY,
+    isRingRoad: true,
+  });
+
+  return {
+    x: clamped.x,
+    z: clamped.z,
+    tier: clamped.tier,
+    waterSurfaceY: clamped.waterSurfaceY,
+    shouldSwitchTier,
+    onStairs: clamped.onStairs,
+  };
+}
+
+export interface OnsenClickWalkStepResult {
+  x: number;
+  z: number;
+  tier: OnsenPoolTier;
+  waterSurfaceY: number;
+  stairLift: number;
+  onStairs: boolean;
+  dx: number;
+  dz: number;
+  movedDist: number;
+  arrived: boolean;
+  blocked: boolean;
+}
+
+const CLICK_WALK_DEFLECTION_ANGLES: readonly number[] = [
+  0,
+  0.6,
+  -0.6,
+  1.15,
+  -1.15,
+  1.65,
+  -1.65,
+  2.1,
+  -2.1,
+];
+
+/**
+ * Advances one click-to-walk frame inside the Onsen pool with obstacle sliding around
+ * the upper terrace stone base, capybaras, and curved pool rim so cursor clicks anywhere
+ * in the pool glide smoothly instead of aborting on first contact.
+ */
+export function stepOnsenClickWalk(params: {
+  curX: number;
+  curZ: number;
+  curTier: OnsenPoolTier;
+  targetX: number;
+  targetZ: number;
+  stepSpeed: number;
+  prevDirX?: number;
+  prevDirZ?: number;
+  onsenCenter: { x: number; z: number };
+  onsenRotY: number;
+  isRingRoad?: boolean;
+  arrivalRadius?: number;
+}): OnsenClickWalkStepResult {
+  const {
+    curX,
+    curZ,
+    curTier,
+    targetX,
+    targetZ,
+    stepSpeed,
+    prevDirX = 0,
+    prevDirZ = 0,
+    onsenCenter,
+    onsenRotY,
+    isRingRoad = true,
+    arrivalRadius = 0.24,
+  } = params;
+
+  const toX = targetX - curX;
+  const toZ = targetZ - curZ;
+  const dist = Math.hypot(toX, toZ);
+  if (dist <= arrivalRadius) {
+    const stay = clampOnsenWadePosition({
+      worldX: curX,
+      worldZ: curZ,
+      tier: curTier,
+      onsenCenter,
+      onsenRotY,
+      isRingRoad,
+    });
+    return {
+      ...stay,
+      dx: 0,
+      dz: 0,
+      movedDist: 0,
+      arrived: true,
+      blocked: false,
+    };
+  }
+
+  const desiredX = toX / dist;
+  const desiredZ = toZ / dist;
+  const effStep = Math.min(stepSpeed, dist);
+
+  const curEval = clampOnsenWadePosition({
+    worldX: curX,
+    worldZ: curZ,
+    tier: curTier,
+    onsenCenter,
+    onsenRotY,
+    isRingRoad,
+  });
+  const targetEval = clampOnsenWadePosition({
+    worldX: targetX,
+    worldZ: targetZ,
+    tier: curTier,
+    onsenCenter,
+    onsenRotY,
+    isRingRoad,
+  });
+  // Only enter the stone staircase during click-to-walk if the player is already on the stairs
+  // OR explicitly clicked on the stairs / opposite tier — never climb upstairs accidentally while crossing the lower pool!
+  const avoidUnintendedStairs =
+    isRingRoad && curTier === 'lower' && !curEval.onStairs && !targetEval.onStairs && targetEval.tier === 'lower';
+
+  const isStairViolation = (res: ReturnType<typeof clampOnsenWadePosition>): boolean =>
+    avoidUnintendedStairs && (res.onStairs || res.tier !== curTier);
+
+  // Fast path: try direct heading first
+  const directClamped = clampOnsenWadePosition({
+    worldX: curX + desiredX * effStep,
+    worldZ: curZ + desiredZ * effStep,
+    tier: curTier,
+    onsenCenter,
+    onsenRotY,
+    isRingRoad,
+  });
+  const directDeltaX = directClamped.x - curX;
+  const directDeltaZ = directClamped.z - curZ;
+  const directMoved = Math.hypot(directDeltaX, directDeltaZ);
+  const directNextDist = Math.hypot(targetX - directClamped.x, targetZ - directClamped.z);
+  const directProgress = dist - directNextDist;
+
+  if (
+    !isStairViolation(directClamped) &&
+    directMoved >= effStep * 0.58 &&
+    directProgress >= effStep * 0.2
+  ) {
+    return {
+      ...directClamped,
+      dx: directDeltaX / directMoved,
+      dz: directDeltaZ / directMoved,
+      movedDist: directMoved,
+      arrived: directNextDist <= arrivalRadius,
+      blocked: false,
+    };
+  }
+
+  // Sliding fallback: evaluate deflected headings + curved crescent-arc tangent around the upper terrace
+  const hasPrevDir = Math.hypot(prevDirX, prevDirZ) > 0.1;
+
+  // Compute curved lower-pool arc tangent around upper terrace center (-3.0, -3.125) toward target's angle
+  let arcDirX = 0;
+  let arcDirZ = 0;
+  let hasArcDir = false;
+  if (isRingRoad && curTier === 'lower') {
+    const cosR = Math.cos(onsenRotY);
+    const sinR = Math.sin(onsenRotY);
+    const ucx = -2.4 * ONSEN_HERO_SCALE;
+    const ucz = -2.5 * ONSEN_HERO_SCALE;
+    const curDxW = curX - onsenCenter.x;
+    const curDzW = curZ - onsenCenter.z;
+    const curLx = curDxW * cosR - curDzW * sinR;
+    const curLz = curDxW * sinR + curDzW * cosR;
+
+    const tgtDxW = targetX - onsenCenter.x;
+    const tgtDzW = targetZ - onsenCenter.z;
+    const tgtLx = tgtDxW * cosR - tgtDzW * sinR;
+    const tgtLz = tgtDxW * sinR + tgtDzW * cosR;
+
+    const curAng = Math.atan2(curLz - ucz, curLx - ucx);
+    const tgtAng = Math.atan2(tgtLz - ucz, tgtLx - ucx);
+    // Open lower-pool crescent spans roughly [-0.95 rad (N/NE) .. +2.15 rad (SW)]; stay inside that open span
+    let angDelta = tgtAng - curAng;
+    if (angDelta > Math.PI) angDelta -= Math.PI * 2;
+    if (angDelta < -Math.PI) angDelta += Math.PI * 2;
+    if (Math.abs(angDelta) > 0.04) {
+      const stepAng = curAng + Math.sign(angDelta) * 0.18;
+      const arcR = 7.75;
+      const nextLx = ucx + Math.cos(stepAng) * arcR;
+      const nextLz = ucz + Math.sin(stepAng) * arcR;
+      const nextWx = onsenCenter.x + nextLx * cosR + nextLz * sinR;
+      const nextWz = onsenCenter.z - nextLx * sinR + nextLz * cosR;
+      const adx = nextWx - curX;
+      const adz = nextWz - curZ;
+      const alen = Math.hypot(adx, adz);
+      if (alen > 1e-4) {
+        arcDirX = adx / alen;
+        arcDirZ = adz / alen;
+        hasArcDir = true;
+      }
+    }
+  }
+
+  let best: {
+    res: ReturnType<typeof clampOnsenWadePosition>;
+    dx: number;
+    dz: number;
+    moved: number;
+    nextDist: number;
+    score: number;
+  } | null = null;
+
+  const candidateDirs: Array<{ dx: number; dz: number; penalty: number }> = [];
+  if (hasArcDir) {
+    candidateDirs.push({ dx: arcDirX, dz: arcDirZ, penalty: -0.35 });
+  }
+  for (let i = 0; i < CLICK_WALK_DEFLECTION_ANGLES.length; i++) {
+    const ang = CLICK_WALK_DEFLECTION_ANGLES[i];
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    candidateDirs.push({
+      dx: desiredX * cosA - desiredZ * sinA,
+      dz: desiredX * sinA + desiredZ * cosA,
+      penalty: Math.abs(ang) * 0.08,
+    });
+  }
+
+  for (let i = 0; i < candidateDirs.length; i++) {
+    const cand = candidateDirs[i];
+    const clamped = clampOnsenWadePosition({
+      worldX: curX + cand.dx * effStep,
+      worldZ: curZ + cand.dz * effStep,
+      tier: curTier,
+      onsenCenter,
+      onsenRotY,
+      isRingRoad,
+    });
+    if (isStairViolation(clamped)) continue;
+    const mvX = clamped.x - curX;
+    const mvZ = clamped.z - curZ;
+    const moved = Math.hypot(mvX, mvZ);
+    if (moved < effStep * 0.3) continue;
+
+    const actDx = mvX / moved;
+    const actDz = mvZ / moved;
+    const nextDist = Math.hypot(targetX - clamped.x, targetZ - clamped.z);
+    const dotTarget = actDx * desiredX + actDz * desiredZ;
+    const dotPrev = hasPrevDir ? actDx * prevDirX + actDz * prevDirZ : 0;
+    const dotArc = hasArcDir ? actDx * arcDirX + actDz * arcDirZ : 0;
+    const progressRatio = (dist - nextDist) / Math.max(1e-4, effStep);
+    const score =
+      dotTarget * 0.85 +
+      dotArc * 1.15 +
+      progressRatio * 0.55 +
+      dotPrev * 0.75 -
+      cand.penalty;
+
+    if (!best || score > best.score) {
+      best = { res: clamped, dx: actDx, dz: actDz, moved, nextDist, score };
+    }
+  }
+
+  if (!best) {
+    return {
+      ...directClamped,
+      dx: desiredX,
+      dz: desiredZ,
+      movedDist: directMoved,
+      arrived: false,
+      blocked: true,
+    };
+  }
+
+  return {
+    ...best.res,
+    dx: best.dx,
+    dz: best.dz,
+    movedDist: best.moved,
+    arrived: best.nextDist <= arrivalRadius,
+    blocked: false,
+  };
+}
+
 /**
  * Computes the character root Y position so the water surface slices cleanly at mid-chest height.
  */

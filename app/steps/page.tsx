@@ -3,6 +3,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
+import {
+  formatThaiMonthShort,
+  getBangkokMonthCountdown,
+} from '@/lib/monthly_season_helpers';
 
 export const QUICK_SYNC_STORAGE_KEY = 'waist_quick_sync_key';
 const EXISTING_ARENA_USER_ID_KEY = 'waist_user_id';
@@ -10,6 +14,8 @@ const EXISTING_ARENA_USER_ID_KEY = 'waist_user_id';
 interface QuickUserStatus {
   syncKey: string;
   seasonId: number;
+  monthKey: string;
+  seasonName: string;
   syncDate: string;
   todaySyncedSteps: number;
   stepCount: number;
@@ -113,6 +119,8 @@ export default function QuickStepsPage() {
       const nextProfile: QuickUserStatus = {
         syncKey: resolvedKey,
         seasonId: Number(data.seasonId || 1),
+        monthKey: String(data.monthKey || ''),
+        seasonName: String(data.seasonName || ''),
         syncDate: String(data.syncDate || ''),
         todaySyncedSteps: Math.max(0, Number(data.todaySyncedSteps ?? 0)),
         stepCount: Math.max(0, Number(data.stepCount ?? 0)),
@@ -324,7 +332,6 @@ export default function QuickStepsPage() {
         body: JSON.stringify({
           syncKey: profile.syncKey,
           steps: stepsNum,
-          seasonId: profile.seasonId,
           source: isOcrSource ? 'ocr_screenshot' : 'quick_url',
         }),
       });
@@ -343,6 +350,10 @@ export default function QuickStepsPage() {
         prev
           ? {
               ...prev,
+              seasonId: Number(data.seasonId ?? prev.seasonId),
+              monthKey: String(data.monthKey || prev.monthKey),
+              seasonName: String(data.seasonName || prev.seasonName),
+              syncDate: String(data.syncDate || prev.syncDate),
               todaySyncedSteps: nextToday,
               stepCount: nextTotal,
               stepTarget: nextTarget,
@@ -661,11 +672,13 @@ export default function QuickStepsPage() {
                 </div>
               </div>
 
-              {/* Season Progress Bar */}
+              {/* Monthly Season Progress Bar */}
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] font-extrabold">
-                  <span className="text-amber-100/80">สะสมซีซั่นนี้</span>
-                  <span className="text-emerald-300">
+                <div className="flex items-center justify-between text-[11px] font-extrabold gap-2">
+                  <span className="text-amber-100/80">
+                    📅 สะสมเดือน {profile.monthKey ? formatThaiMonthShort(profile.monthKey) : getBangkokMonthCountdown().thaiShortLabel} • รีเซ็ตวันที่ 1
+                  </span>
+                  <span className="text-emerald-300 shrink-0">
                     {profile.stepCount.toLocaleString()} / {profile.stepTarget.toLocaleString()} ก้าว ({seasonPct}%)
                   </span>
                 </div>

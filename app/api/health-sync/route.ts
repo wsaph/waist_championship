@@ -140,6 +140,9 @@ export async function GET(req: Request) {
           message: `เชื่อมต่อสำเร็จ! พร้อมรับยอดก้าวเดินของ ${String(user.avatar_emoji || '👟')} ${String(user.name)} ผ่าน Method POST`,
           syncKey: status.syncKey,
           seasonId: status.seasonId,
+          monthKey: status.monthKey,
+          seasonName: status.seasonName,
+          seasonEndDate: status.seasonEndDate,
           user: {
             id: uid,
             name: String(user.name),

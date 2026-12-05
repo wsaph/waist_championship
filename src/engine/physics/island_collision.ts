@@ -35,6 +35,98 @@ export interface WalkRect {
   maxZ: number;
 }
 
+/**
+ * Walkable extensions for the East Snow Fort Bridge & Islet (`เกาะป้อมหิมะฝั่งตะวันออก`).
+ * Kept strictly separate from `ISLAND_PIER_WALK_SPECS` so crossing the snow bridge
+ * or walking around the Snowball Arena never falsely triggers coastal fishing prompts.
+ */
+export const SNOWBALL_ISLET_WALK_EXTENSIONS: readonly WalkRect[] = [
+  {
+    id: 'snowball_bridge',
+    minX: 76.5,
+    maxX: 96.0,
+    minZ: -3.05,
+    maxZ: 3.05,
+  },
+  {
+    id: 'snowball_islet',
+    minX: 93.2,
+    maxX: 118.5,
+    minZ: -11.2,
+    maxZ: 11.2,
+  },
+];
+
+/**
+ * Computes an intermediate bridge-head waypoint when Tap-to-Walk / Minimap navigation
+ * crosses between the Main Hokkaido Island and the East Snow Fort Islet (`+X`),
+ * preventing straight-line steering from getting stuck on the shoreline, the Ice Monument,
+ * or oscillating when the click destination is on the wooden bridge itself.
+ */
+export function resolveIslandBridgeSteerTarget(
+  fromX: number,
+  fromZ: number,
+  targetX: number,
+  targetZ: number
+): { x: number; z: number } {
+  const MAIN_MAX_X = 79.4;
+  const ISLET_MIN_X = 93.4;
+  const BRIDGE_SAFE_Z = 2.45;
+
+  const fromZone: 'main' | 'bridge' | 'islet' =
+    fromX < MAIN_MAX_X ? 'main' : fromX > ISLET_MIN_X ? 'islet' : 'bridge';
+  const targetZone: 'main' | 'bridge' | 'islet' =
+    targetX < MAIN_MAX_X ? 'main' : targetX > ISLET_MIN_X ? 'islet' : 'bridge';
+
+  // Same zone (including bridge -> bridge): walk directly to destination!
+  if (fromZone === targetZone) {
+    return { x: targetX, z: targetZ };
+  }
+
+  // Main Island -> Bridge or East Snow Fort Islet
+  if (fromZone === 'main') {
+    // Route smoothly around the central East Ice Monument at (58.5, 0) radius 5.0
+    if (fromX < 62.5 && Math.abs(fromZ) < 6.5) {
+      return { x: 63.5, z: fromZ >= 0 ? 8.2 : -8.2 };
+    }
+    // Line up cleanly with the wide bridge throat without ever pulling backwards
+    if (Math.abs(fromZ) > BRIDGE_SAFE_Z) {
+      return { x: Math.max(fromX + 0.5, 78.6), z: 0.0 };
+    }
+    if (targetZone === 'bridge') {
+      return { x: targetX, z: clamp(targetZ, -BRIDGE_SAFE_Z, BRIDGE_SAFE_Z) };
+    }
+    // Aim straight onto the islet central gateway so we pass cleanly between the North/South snow forts
+    return { x: 96.5, z: 0.0 };
+  }
+
+  // East Snow Fort Islet -> Bridge or Main Island
+  if (fromZone === 'islet') {
+    // Line up cleanly with the islet bridge throat without ever pulling backwards
+    if (Math.abs(fromZ) > BRIDGE_SAFE_Z) {
+      return { x: Math.min(fromX - 0.5, 94.2), z: 0.0 };
+    }
+    if (targetZone === 'bridge') {
+      return { x: targetX, z: clamp(targetZ, -BRIDGE_SAFE_Z, BRIDGE_SAFE_Z) };
+    }
+    // Aim straight across onto the main island shore
+    return { x: 78.2, z: 0.0 };
+  }
+
+  // Starting ON the Bridge -> heading to Main Island or East Snow Fort Islet
+  if (targetZone === 'islet') {
+    if (Math.abs(targetZ) <= BRIDGE_SAFE_Z) {
+      return { x: targetX, z: targetZ };
+    }
+    return { x: 96.5, z: 0.0 };
+  }
+  // Bridge -> Main Island
+  if (Math.abs(targetZ) <= BRIDGE_SAFE_Z) {
+    return { x: targetX, z: targetZ };
+  }
+  return { x: 78.2, z: 0.0 };
+}
+
 export interface WalkBounds {
   minX: number;
   maxX: number;
@@ -220,6 +312,18 @@ export function evaluateIslandShoreAndPierFishing(
       }
     }
   }
+  // Crossing the East Snow Fort wooden bridge or standing on the Snowball Arena islet
+  // must never falsely trigger the main island's east-shore fishing prompt.
+  const onSnowballBridge = x >= 77.2 && x <= 95.8 && Math.abs(z) <= 3.8;
+  const onSnowballIslet = x >= 93.0 && x <= 120.5 && Math.abs(z) <= 13.0;
+  if (onSnowballBridge || onSnowballIslet) {
+    return {
+      nearOcean: false,
+      normalX: 1,
+      normalZ: 0,
+      pierId: null,
+    };
+  }
   const shore = computeDistanceToRoundedShore(x, z, outerIslandBounds);
   return {
     nearOcean: shore.dist <= shoreThreshold,
@@ -238,6 +342,7 @@ export function buildSportsZoneStructureObstacles(spec: {
   sumo?: { x: number; z: number; rotY: number; scaleX: number; scaleZ: number };
   taekwondo?: { x: number; z: number; rotY: number; scaleX: number; scaleZ: number };
   partyboard?: { x: number; z: number; radius?: number };
+  snowball?: { x: number; z: number };
 }): IslandObstacle[] {
   const out: IslandObstacle[] = [];
 
@@ -306,6 +411,39 @@ export function buildSportsZoneStructureObstacles(spec: {
       cz: spec.partyboard.z,
       radius: spec.partyboard.radius ?? 2.9,
       label: 'โต๊ะบอร์ดเกมปาร์ตี้',
+    });
+  }
+
+  if (spec.snowball) {
+    // Giant Jolly Snowman Referee at north rim of the East Snow Fort Islet (leaves arena floor open!)
+    out.push({
+      id: 'sports_snowball_snowman',
+      kind: 'circle',
+      cx: spec.snowball.x,
+      cz: spec.snowball.z - 9.6,
+      radius: 1.75,
+      label: 'ตุ๊กตาหิมะกรรมการ',
+    });
+    // Symmetrical North & South snow fort battlements (leaving a wide 6.3m open walkway down Z=0 from the bridge!)
+    ([-4.7, 4.7] as const).forEach((dz, idx) => {
+      out.push({
+        id: `sports_snowball_fort_blue_${idx}`,
+        kind: 'box',
+        cx: spec.snowball!.x - 6.4,
+        cz: spec.snowball!.z + dz,
+        halfW: 0.68,
+        halfD: 1.55,
+        label: 'ป้อมหิมะทีมฟ้า',
+      });
+      out.push({
+        id: `sports_snowball_fort_red_${idx}`,
+        kind: 'box',
+        cx: spec.snowball!.x + 6.4,
+        cz: spec.snowball!.z + dz,
+        halfW: 0.68,
+        halfD: 1.55,
+        label: 'ป้อมหิมะทีมแดง',
+      });
     });
   }
 
@@ -464,7 +602,33 @@ export function isPointBlockedByObstacles(
  */
 export function resolveWalkStep(input: WalkStepInput): WalkStepResult {
   const { fromX, fromZ, deltaX, deltaZ, actorRadius, bounds, obstacles } = input;
-  const initClamp = clampPointToRoundedBounds(fromX + deltaX, fromZ + deltaZ, bounds);
+  let desiredX = fromX + deltaX;
+  let desiredZ = fromZ + deltaZ;
+
+  // Smooth chamfered doorway funneling at both entrances of the Snowball wooden bridge
+  // so walking East/West with WASD or Joystick slightly off-center glides onto the bridge
+  // instead of snagging against a 90° shoreline corner.
+  const bridgeExt = bounds.extensions?.find((e) => e.id === 'snowball_bridge');
+  if (bridgeExt) {
+    const funnelOuterMinZ = bridgeExt.minZ - 2.2;
+    const funnelOuterMaxZ = bridgeExt.maxZ + 2.2;
+    const inFunnelBandZ =
+      (fromZ < bridgeExt.minZ && fromZ >= funnelOuterMinZ) ||
+      (fromZ > bridgeExt.maxZ && fromZ <= funnelOuterMaxZ);
+    const nearWestMouth =
+      deltaX > 1e-4 && fromX >= bounds.maxX - 1.6 && fromX <= bounds.maxX + 1.2;
+    const nearEastMouth =
+      deltaX < -1e-4 && fromX >= bridgeExt.maxX - 3.6 && fromX <= bridgeExt.maxX + 1.4;
+    if (inFunnelBandZ && (nearWestMouth || nearEastMouth)) {
+      const targetEdgeZ = fromZ < 0 ? bridgeExt.minZ + 0.12 : bridgeExt.maxZ - 0.12;
+      const toCenterZ = targetEdgeZ - fromZ;
+      const maxGlide = Math.abs(deltaX) * 1.15;
+      const glideZ = clamp(toCenterZ, -maxGlide, maxGlide);
+      desiredZ = fromZ + deltaZ + glideZ;
+    }
+  }
+
+  const initClamp = clampPointToRoundedBounds(desiredX, desiredZ, bounds);
   let x = initClamp.x;
   let z = initClamp.z;
   let collided = false;

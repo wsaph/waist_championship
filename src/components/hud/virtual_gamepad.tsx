@@ -9,6 +9,8 @@ import { CoinText } from '@/src/components/ui/gold_coin_icon';
 export interface VirtualGamepadProps {
   visible: boolean;
   mode?: Exclude<VirtualGamepadLayoutMode, 'hidden'>;
+  joystickOnly?: boolean;
+  containerClassName?: string;
   inputManager?: InputManager;
   showPortraitHint?: boolean;
   /** Play-Together contextual primary action docked onto the big golden right-hand button (island mode). */
@@ -43,6 +45,8 @@ const CHIP_ACCENT_CLASS: Record<NonNullable<IslandContextAction['accent']>, stri
 export function VirtualGamepad({
   visible,
   mode = 'soccer',
+  joystickOnly = false,
+  containerClassName = 'bottom-3 sm:bottom-5',
   inputManager = globalInputManager,
   showPortraitHint,
   primaryAction = null,
@@ -186,7 +190,7 @@ export function VirtualGamepad({
 
       {visible && (
         <div
-          className="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-6 pb-safe z-30 flex items-end justify-between pointer-events-none select-none touch-none"
+          className={`fixed ${containerClassName} inset-x-3 sm:inset-x-6 pb-safe z-30 flex items-end justify-between pointer-events-none select-none touch-none`}
           style={{ touchAction: 'none' }}
         >
           {/* LEFT: 360° SVG Analog Thumb Joystick (isolated from right-screen camera drag) */}
@@ -263,7 +267,7 @@ export function VirtualGamepad({
           </div>
 
           {/* RIGHT: Ergonomic Action Arc (+ Play Together Contextual Primary & Secondary Row in Island Mode) */}
-          {mode === 'island' ? (
+          {joystickOnly ? null : mode === 'island' ? (
             <div className="flex flex-col items-end gap-2 pointer-events-none shrink-0">
               {/* Single compact row of secondary targets right above the right action arc (never floating across center) */}
               {visibleSecondaryChips.length > 0 && (

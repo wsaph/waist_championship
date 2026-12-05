@@ -2,6 +2,10 @@
 
 import React, { useEffect } from 'react';
 import { resolvePowerBoostMeta } from '@/lib/power_boost';
+import {
+  formatThaiMonthShort,
+  getBangkokMonthCountdown,
+} from '@/lib/monthly_season_helpers';
 import { useGameUiStore } from '@/store/game_ui_store';
 import type { ActiveSeasonSummary, PlayerProfile } from '@/types/game_types';
 import { GoldCoinIcon } from '@/src/components/ui/gold_coin_icon';
@@ -12,6 +16,7 @@ export interface IslandScoreboardDrawerProps {
   petWalkingUserIds?: Set<number>;
   activeSeason: ActiveSeasonSummary | null;
   onOpenStepAdmin: () => void;
+  onOpenMonthlyHistory?: () => void;
   onFocusPlayer: (playerId: number) => void;
   onCloseMobileDrawer: () => void;
 }
@@ -22,10 +27,15 @@ export function IslandScoreboardDrawer({
   petWalkingUserIds,
   activeSeason,
   onOpenStepAdmin,
+  onOpenMonthlyHistory,
   onFocusPlayer,
   onCloseMobileDrawer,
 }: IslandScoreboardDrawerProps) {
   const stepTarget = activeSeason?.stepTarget || 300000;
+  const countdown = getBangkokMonthCountdown();
+  const displayMonthShort = activeSeason?.monthKey
+    ? formatThaiMonthShort(activeSeason.monthKey)
+    : countdown.thaiShortLabel;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -55,14 +65,14 @@ export function IslandScoreboardDrawer({
         }`}
       >
         <div className="rpg-panel h-full rounded-l-2xl rounded-r-none xl:h-auto xl:max-h-[56%] xl:rounded-2xl p-3.5 pointer-events-auto flex flex-col shadow-2xl">
-          <div className="flex items-center justify-between pb-2 mb-2 border-b-2 border-amber-500/40 shrink-0 gap-1.5">
+          <div className="flex items-center justify-between pb-2 mb-1.5 border-b-2 border-amber-500/40 shrink-0 gap-1.5">
             <h2 className="font-[family-name:var(--font-kanit)] font-extrabold text-base text-amber-300 flex items-center gap-1.5 min-w-0 truncate">
               <span className="truncate">🏆 อันดับ Step Challenge</span>
             </h2>
             <div className="flex items-center gap-1 shrink-0">
               <span
                 className="text-[10px] font-extrabold bg-amber-400 text-black px-2 py-0.5 rounded-full whitespace-nowrap"
-                title={`เป้ารวมซีซั่น: ${stepTarget.toLocaleString()} ก้าว`}
+                title={`เป้ารายเดือน (${displayMonthShort}): ${stepTarget.toLocaleString()} ก้าว`}
               >
                 👟 {(stepTarget / 1000).toFixed(0)}k
               </span>
@@ -70,7 +80,7 @@ export function IslandScoreboardDrawer({
                 type="button"
                 onClick={onOpenStepAdmin}
                 className="w-6 h-6 rounded-full bg-slate-800 hover:bg-amber-400 hover:text-black text-amber-200 border border-amber-500/60 text-[11px] flex items-center justify-center cursor-pointer transition"
-                title="Admin: ปรับเป้าก้าวเดินประจำซีซั่น"
+                title="Admin: ปรับเป้าก้าวเดินรายเดือน"
               >
                 ⚙️
               </button>
@@ -84,6 +94,25 @@ export function IslandScoreboardDrawer({
                 ✕
               </button>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-1.5 mb-2 px-2 py-1 rounded-xl bg-slate-900/80 border border-amber-500/30 shrink-0">
+            <span
+              className="text-[10px] font-bold text-amber-100/90 truncate"
+              title={`รีเซ็ตยอดก้าวอัตโนมัติทุกวันที่ 1 เวลา 00:00 น. (รอบถัดไป ${countdown.nextResetThaiLabel})`}
+            >
+              📅 {displayMonthShort} • รีเซ็ตวันที่ 1 ({countdown.daysLeft === 0 ? 'คืนนี้' : `อีก ${countdown.daysLeft} วัน`})
+            </span>
+            {onOpenMonthlyHistory && (
+              <button
+                type="button"
+                onClick={onOpenMonthlyHistory}
+                className="text-[10px] font-extrabold px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-400 hover:text-slate-950 text-amber-200 border border-amber-400/50 whitespace-nowrap cursor-pointer transition shrink-0"
+                title="ดูทำเนียบแชมป์รายเดือนและสถิติสะสมตลอดกาล"
+              >
+                🏅 สถิติย้อนหลัง
+              </button>
+            )}
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
@@ -171,6 +200,7 @@ export function IslandScoreboardDrawer({
 export interface CompetitorProgressHudProps {
   me: PlayerProfile | undefined;
   defaultStepTarget: number;
+  monthKey?: string;
   isWalkingFree: boolean;
   hideForTouchGamepad?: boolean;
   onInspectPlayer: (player: PlayerProfile) => void;
@@ -179,6 +209,7 @@ export interface CompetitorProgressHudProps {
 export function CompetitorProgressHud({
   me,
   defaultStepTarget,
+  monthKey,
   isWalkingFree,
   hideForTouchGamepad = false,
   onInspectPlayer,
@@ -187,6 +218,9 @@ export function CompetitorProgressHud({
   if (isWalkingFree && hideForTouchGamepad) return null;
   const pct = me.progressPct ?? 0;
   const target = me.stepTarget ?? defaultStepTarget;
+  const monthLabel = monthKey
+    ? formatThaiMonthShort(monthKey)
+    : getBangkokMonthCountdown().thaiShortLabel;
 
   return (
     <div
@@ -208,9 +242,12 @@ export function CompetitorProgressHud({
           style={{ width: `${Math.max(5, Math.min(100, Math.max(0, pct)))}%` }}
         />
       </div>
-      <div className="flex items-center justify-between text-[10px] font-bold text-amber-100/85">
+      <div className="flex items-center justify-between text-[10px] font-bold text-amber-100/85 gap-2">
         <span>
           👟 {(me.stepCount ?? 0).toLocaleString()} / {target.toLocaleString()} ก้าว
+        </span>
+        <span className="text-amber-300/80 whitespace-nowrap">
+          📅 {monthLabel} • รีเซ็ตวันที่ 1
         </span>
       </div>
     </div>
