@@ -955,7 +955,7 @@ export const SHOP_ITEMS: ShopItem[] = [
   // =========================================================================
   // 🎰 GACHAPON EXCLUSIVE ITEMS (หาซื้อไม่ได้! สุ่มได้จากตู้Gachaเท่านั้น!)
   // =========================================================================
-  // 🌟 RARE (55%)
+  // 🌟 RARE (70%)
   { id: 'hat_gacha_sprout', category: 'hat', name: 'ต้นอ่อนนำโชคงอกบนหัว', icon: '🌱', cost: 0, desc: 'ก้านต้นอ่อนสีเขียวดุ๊กดิ๊กบนหัว (เฉพาะGacha)', colorHex: 0x22C55E, accentHex: 0x86EFAC, isGachaOnly: true, rarity: 'rare' },
   { id: 'hat_gacha_chef', category: 'hat', name: 'หมวกเชฟมิชลินจอมโซ้ย', icon: '👨‍🍳', cost: 0, desc: 'หมวกเชฟทรงสูงสีขาวระดับภัตตาคาร (เฉพาะGacha)', colorHex: 0xFFFFFF, accentHex: 0xE2E8F0, isGachaOnly: true, rarity: 'rare' },
   { id: 'face_gacha_star_shades', category: 'face', name: 'แว่นตาดาวซุปตาร์', icon: '🤩', cost: 0, desc: 'แว่นกันแดดกรอบดาวทองเลนส์ชมพู (เฉพาะGacha)', colorHex: 0xFACC15, accentHex: 0xEC4899, isGachaOnly: true, rarity: 'rare' },
@@ -966,8 +966,14 @@ export const SHOP_ITEMS: ShopItem[] = [
   { id: 'mount_gacha_butter_toast', category: 'mount', name: 'ขนมปังปิ้งทาเนยลอยฟ้า', icon: '🍞', cost: 0, desc: 'ขนมปังปิ้งขอบกรอบโปะเนยสดก้อนโตลอยหอมฉุย! (Rare Gacha)', colorHex: 0xD97706, accentHex: 0xFEF08A, isGachaOnly: true, rarity: 'rare' },
   { id: 'mount_gacha_pepe_frog', category: 'mount', name: 'กบอ้วนเปเป้กระโดดดึ๋ง', icon: '🐸', cost: 0, desc: 'น้องกบอ้วนตาโตบนใบบัวกระโดดเด้งดึ๋งดั๋ง! (Rare Gacha)', colorHex: 0x22C55E, accentHex: 0x86EFAC, isGachaOnly: true, rarity: 'rare' },
   { id: 'pet_gacha_slime', category: 'pet', name: 'สไลม์คริสตัลเด้งดึ๋ง', icon: '🟢', cost: 0, desc: 'น้องสไลม์ใสสีเขียวมะนาวกระโดดดึ๋งตามข้างตัว! (Rare Gacha)', colorHex: 0x4ADE80, accentHex: 0xDCFCE7, isGachaOnly: true, rarity: 'rare' },
+  { id: 'pet_gacha_bunny_cop', category: 'pet', name: 'กระต่ายน้อยสายตรวจแครอท', icon: '🐰', cost: 0, desc: 'น้องกระต่ายหูยาวใส่เสื้อกั๊กตำรวจติดดาวเงิน พกแครอทอัดเสียงวิ่งไล่ความอ้วน! (Rare Gacha)', colorHex: 0x94A3B8, accentHex: 0x2563EB, isGachaOnly: true, rarity: 'rare' },
+  { id: 'pet_gacha_donut_cheetah', category: 'pet', name: 'ชีตาห์พุงกลมสายโดนัท', icon: '🐆', cost: 0, desc: 'น้องชีตาห์อารมณ์ดีพุงกลมคล้องโดนัทชมพูโรยเกล็ดน้ำตาลวิ่งตาม! (Rare Gacha)', colorHex: 0xFBBF24, accentHex: 0xF472B6, isGachaOnly: true, rarity: 'rare' },
+  { id: 'pet_gacha_boba_slime', category: 'pet', name: 'น้องชานมไข่มุกดุ๊กดิ๊ก', icon: '🧋', cost: 0, desc: 'แก้วชานมไข่มุกจิ๋วตาแป๋วมีหลอดดูดปักหัว กระโดดดุ๊กดิ๊กตามติด! (Rare Gacha)', colorHex: 0xD97706, accentHex: 0xFEF3C7, isGachaOnly: true, rarity: 'rare' },
+  { id: 'mount_gacha_meter_maid', category: 'mount', name: 'รถสามล้อใบสั่งสายตรวจ', icon: '🚔', cost: 0, desc: 'รถสามล้อจราจรสีขาว-ฟ้าติดไฟไซเรนส้ม กะทัดรัดซิ่งแจกใบสั่งความอ้วน! (Rare Gacha)', colorHex: 0xF8FAFC, accentHex: 0x2563EB, isGachaOnly: true, rarity: 'rare' },
+  { id: 'mount_gacha_ramen_bowl', category: 'mount', name: 'ชามราเมงหมูชาชูลอยฟ้า', icon: '🍜', cost: 0, desc: 'ชามราเมงญี่ปุ่นยักษ์เครื่องแน่น ไข่ยางมะตูมและตะเกียบคู่พาลอยฉิว! (Rare Gacha)', colorHex: 0xDC2626, accentHex: 0xFEF08A, isGachaOnly: true, rarity: 'rare' },
+  { id: 'mount_gacha_shiba_box', category: 'mount', name: 'กล่องพัสดุน้องชิบะซิ่ง', icon: '📦', cost: 0, desc: 'น้องชิบะโผล่หน้ายิ้มจากกล่องลังติดล้อซิ่งพุ่งไปส่งความผอมถึงที่! (Rare Gacha)', colorHex: 0xD97706, accentHex: 0xF59E0B, isGachaOnly: true, rarity: 'rare' },
 
-  // 💜 EPIC (33%)
+  // 💜 EPIC (25%)
   { id: 'pet_gacha_ghost', category: 'pet', name: 'ผีน้อยน่ารักลอยตาม', icon: '👻', cost: 0, desc: 'ผีน้อยผ้าคลุมขาวตาแป๋วลอยปลิวตามเจ้านาย! (Epic Gacha)', colorHex: 0xF8FAFC, accentHex: 0xC084FC, isGachaOnly: true, rarity: 'epic' },
   { id: 'pet_gacha_unicorn', category: 'pet', name: 'ลูกยูนิคอร์นพาสเทล', icon: '🦄', cost: 0, desc: 'ลูกม้ายูนิคอร์นเขาทองแผงคอชมพูวิ่งเคียงข้าง! (Epic Gacha)', colorHex: 0xFDF4FF, accentHex: 0xF472B6, isGachaOnly: true, rarity: 'epic' },
   { id: 'armor_gacha_shiba_pajama', category: 'armor', name: 'ชุดนอนพาสเทลกระดุมดาว', icon: '🔮', cost: 0, desc: 'ชุดนอนลาเวนเดอร์พาสเทลสุดนุ่มนิ่ม (เฉพาะGacha)', colorHex: 0xC084FC, accentHex: 0xFDE047, isGachaOnly: true, rarity: 'epic' },
@@ -979,8 +985,13 @@ export const SHOP_ITEMS: ShopItem[] = [
   { id: 'mount_gacha_pink_bear', category: 'mount', name: 'หมีชมพูคอปเตอร์ไม้ไผ่', icon: '🐻', cost: 0, desc: 'สัตว์ขี่ตุ๊กตาหมีชมพูติดใบพัดไม้ไผ่หมุนติ้วพาบิน! (MapleSim SSB)', colorHex: 0xF472B6, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'epic' },
   { id: 'mount_gacha_cat_bus', category: 'mount', name: 'รถบัสน้องแมวเหมียว', icon: '🐱', cost: 0, desc: 'รถบัสแมวส้มลายเสือตาส่องไฟหน้ารีบวิ่งพาไปเส้นชัย! (Epic Gacha)', colorHex: 0xF97316, accentHex: 0xFEF08A, isGachaOnly: true, rarity: 'epic' },
   { id: 'mount_gacha_magic_carpet', category: 'mount', name: 'พรมวิเศษอะลาดินลอยลม', icon: '🧞', cost: 0, desc: 'พรมวิเศษสีม่วงขลิบทองพู่ 4 มุมลอยพริ้วกลางอากาศ! (Epic Gacha)', colorHex: 0x7C3AED, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'epic' },
+  { id: 'pet_gacha_sly_fox', category: 'pet', name: 'จิ้งจอกเจ้าเล่ห์ป๊อปซิเคิล', icon: '🦊', cost: 0, desc: 'จิ้งจอกส้มสวมเสื้อฮาวายเขียวผูกเนกไท ถือไอติมอุ้งเท้าแดงมาดกวน! (Epic Gacha)', colorHex: 0xEA580C, accentHex: 0x22C55E, isGachaOnly: true, rarity: 'epic' },
+  { id: 'pet_gacha_boss_shrew', category: 'pet', name: 'บอสหนูจิ๋วชุดทักซิโด้', icon: '🐭', cost: 0, desc: 'เจ้าพ่อตัวจิ๋วใส่ทักซิโด้ติดกุหลาบแดง ลอยบนเบาะน้ำแข็งสุดหรู! (Epic Gacha)', colorHex: 0x1E293B, accentHex: 0x38BDF8, isGachaOnly: true, rarity: 'epic' },
+  { id: 'pet_gacha_cyber_drone', category: 'pet', name: 'โดรนแมวเหมียวไซเบอร์', icon: '🤖', cost: 0, desc: 'โดรนกลมติดหูแมวไฟนีออน หน้าจอยิ้ม ^ω^ บินหมุนใบพัดตามสแกนแคลอรี่! (Epic Gacha)', colorHex: 0x38BDF8, accentHex: 0xF472B6, isGachaOnly: true, rarity: 'epic' },
+  { id: 'mount_gacha_pawpsicle_van', category: 'mount', name: 'รถตู้ป๊อปซิเคิลอุ้งเท้า', icon: '🚐', cost: 0, desc: 'รถตู้วินเทจติดป้ายไอติมอุ้งเท้าแดงยักษ์บนหลังคา ลำโพงเบสแน่นซิ่งสนั่นหาด! (Epic Gacha)', colorHex: 0x78350F, accentHex: 0xEF4444, isGachaOnly: true, rarity: 'epic' },
+  { id: 'mount_gacha_tuk_tuk', category: 'mount', name: 'รถตุ๊กๆ เทอร์โบไฟนีออน', icon: '🛺', cost: 0, desc: 'รถตุ๊กๆ สามล้อสีน้ำเงิน-เหลืองแต่งซิ่งติดไฟนีออนใต้ท้อง พ่นไฟพุ่งทะยาน! (Epic Gacha)', colorHex: 0x1D4ED8, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'epic' },
 
-  // 🌈 LEGENDARY (12%)
+  // 🌈 LEGENDARY (5%)
   { id: 'armor_gacha_dino', category: 'armor', name: 'ชุดมาสคอตไดโนเสาร์พุงกลม', icon: '🦖', cost: 0, desc: 'ชุดวันซี่ไดโนเสาร์เขียวมิ้นท์มีหนามหลัง! (Legendary Gacha)', colorHex: 0x10B981, accentHex: 0xF97316, isGachaOnly: true, rarity: 'legendary' },
   { id: 'armor_gacha_pink_bean', category: 'armor', name: 'ชุดวันซี่พิงก์บีนพุงเด้ง', icon: '💖', cost: 0, desc: 'ชุดมอนสเตอร์สีชมพูบับเบิ้ลกัมสุดแรร์ในตำนาน! (MapleSim SSB)', colorHex: 0xF472B6, accentHex: 0xFBCFE8, isGachaOnly: true, rarity: 'legendary' },
   { id: 'wings_gacha_jetpack', category: 'wings', name: 'เจ็ทแพ็คเทอร์โบพ่นไฟ', icon: '🚀', cost: 0, desc: 'กระเป๋าจรวดคู่พ่นไอพ่นสีฟ้า-ส้มสุดล้ำ! (Legendary Gacha)', colorHex: 0xE2E8F0, accentHex: 0x38BDF8, isGachaOnly: true, rarity: 'legendary' },
@@ -992,6 +1003,10 @@ export const SHOP_ITEMS: ShopItem[] = [
   { id: 'mount_gacha_phoenix', category: 'mount', name: 'นกฟีนิกซ์เพลิงอมตะ', icon: '🔥', cost: 0, desc: 'พญาฟีนิกซ์สีเพลิงสยายปีกไฟศักดิ์สิทธิ์ทะยานฟ้า! (Legendary Gacha)', colorHex: 0xF97316, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'legendary' },
   { id: 'pet_gacha_dragon', category: 'pet', name: 'ลูกมังกรทองพ่นไฟ', icon: '🐉', cost: 0, desc: 'ลูกมังกรทองคำติดปีกเพลิงบินวนตามเจ้านาย! (Legendary Gacha)', colorHex: 0xF59E0B, accentHex: 0xEF4444, isGachaOnly: true, rarity: 'legendary' },
   { id: 'pet_gacha_calico_cat', category: 'pet', name: 'แมวสามสีนำโชคซากุระ', icon: '🐱', cost: 0, desc: 'น้องแมวสามสีขนฟูผูกโบว์แดงกระดิ่งทอง พร้อมกลีบซากุระและประกายดาวนำโชคลอยวนรอบตัว! (Legendary Gacha)', colorHex: 0xFFF7ED, accentHex: 0xF97316, isGachaOnly: true, rarity: 'legendary' },
+  { id: 'pet_gacha_nine_tail_fox', category: 'pet', name: 'จิ้งจอกเก้าหางแสงจันทร์', icon: '🦊', cost: 0, desc: 'จิ้งจอกวิเศษขนขาวทองเก้าหางพริ้วไหว พร้อมลูกแก้วจันทราและแสงดาวโคจรรอบตัว! (Legendary Gacha)', colorHex: 0xF8FAFC, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'legendary' },
+  { id: 'pet_gacha_star_owl', category: 'pet', name: 'นกฮูกจักรวาลปีกดวงดาว', icon: '🦉', cost: 0, desc: 'นกฮูกสีครามกาแล็กซี่สวมมงกุฎจันทร์เสี้ยว พร้อมวงแหวนดวงดาวเรืองแสงบินตาม! (Legendary Gacha)', colorHex: 0x312E81, accentHex: 0xFDE047, isGachaOnly: true, rarity: 'legendary' },
+  { id: 'pet_gacha_flash_racer', category: 'pet', name: 'แฟลชขับรถแข่งสายฟ้า', icon: '🦥', cost: 0, desc: 'น้องแฟลชสลอธใส่เชิ้ตเขียวผูกเนกไท ยิ้มช้าสุดชิลจับพวงมาลัยซิ่งรถสปอร์ตสีแดงสดพ่นไนโตรตามติด! (Legendary Gacha)', colorHex: 0xDC2626, accentHex: 0xFACC15, isGachaOnly: true, rarity: 'legendary' },
+  { id: 'mount_gacha_star_whale', category: 'mount', name: 'วาฬดาราจักรแหวกนภา', icon: '🐋', cost: 0, desc: 'พญาวาฬจักรวาลสีครามม่วงโปร่งแสง ประดับครีบเรืองแสงและวงแหวนดาวเสาร์แหวกว่ายกลางฟ้า! (Legendary Gacha)', colorHex: 0x4F46E5, accentHex: 0x38BDF8, isGachaOnly: true, rarity: 'legendary' },
 
   // Category 9: Marker (ป้ายจองลู่ 3D — 10 ชนิด! อัปเกรดได้ตั้งแต่ฟรีถึง 1,200 🪙!)
   { id: 'marker_wood', category: 'marker', name: 'ป้ายไม้ตอกตะปูบ้านๆ', icon: '📍', cost: 0, desc: 'แผ่นไม้ปักดินเอียงนิดๆ จองคิวบนลู่ตอนแวะไปเดินเล่น (ฟรี)', colorHex: 0x92400E, accentHex: 0xFDE68A },

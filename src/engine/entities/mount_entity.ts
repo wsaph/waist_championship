@@ -1012,6 +1012,463 @@ export function buildMountMesh(mountId?: string): MountMeshParts | null {
     };
     wingL = makeFireWing(-1);
     wingR = makeFireWing(1);
+  } else if (mountId === 'mount_gacha_meter_maid') {
+    // 🚔 รถสามล้อใบสั่งสายตรวจ (Zootopia Meter-Maid Cart — Rare Gacha)
+    saddleY = 0.72;
+    kind = 'gallop';
+    const bodyWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32, metalness: 0.15 });
+    const zpdBlue = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.35, metalness: 0.2 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.8 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xbae6fd,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.62,
+    });
+    const sirenAmber = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.85,
+      roughness: 0.2,
+    });
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const tailRedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+
+    // ตัวถังสามล้อกะทัดรัดเปิดประทุน (คนขี่นั่งด้านในพอดีไม่บังหัว)
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.38, 0.96), bodyWhite);
+    chassis.position.set(0, 0.42, 0);
+    chassis.castShadow = true;
+    const blueStripe = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.13, 0.99), zpdBlue);
+    blueStripe.position.set(0, 0.44, 0);
+    const frontHood = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.32, 0.72), bodyWhite);
+    frontHood.position.set(0.86, 0.44, 0);
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.74), glassMat);
+    windshield.position.set(0.64, 0.82, 0);
+    windshield.rotation.z = 0.25;
+    const rollBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.66, 0.92), zpdBlue);
+    rollBar.position.set(-0.68, 0.84, 0);
+    const steering = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.03, 8, 14), tireMat);
+    steering.rotation.y = Math.PI / 2;
+    steering.position.set(0.46, 0.74, 0);
+    const carrotBadge = new THREE.Mesh(
+      new THREE.ConeGeometry(0.075, 0.24, 8),
+      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.4 })
+    );
+    carrotBadge.rotation.z = -Math.PI / 2;
+    carrotBadge.position.set(1.06, 0.56, 0);
+    bodyBounceGroup.add(chassis, blueStripe, frontHood, windshield, rollBar, steering, carrotBadge);
+
+    // ไฟไซเรนส้มหมุนติ้วบนเสาหลัง
+    const beaconGroup = new THREE.Group();
+    beaconGroup.position.set(-0.68, 1.24, 0);
+    const beaconCap = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.16, 12), sirenAmber);
+    const beaconBeam = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.06, 0.08),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    beaconGroup.add(beaconCap, beaconBeam);
+    bodyBounceGroup.add(beaconGroup);
+    spinPart = beaconGroup;
+
+    // ไฟหน้า ไฟท้าย + ล้อสามล้อ (หน้า 1 ล้อ หลัง 2 ล้อ)
+    const frontWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 16), tireMat);
+    frontWheel.rotation.x = Math.PI / 2;
+    frontWheel.position.set(0.86, 0.24, 0);
+    const frontRim = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.2, 10), whiteMat);
+    frontRim.rotation.x = Math.PI / 2;
+    frontRim.position.set(0.86, 0.24, 0);
+    bodyBounceGroup.add(frontWheel, frontRim);
+
+    [-0.52, 0.52].forEach((wz) => {
+      const rearWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 16), tireMat);
+      rearWheel.rotation.x = Math.PI / 2;
+      rearWheel.position.set(-0.54, 0.24, wz);
+      const rearRim = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.2, 10), whiteMat);
+      rearRim.rotation.x = Math.PI / 2;
+      rearRim.position.set(-0.54, 0.24, wz);
+      const headlight = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), headlightMat);
+      headlight.position.set(1.1, 0.44, wz * 0.52);
+      const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.16), tailRedMat);
+      taillight.position.set(-0.77, 0.48, wz * 0.65);
+      bodyBounceGroup.add(rearWheel, rearRim, headlight, taillight);
+    });
+  } else if (mountId === 'mount_gacha_ramen_bowl') {
+    // 🍜 ชามราเมงหมูชาชูลอยฟ้า (Floating Ramen Bowl — Rare Gacha)
+    saddleY = 0.74;
+    kind = 'hover';
+    const bowlRed = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.24 });
+    const bowlDark = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35 });
+    const brothMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.2, metalness: 0.1 });
+    const chashuMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.55 });
+    const chashuFatMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.5 });
+    const noriMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.75 });
+    const yolkMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.25 });
+    const chopstickMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.6 });
+
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 0.54, 0.58, 24), bowlRed);
+    bowl.position.y = 0.44;
+    bowl.castShadow = true;
+    const baseFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.48, 0.1, 20), bowlDark);
+    baseFoot.position.y = 0.14;
+    const goldRim = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.045, 10, 26), goldMat);
+    goldRim.rotation.x = Math.PI / 2;
+    goldRim.position.y = 0.73;
+    const broth = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.05, 22), brothMat);
+    broth.position.y = 0.7;
+    bodyBounceGroup.add(bowl, baseFoot, goldRim, broth);
+
+    // ลูกชิ้นนารูโตะ + ไข่ยางมะตูม + หมูชาชู 2 ชิ้น + สาหร่ายโนริ 2 แผ่น + ตะเกียบคู่
+    const naruto = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.06, 14), whiteMat);
+    naruto.position.set(0.56, 0.74, 0.22);
+    const narutoSwirl = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.024, 6, 14), pinkBlushMat);
+    narutoSwirl.rotation.x = Math.PI / 2;
+    narutoSwirl.position.set(0.56, 0.78, 0.22);
+
+    const eggWhite = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), whiteMat);
+    eggWhite.scale.set(1.2, 0.4, 0.95);
+    eggWhite.position.set(0.52, 0.74, -0.32);
+    const eggYolk = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 10), yolkMat);
+    eggYolk.scale.set(1, 0.55, 1);
+    eggYolk.position.set(0.52, 0.79, -0.32);
+
+    [-0.42, 0.42].forEach((cz) => {
+      const chashu = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.06, 14), chashuMat);
+      chashu.position.set(-0.22, 0.74, cz * 1.35);
+      const chashuCore = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.07, 12), chashuFatMat);
+      chashuCore.position.set(-0.22, 0.74, cz * 1.35);
+      bodyBounceGroup.add(chashu, chashuCore);
+    });
+
+    [-0.24, 0.24].forEach((nz) => {
+      const nori = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.52, 0.34), noriMat);
+      nori.position.set(-0.78, 0.94, nz);
+      nori.rotation.z = 0.25;
+      bodyBounceGroup.add(nori);
+    });
+
+    [-0.07, 0.07].forEach((sz, idx) => {
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.032, 1.75, 8), chopstickMat);
+      stick.rotation.x = Math.PI / 2;
+      stick.rotation.z = 0.14 + idx * 0.06;
+      stick.position.set(-0.56 + sz * 0.8, 0.8, 0);
+      bodyBounceGroup.add(stick);
+    });
+    bodyBounceGroup.add(naruto, narutoSwirl, eggWhite, eggYolk);
+  } else if (mountId === 'mount_gacha_shiba_box') {
+    // 📦 กล่องพัสดุน้องชิบะซิ่ง (Shiba Delivery Box Cart — Rare Gacha)
+    saddleY = 0.84;
+    kind = 'gallop';
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0xc28e50, roughness: 0.78 });
+    const boxInnerMat = new THREE.MeshStandardMaterial({ color: 0x926232, roughness: 0.85 });
+    const tapeMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.45 });
+    const labelRed = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.5 });
+    const shibaFur = new THREE.MeshStandardMaterial({ color: 0xea8c28, roughness: 0.5 });
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+
+    // กล่องพัสดุเปิดฝาด้านข้าง + ป้าย Express + ล้อซิ่ง 4 ล้อ
+    const boxMain = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.64, 1.06), boxMat);
+    boxMain.position.set(-0.04, 0.54, 0);
+    boxMain.castShadow = true;
+    const boxTopDark = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.06, 0.94), boxInnerMat);
+    boxTopDark.position.set(-0.04, 0.84, 0);
+    const tapeStripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.66, 1.08), tapeMat);
+    tapeStripe.position.set(-0.04, 0.54, 0);
+    const stickerL = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.24, 1.09), labelRed);
+    stickerL.position.set(0.32, 0.6, 0);
+    bodyBounceGroup.add(boxMain, boxTopDark, tapeStripe, stickerL);
+
+    // ฝาพับกล่องเปิดกางซ้าย-ขวา
+    [-1, 1].forEach((side) => {
+      const flap = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.05, 0.36), boxMat);
+      flap.position.set(-0.04, 0.84, side * 0.68);
+      flap.rotation.x = side * 0.45;
+      bodyBounceGroup.add(flap);
+    });
+
+    // น้องชิบะโผล่หน้ายิ้มแฉ่ง + อุ้งเท้าเกาะขอบกล่องด้านหน้า + หางม้วนด้านหลัง!
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.34, 18, 16), shibaFur);
+    head.scale.set(1.06, 0.96, 1.08);
+    head.position.set(0.76, 0.96, 0);
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), creamMat);
+    cheek.scale.set(0.9, 0.65, 1.15);
+    cheek.position.set(0.84, 0.86, 0);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), darkEyeMat);
+    nose.position.set(1.12, 0.92, 0);
+    const curlyTail = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.055, 8, 14, Math.PI * 1.5), shibaFur);
+    curlyTail.position.set(-0.82, 0.72, 0);
+    bodyBounceGroup.add(head, cheek, nose, curlyTail);
+
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.24, 8), shibaFur);
+      ear.position.set(0.7, 1.28, side * 0.2);
+      ear.rotation.x = side * 0.22;
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), darkEyeMat);
+      eye.position.set(1.04, 1.0, side * 0.14);
+      const blush = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), pinkBlushMat);
+      blush.position.set(1.0, 0.9, side * 0.22);
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), creamMat);
+      paw.position.set(0.68, 0.84, side * 0.28);
+      bodyBounceGroup.add(ear, eye, blush, paw);
+    });
+
+    [-0.48, 0.44].forEach((wx) => {
+      [-0.46, 0.46].forEach((wz) => {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.14, 14), wheelMat);
+        wheel.rotation.x = Math.PI / 2;
+        wheel.position.set(wx, 0.18, wz);
+        bodyBounceGroup.add(wheel);
+      });
+    });
+  } else if (mountId === 'mount_gacha_pawpsicle_van') {
+    // 🚐 รถตู้ป๊อปซิเคิลอุ้งเท้า (Zootopia Finnick's Pawpsicle Van — Epic Gacha)
+    saddleY = 1.18;
+    kind = 'gallop';
+    const vanBrown = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.45, metalness: 0.2 });
+    const vanCream = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.45 });
+    const sunsetOrange = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.8 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.18, metalness: 0.65 });
+    const pawRedMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xdc2626,
+      emissiveIntensity: 0.45,
+      roughness: 0.22,
+    });
+    const stickMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.65 });
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+
+    // ตัวรถตู้ทรงวินเทจ + แถบซันเซ็ต + กระจกดำ + ลำโพงซับวูฟเฟอร์ด้านข้าง
+    const vanBody = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.84, 1.12), vanBrown);
+    vanBody.position.set(0, 0.72, 0);
+    vanBody.castShadow = true;
+    const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.1, 1.08), vanCream);
+    roofTrim.position.set(0, 1.15, 0);
+    const orangeStripe = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.16, 1.15), sunsetOrange);
+    orangeStripe.position.set(0, 0.64, 0);
+    const goldStripe = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.08, 1.16), goldMat);
+    goldStripe.position.set(0, 0.76, 0);
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.38, 0.94), glassMat);
+    windshield.position.set(0.95, 0.86, 0);
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.18), goldMat);
+    bumper.position.set(1.0, 0.38, 0);
+    bodyBounceGroup.add(vanBody, roofTrim, orangeStripe, goldStripe, windshield, bumper);
+
+    // ป้ายไอติมป๊อปซิเคิลอุ้งเท้าแดงยักษ์หมุนบนหลังคาด้านหลัง (ไม่บังตัวคนขี่!)
+    const pawSignGroup = new THREE.Group();
+    pawSignGroup.position.set(-0.68, 1.48, 0);
+    const signStick = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.08), stickMat);
+    signStick.position.y = -0.14;
+    const signPad = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), pawRedMat);
+    signPad.scale.set(0.55, 1.0, 1.1);
+    signPad.position.y = 0.12;
+    pawSignGroup.add(signStick, signPad);
+    [-0.18, 0, 0.18].forEach((tz, i) => {
+      const toe = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), pawRedMat);
+      toe.scale.set(0.55, 1.1, 1);
+      toe.position.set(0, 0.34 + (i === 1 ? 0.05 : 0), tz);
+      pawSignGroup.add(toe);
+    });
+    bodyBounceGroup.add(pawSignGroup);
+    spinPart = pawSignGroup;
+
+    // ลำโพงข้างรถ + ไฟหน้า + ล้อแม็กสีทอง 4 ล้อ
+    [-0.58, 0.58].forEach((sz) => {
+      const speaker = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 14), tireMat);
+      speaker.rotation.x = Math.PI / 2;
+      speaker.position.set(-0.42, 0.88, sz);
+      const speakerCone = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.1, 10), goldMat);
+      speakerCone.rotation.x = Math.PI / 2;
+      speakerCone.position.set(-0.42, 0.88, sz);
+      const headlight = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), headlightMat);
+      headlight.position.set(0.98, 0.54, sz * 0.65);
+      bodyBounceGroup.add(speaker, speakerCone, headlight);
+    });
+
+    [-0.62, 0.62].forEach((wx) => {
+      [-0.58, 0.58].forEach((wz) => {
+        const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.18, 16), tireMat);
+        tire.rotation.x = Math.PI / 2;
+        tire.position.set(wx, 0.26, wz);
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.2, 10), goldMat);
+        rim.rotation.x = Math.PI / 2;
+        rim.position.set(wx, 0.26, wz);
+        bodyBounceGroup.add(tire, rim);
+      });
+    });
+  } else if (mountId === 'mount_gacha_tuk_tuk') {
+    // 🛺 รถตุ๊กๆ เทอร์โบไฟนีออน (Turbo Neon Tuk-Tuk — Epic Gacha)
+    saddleY = 0.72;
+    kind = 'gallop';
+    const tukBlue = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.28, metalness: 0.35 });
+    const tukYellow = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.32 });
+    const redSeat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.5 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.8 });
+    const neonCyan = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const neonPink = new THREE.MeshBasicMaterial({ color: 0xf472b6 });
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+
+    // โครงรถตุ๊กๆ น้ำเงิน-เหลือง + ไฟนีออนใต้ท้อง + พนักพิงแดง (เปิดหลังคาด้านบนเพื่อให้ตัวละครนั่งได้สวย)
+    const floorDeck = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.18, 1.04), tukBlue);
+    floorDeck.position.set(0, 0.34, 0);
+    floorDeck.castShadow = true;
+    const underNeon = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.06, 1.1), neonCyan);
+    underNeon.position.set(0, 0.24, 0);
+    const frontShield = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 0.72, 14), tukBlue);
+    frontShield.scale.set(0.85, 1, 1.15);
+    frontShield.position.set(0.82, 0.64, 0);
+    const frontStripe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.92), tukYellow);
+    frontStripe.position.set(0.88, 0.62, 0);
+    const bigHeadlight = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 12), headlightMat);
+    bigHeadlight.position.set(1.12, 0.72, 0);
+    const handlebar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.78, 8), goldMat);
+    handlebar.rotation.x = Math.PI / 2;
+    handlebar.position.set(0.64, 1.02, 0);
+    const backBench = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.56, 0.96), redSeat);
+    backBench.position.set(-0.66, 0.72, 0);
+    const canopyArch = new THREE.Mesh(
+      new THREE.TorusGeometry(0.5, 0.065, 8, 18, Math.PI),
+      tukYellow
+    );
+    canopyArch.rotation.y = Math.PI / 2;
+    canopyArch.position.set(-0.68, 0.96, 0);
+    bodyBounceGroup.add(floorDeck, underNeon, frontShield, frontStripe, bigHeadlight, handlebar, backBench, canopyArch);
+
+    // ขอบข้างนีออน + ท่อไอเสียเทอร์โบพ่นไฟคู่
+    [-0.5, 0.5].forEach((sz) => {
+      const sideRail = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.24, 0.08), tukYellow);
+      sideRail.position.set(-0.08, 0.54, sz);
+      const neonStrip = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.06, 0.11), neonPink);
+      neonStrip.position.set(-0.08, 0.58, sz);
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 0.42, 10), goldMat);
+      pipe.rotation.z = Math.PI / 2;
+      pipe.position.set(-0.92, 0.36, sz * 0.65);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.42, 8), flameMat);
+      flame.rotation.z = Math.PI / 2;
+      flame.position.set(-1.3, 0.36, sz * 0.65);
+      bodyBounceGroup.add(sideRail, neonStrip, pipe, flame);
+    });
+
+    // ล้อสามล้อ (หน้า 1 หลัง 2)
+    const frontTire = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 16), tireMat);
+    frontTire.rotation.x = Math.PI / 2;
+    frontTire.position.set(0.86, 0.24, 0);
+    bodyBounceGroup.add(frontTire);
+    [-0.56, 0.56].forEach((wz) => {
+      const rearTire = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 16), tireMat);
+      rearTire.rotation.x = Math.PI / 2;
+      rearTire.position.set(-0.56, 0.24, wz);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.2, 10), goldMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(-0.56, 0.24, wz);
+      bodyBounceGroup.add(rearTire, rim);
+    });
+  } else if (mountId === 'mount_gacha_star_whale') {
+    // 🐋✨ วาฬดาราจักรแหวกนภา (Celestial Galaxy Sky Whale — Legendary Gacha)
+    saddleY = 1.06;
+    kind = 'fly';
+    const cosmicBody = new THREE.MeshPhysicalMaterial({
+      color: 0x312e81,
+      emissive: 0x4338ca,
+      emissiveIntensity: 0.42,
+      roughness: 0.18,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const nebulaBelly = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.5,
+      roughness: 0.25,
+    });
+    const starGold = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.9,
+      roughness: 0.2,
+    });
+    const cyanGlow = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
+    const violetGlow = new THREE.MeshBasicMaterial({ color: 0xc084fc });
+
+    // ลำตัวพญาวาฬจักรวาล + ท้องเนบิวลาเรืองแสง + หางเสี้ยวพระจันทร์
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.66, 22, 18), cosmicBody);
+    body.scale.set(1.62, 0.92, 0.96);
+    body.position.set(0.08, 0.76, 0);
+    body.castShadow = true;
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.56, 18, 14), nebulaBelly);
+    belly.scale.set(1.45, 0.52, 0.84);
+    belly.position.set(0.14, 0.48, 0);
+    const tailStem = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.92, 12), cosmicBody);
+    tailStem.rotation.z = Math.PI / 2 + 0.12;
+    tailStem.position.set(-1.18, 0.78, 0);
+    bodyBounceGroup.add(body, belly, tailStem);
+
+    // จุดดาวกลุ่มดาวประดับหลังวาฬ + ตาดาวทอง + หางแฉกเรืองแสง
+    [
+      [0.45, 1.24, 0.26],
+      [0.45, 1.24, -0.26],
+      [-0.25, 1.22, 0.28],
+      [-0.25, 1.22, -0.28],
+      [0.12, 1.28, 0.34],
+      [0.12, 1.28, -0.34],
+    ].forEach(([sx, sy, sz], i) => {
+      const star = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.065, 0),
+        i % 2 === 0 ? starGold : cyanGlow
+      );
+      star.position.set(sx, sy, sz);
+      bodyBounceGroup.add(star);
+    });
+
+    [-1, 1].forEach((side) => {
+      const fluke = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), cosmicBody);
+      fluke.scale.set(0.85, 0.2, 1.65);
+      fluke.position.set(-1.55, 0.88, side * 0.42);
+      const flukeEdge = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), starGold);
+      flukeEdge.position.set(-1.58, 0.9, side * 0.88);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), starGold);
+      eye.position.set(0.95, 0.72, side * 0.48);
+      bodyBounceGroup.add(fluke, flukeEdge, eye);
+    });
+
+    // ครีบปีกดาราจักรกระพือแหวกว่ายกลางอากาศ (wingL, wingR)
+    const makeWhaleFin = (side: -1 | 1) => {
+      const pivot = new THREE.Group();
+      pivot.position.set(0.24, 0.62, side * 0.56);
+      const fin = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10), cosmicBody);
+      fin.scale.set(1.25, 0.2, 1.55);
+      fin.position.set(-0.08, 0, side * 0.44);
+      const finGlow = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), violetGlow);
+      finGlow.scale.set(1.1, 0.14, 1.3);
+      finGlow.position.set(-0.08, -0.02, side * 0.54);
+      pivot.add(fin, finGlow);
+      bodyBounceGroup.add(pivot);
+      return pivot;
+    };
+    wingL = makeWhaleFin(-1);
+    wingR = makeWhaleFin(1);
+
+    // วงแหวนดาวเสาร์และคริสตัลดาวหมุนโคจรรอบวาฬ (spinPart)
+    const orbitGroup = new THREE.Group();
+    orbitGroup.position.set(-0.1, 0.82, 0);
+    const saturnRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.22, 0.032, 8, 32),
+      new THREE.MeshBasicMaterial({ color: 0x818cf8, transparent: true, opacity: 0.65 })
+    );
+    saturnRing.rotation.x = Math.PI / 2 - 0.24;
+    orbitGroup.add(saturnRing);
+    for (let s = 0; s < 5; s++) {
+      const a = (s / 5) * Math.PI * 2;
+      const orbStar = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.085, 0),
+        s % 2 === 0 ? starGold : cyanGlow
+      );
+      orbStar.position.set(Math.cos(a) * 1.24, Math.sin(a) * 0.28, Math.sin(a) * 1.24);
+      orbitGroup.add(orbStar);
+    }
+    bodyBounceGroup.add(orbitGroup);
+    spinPart = orbitGroup;
   } else {
     return null;
   }

@@ -6440,6 +6440,15 @@ const PET_COLORS: Record<string, { body: number; accent: number; baseSpecies: st
   pet_gacha_calico_cat: { body: 0xfff7ed, accent: 0xf97316, baseSpecies: 'cat' },
   pet_capybara_orange: { body: 0xb45309, accent: 0xf97316, baseSpecies: 'bear' },
   pet_gacha_axolotl: { body: 0xfbcfe8, accent: 0xec4899, baseSpecies: 'frog' },
+  pet_gacha_bunny_cop: { body: 0x94a3b8, accent: 0x2563eb, baseSpecies: 'rabbit' },
+  pet_gacha_donut_cheetah: { body: 0xfbbf24, accent: 0xf472b6, baseSpecies: 'cat' },
+  pet_gacha_boba_slime: { body: 0xd97706, accent: 0xfef3c7, baseSpecies: 'slime' },
+  pet_gacha_sly_fox: { body: 0xea580c, accent: 0x22c55e, baseSpecies: 'fox' },
+  pet_gacha_boss_shrew: { body: 0x1e293b, accent: 0x38bdf8, baseSpecies: 'bear' },
+  pet_gacha_cyber_drone: { body: 0x38bdf8, accent: 0xf472b6, baseSpecies: 'ghost' },
+  pet_gacha_nine_tail_fox: { body: 0xf8fafc, accent: 0xfacc15, baseSpecies: 'fox' },
+  pet_gacha_star_owl: { body: 0x312e81, accent: 0xfde047, baseSpecies: 'bird' },
+  pet_gacha_flash_racer: { body: 0xdc2626, accent: 0xfacc15, baseSpecies: 'fox' },
 };
 
 function recolorGlbGroup(root: THREE.Object3D, hex: string) {
@@ -7898,6 +7907,1099 @@ function buildPetMeshInternal(petType: string, customHex?: string): PetMeshParts
     petGroup.add(tailMesh);
     return { petGroup, tailMesh, mixer: null };
   }
+
+  // 🐰 Handcrafted Zootopia-inspired Bunny Cop (กระต่ายน้อยสายตรวจแครอท — Rare Gacha)
+  if (petType === 'pet_gacha_bunny_cop') {
+    const petGroup = new THREE.Group();
+    const furColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0x94a3b8);
+    const furMat = new THREE.MeshStandardMaterial({ color: furColor, roughness: 0.55 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+    const navyVestMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.45 });
+    const shirtBlueMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.5 });
+    const badgeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.2 });
+    const earTipMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xf9a8d4, roughness: 0.45 });
+    const violetEyeMat = new THREE.MeshBasicMaterial({ color: 0x7c3aed });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const carrotMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.45 });
+
+    // ตัว + เสื้อกั๊กตำรวจกรมท่า + เข็มกลัดดาวทอง
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 14), shirtBlueMat);
+    torso.scale.set(1.02, 1.08, 0.95);
+    torso.position.set(0, 0.34, 0);
+    torso.castShadow = true;
+    const vest = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.28, 14), navyVestMat);
+    vest.position.set(0.01, 0.36, 0);
+    const badge = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), badgeMat);
+    badge.scale.set(0.4, 1, 1);
+    badge.position.set(0.26, 0.41, 0.08);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 18, 16), furMat);
+    head.scale.set(1.06, 0.96, 1.04);
+    head.position.set(0.08, 0.68, 0);
+    head.castShadow = true;
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), creamMat);
+    muzzle.scale.set(0.85, 0.72, 1.12);
+    muzzle.position.set(0.29, 0.63, 0);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), pinkMat);
+    nose.position.set(0.37, 0.65, 0);
+    petGroup.add(torso, vest, badge, head, muzzle, nose);
+
+    // หูกระต่ายยาวตั้งคู่ปลายเทาเข้ม + ตาโตสีม่วงสดใส
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.34, 6, 10), furMat);
+      ear.position.set(0.04, 1.05, side * 0.12);
+      ear.rotation.z = 0.12;
+      ear.rotation.x = side * 0.14;
+      const earInner = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.24, 4, 8), pinkMat);
+      earInner.position.set(0.07, 1.03, side * 0.12);
+      earInner.rotation.z = 0.12;
+      earInner.rotation.x = side * 0.14;
+      const earTip = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 8), earTipMat);
+      earTip.position.set(-0.01, 1.24, side * 0.14);
+
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 12), whiteMat);
+      sclera.scale.set(0.55, 1.15, 1);
+      sclera.position.set(0.29, 0.71, side * 0.1);
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 10), violetEyeMat);
+      iris.scale.set(0.5, 1.15, 0.95);
+      iris.position.set(0.305, 0.71, side * 0.1);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), pupilMat);
+      pupil.position.set(0.32, 0.71, side * 0.1);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), whiteMat);
+      shine.position.set(0.335, 0.735, side * 0.09);
+      const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), pinkMat);
+      cheek.position.set(0.28, 0.62, side * 0.17);
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), furMat);
+      paw.scale.set(1.3, 0.72, 0.9);
+      paw.position.set(0.08, 0.08, side * 0.13);
+      petGroup.add(ear, earInner, earTip, sclera, iris, pupil, shine, cheek, paw);
+    });
+
+    // แครอทอัดเสียงเหน็บข้างตัว
+    const carrotPen = new THREE.Group();
+    carrotPen.position.set(0.18, 0.36, -0.27);
+    carrotPen.rotation.z = -0.55;
+    const carrotBody = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.24, 10), carrotMat);
+    carrotBody.rotation.z = Math.PI;
+    const carrotLeaf = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.1, 6), leafMat);
+    carrotLeaf.position.y = 0.15;
+    carrotPen.add(carrotBody, carrotLeaf);
+    petGroup.add(carrotPen);
+
+    const tailMesh = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 10), creamMat);
+    tailMesh.position.set(-0.29, 0.26, 0);
+    petGroup.add(tailMesh);
+    return { petGroup, tailMesh, mixer: null };
+  }
+
+  // 🐆 Handcrafted Chubby Donut Cheetah (ชีตาห์พุงกลมสายโดนัท — Rare Gacha)
+  if (petType === 'pet_gacha_donut_cheetah') {
+    const petGroup = new THREE.Group();
+    const furColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0xfbbf24);
+    const furMat = new THREE.MeshStandardMaterial({ color: furColor, roughness: 0.55 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.55 });
+    const spotMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.65 });
+    const blueCollarMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.45 });
+    const donutDoughMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.55 });
+    const icingMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.32 });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x18181b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    // พุงอ้วนกลมนุ่มนิ่ม + หัวกลม + โดนัทชมพูคล้องคอ!
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.36, 18, 16), furMat);
+    torso.scale.set(1.18, 0.96, 1.06);
+    torso.position.set(0, 0.36, 0);
+    torso.castShadow = true;
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), creamMat);
+    belly.scale.set(1.05, 0.85, 0.92);
+    belly.position.set(0.1, 0.3, 0);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 18, 16), furMat);
+    head.scale.set(1.05, 0.96, 1.08);
+    head.position.set(0.28, 0.66, 0);
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), creamMat);
+    muzzle.position.set(0.5, 0.61, 0);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), spotMat);
+    nose.position.set(0.59, 0.64, 0);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.032, 8, 16), blueCollarMat);
+    collar.rotation.y = Math.PI / 2;
+    collar.rotation.x = 0.3;
+    collar.position.set(0.18, 0.5, 0);
+    petGroup.add(torso, belly, head, muzzle, nose, collar);
+
+    // โดนัทชมพูโรยเกล็ดน้ำตาลคล้องอยู่บนคอ/ไหล่
+    const donutGroup = new THREE.Group();
+    donutGroup.position.set(0.34, 0.44, 0);
+    donutGroup.rotation.y = Math.PI / 2;
+    donutGroup.rotation.x = 0.4;
+    const dough = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.055, 10, 18), donutDoughMat);
+    const icing = new THREE.Mesh(new THREE.TorusGeometry(0.132, 0.044, 8, 18), icingMat);
+    icing.position.z = 0.018;
+    donutGroup.add(dough, icing);
+    const sprColors = [0xfef08a, 0x38bdf8, 0x4ade80, 0xffffff];
+    for (let s = 0; s < 6; s++) {
+      const a = (s / 6) * Math.PI * 2;
+      const spr = new THREE.Mesh(
+        new THREE.BoxGeometry(0.035, 0.014, 0.014),
+        new THREE.MeshBasicMaterial({ color: sprColors[s % sprColors.length] })
+      );
+      spr.position.set(Math.cos(a) * 0.13, Math.sin(a) * 0.13, 0.062);
+      spr.rotation.z = a + 0.5;
+      donutGroup.add(spr);
+    }
+    petGroup.add(donutGroup);
+
+    // ลายจุดชีตาห์บนหลัง
+    [
+      [-0.14, 0.58, 0.16],
+      [-0.14, 0.58, -0.16],
+      [-0.26, 0.46, 0.22],
+      [-0.26, 0.46, -0.22],
+      [0.02, 0.62, 0.18],
+      [0.02, 0.62, -0.18],
+    ].forEach(([sx, sy, sz]) => {
+      const sp = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), spotMat);
+      sp.position.set(sx, sy, sz);
+      petGroup.add(sp);
+    });
+
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), furMat);
+      ear.position.set(0.24, 0.88, side * 0.16);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), pupilMat);
+      eye.position.set(0.5, 0.7, side * 0.11);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), whiteMat);
+      shine.position.set(0.545, 0.72, side * 0.1);
+      const tearMark = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.09, 0.022), spotMat);
+      tearMark.position.set(0.51, 0.63, side * 0.095);
+      petGroup.add(ear, eye, shine, tearMark);
+    });
+
+    [
+      [0.18, 0.1, -0.16],
+      [0.18, 0.1, 0.16],
+      [-0.2, 0.1, -0.16],
+      [-0.2, 0.1, 0.16],
+    ].forEach(([lx, ly, lz]) => {
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), furMat);
+      paw.position.set(lx, ly, lz);
+      petGroup.add(paw);
+    });
+
+    const tailMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.34, 6, 10), furMat);
+    tailMesh.position.set(-0.44, 0.42, 0);
+    tailMesh.rotation.z = 0.78;
+    const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), spotMat);
+    tailTip.position.set(0, 0.18, 0);
+    tailMesh.add(tailTip);
+    petGroup.add(tailMesh);
+    return { petGroup, tailMesh, mixer: null };
+  }
+
+  // 🧋 Handcrafted Cute Boba Milk Tea Buddy (น้องชานมไข่มุกดุ๊กดิ๊ก — Rare Gacha)
+  if (petType === 'pet_gacha_boba_slime') {
+    const petGroup = new THREE.Group();
+    const teaColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0xd99b52);
+    const teaMat = new THREE.MeshStandardMaterial({ color: teaColor, roughness: 0.25 });
+    const cupGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.34,
+    });
+    const foamMat = new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.45 });
+    const pearlMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.2, metalness: 0.15 });
+    const strawMat = new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.35 });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const blushMat = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
+
+    const teaFill = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.21, 0.52, 18), teaMat);
+    teaFill.position.y = 0.38;
+    teaFill.castShadow = true;
+    const cupShell = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.23, 0.58, 18), cupGlassMat);
+    cupShell.position.y = 0.4;
+    const foam = new THREE.Mesh(new THREE.CylinderGeometry(0.285, 0.285, 0.08, 18), foamMat);
+    foam.position.y = 0.65;
+    const domeLid = new THREE.Mesh(
+      new THREE.SphereGeometry(0.3, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+      cupGlassMat
+    );
+    domeLid.position.y = 0.68;
+    const lidRim = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.025, 8, 20), foamMat);
+    lidRim.rotation.x = Math.PI / 2;
+    lidRim.position.y = 0.68;
+    petGroup.add(teaFill, cupShell, foam, domeLid, lidRim);
+
+    // ไข่มุกดำเงาวับเรียงก้นแก้ว
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), pearlMat);
+      pearl.position.set(Math.cos(a) * 0.15, 0.16 + (i % 2) * 0.04, Math.sin(a) * 0.15);
+      petGroup.add(pearl);
+    }
+
+    [-1, 1].forEach((side) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 10), pupilMat);
+      eye.scale.set(0.6, 1.2, 0.9);
+      eye.position.set(0.295, 0.46, side * 0.11);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), whiteMat);
+      shine.position.set(0.315, 0.485, side * 0.1);
+      const blush = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), blushMat);
+      blush.scale.set(0.4, 0.65, 1);
+      blush.position.set(0.29, 0.39, side * 0.19);
+      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.072, 8, 8), pearlMat);
+      foot.position.set(0.04, 0.07, side * 0.12);
+      petGroup.add(eye, shine, blush, foot);
+    });
+
+    // หลอดดูดไข่มุกส่ายดุ๊กดิ๊กแทน tailMesh
+    const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.44, 12), strawMat);
+    tailMesh.position.set(-0.02, 0.92, 0);
+    tailMesh.rotation.z = 0.18;
+    petGroup.add(tailMesh);
+    return { petGroup, tailMesh, mixer: null };
+  }
+
+  // 🦊 Handcrafted Zootopia-inspired Sly Fox with Pawpsicle (จิ้งจอกเจ้าเล่ห์ป๊อปซิเคิล — Epic Gacha)
+  if (petType === 'pet_gacha_sly_fox') {
+    const petGroup = new THREE.Group();
+    const furColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0xea580c);
+    const furMat = new THREE.MeshStandardMaterial({ color: furColor, roughness: 0.52 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.55 });
+    const darkFurMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.6 });
+    const hawaiiMat = new THREE.MeshStandardMaterial({ color: 0x4ade80, roughness: 0.45 });
+    const leafSpotMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.5 });
+    const tieMat = new THREE.MeshStandardMaterial({ color: 0x6b21a8, roughness: 0.4 });
+    const shadeMat = new THREE.MeshStandardMaterial({ color: 0x18181b, metalness: 0.7, roughness: 0.15 });
+    const pawpsicleMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xdc2626,
+      emissiveIntensity: 0.3,
+      roughness: 0.2,
+    });
+    const stickMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.7 });
+    const greenEyeMat = new THREE.MeshBasicMaterial({ color: 0x16a34a });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+
+    // เสื้อฮาวายเขียว + เนกไทม่วง + หัวจิ้งจอกหน้ากวน
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.27, 0.36, 14), hawaiiMat);
+    torso.position.set(0, 0.32, 0);
+    torso.castShadow = true;
+    const tie = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.24, 6), tieMat);
+    tie.rotation.x = Math.PI;
+    tie.position.set(0.24, 0.33, 0);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.5;
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), leafSpotMat);
+      leaf.scale.set(1, 0.6, 1);
+      leaf.position.set(Math.cos(a) * 0.23, 0.28 + (i % 2) * 0.1, Math.sin(a) * 0.23);
+      petGroup.add(leaf);
+    }
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 18, 16), furMat);
+    head.scale.set(1.12, 0.92, 1.05);
+    head.position.set(0.08, 0.66, 0);
+    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 10), creamMat);
+    snout.rotation.z = -Math.PI / 2;
+    snout.position.set(0.36, 0.61, 0);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), darkFurMat);
+    nose.position.set(0.5, 0.62, 0);
+    petGroup.add(torso, tie, head, snout, nose);
+
+    // หูจิ้งจอกแหลมใหญ่ + แว่นกันแดดเท่ๆ คาดหน้า
+    const shadeBridge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.025, 0.12), shadeMat);
+    shadeBridge.position.set(0.33, 0.72, 0);
+    petGroup.add(shadeBridge);
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.28, 8), furMat);
+      ear.position.set(0.02, 0.94, side * 0.16);
+      ear.rotation.x = side * 0.25;
+      const earTip = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.12, 8), darkFurMat);
+      earTip.position.set(0.02, 1.04, side * 0.185);
+      earTip.rotation.x = side * 0.25;
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), greenEyeMat);
+      eye.position.set(0.29, 0.68, side * 0.11);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), pupilMat);
+      pupil.position.set(0.315, 0.68, side * 0.11);
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.085, 0.12), shadeMat);
+      lens.position.set(0.33, 0.72, side * 0.11);
+      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), darkFurMat);
+      foot.scale.set(1.25, 0.7, 0.9);
+      foot.position.set(0.06, 0.08, side * 0.13);
+      petGroup.add(ear, earTip, eye, pupil, lens, foot);
+    });
+
+    // ไอติมป๊อปซิเคิลรูปอุ้งเท้าแดง ("Pawpsicle") ถือโชว์ด้านข้าง!
+    const pawpsicle = new THREE.Group();
+    pawpsicle.position.set(0.22, 0.44, 0.29);
+    pawpsicle.rotation.z = -0.25;
+    const stick = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.18, 0.028), stickMat);
+    stick.position.y = -0.08;
+    const padMain = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), pawpsicleMat);
+    padMain.scale.set(1, 0.95, 0.45);
+    padMain.position.y = 0.07;
+    pawpsicle.add(stick, padMain);
+    [-0.07, 0, 0.07].forEach((tx, idx) => {
+      const toe = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), pawpsicleMat);
+      toe.scale.set(1, 1.1, 0.5);
+      toe.position.set(tx, 0.165 + (idx === 1 ? 0.02 : 0), 0);
+      pawpsicle.add(toe);
+    });
+    petGroup.add(pawpsicle);
+
+    // หางจิ้งจอกพวงใหญ่ปลายครีม
+    const tailMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.36, 8, 12), furMat);
+    tailMesh.position.set(-0.38, 0.36, 0);
+    tailMesh.rotation.z = 0.75;
+    const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.092, 10, 10), creamMat);
+    tailTip.position.set(0, 0.2, 0);
+    tailMesh.add(tailTip);
+    petGroup.add(tailMesh);
+
+    const animateFx = (elapsed: number, idx: number) => {
+      pawpsicle.position.y = 0.44 + Math.sin(elapsed * 4.5 + idx) * 0.04;
+      pawpsicle.rotation.z = -0.25 + Math.sin(elapsed * 3.5 + idx) * 0.12;
+    };
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
+
+  // 🐭 Handcrafted Zootopia-inspired Tuxedo Boss Shrew on Ice Cushion (บอสหนูจิ๋วชุดทักซิโด้ — Epic Gacha)
+  if (petType === 'pet_gacha_boss_shrew') {
+    const petGroup = new THREE.Group();
+    const suitColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0x0f172a);
+    const suitMat = new THREE.MeshStandardMaterial({ color: suitColor, roughness: 0.4 });
+    const furMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.55 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45 });
+    const velvetMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.55 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.2 });
+    const roseMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.3 });
+    const iceMat = new THREE.MeshPhysicalMaterial({
+      color: 0xbae6fd,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.35,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.86,
+    });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+
+    // เบาะกำมะหยี่แดงบนแท่นน้ำแข็งลอยฟ้า
+    const iceBase = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.24, 0.14, 8), iceMat);
+    iceBase.position.y = 0.26;
+    const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.12, 16), velvetMat);
+    cushion.position.y = 0.36;
+    const goldTrim = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.022, 8, 20), goldMat);
+    goldTrim.rotation.x = Math.PI / 2;
+    goldTrim.position.y = 0.38;
+    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.46, 0.42), velvetMat);
+    backrest.position.set(-0.24, 0.62, 0);
+    const iceCrown = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), iceMat);
+    iceCrown.position.set(-0.24, 0.9, 0);
+    petGroup.add(iceBase, cushion, goldTrim, backrest, iceCrown);
+
+    // เจ้าพ่อหนูจิ๋วชุดทักซิโด้ + ดอกกุหลาบแดง + หูกระต่าย
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.28, 12), suitMat);
+    torso.position.set(0.02, 0.56, 0);
+    const shirtV = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.16, 4), whiteMat);
+    shirtV.rotation.x = Math.PI;
+    shirtV.position.set(0.15, 0.62, 0);
+    const rose = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), roseMat);
+    rose.position.set(0.16, 0.61, 0.08);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 12), furMat);
+    head.position.set(0.05, 0.8, 0);
+    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.18, 8), furMat);
+    snout.rotation.z = -Math.PI / 2;
+    snout.position.set(0.23, 0.78, 0);
+    const hairSlick = new THREE.Mesh(new THREE.SphereGeometry(0.145, 12, 10), suitMat);
+    hairSlick.scale.set(1.05, 0.55, 0.95);
+    hairSlick.position.set(0.01, 0.91, 0);
+    petGroup.add(torso, shirtV, rose, head, snout, hairSlick);
+
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), furMat);
+      ear.scale.set(0.5, 1, 1);
+      ear.position.set(0.02, 0.88, side * 0.15);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), pupilMat);
+      eye.position.set(0.19, 0.83, side * 0.075);
+      petGroup.add(ear, eye);
+    });
+
+    // คริสตัลน้ำแข็งโคจรรอบบัลลังก์
+    const iceOrbit = new THREE.Group();
+    iceOrbit.position.y = 0.42;
+    const crystals: THREE.Mesh[] = [];
+    for (let i = 0; i < 4; i++) {
+      const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), iceMat);
+      iceOrbit.add(c);
+      crystals.push(c);
+    }
+    petGroup.add(iceOrbit);
+
+    const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.025, 0.24, 8), furMat);
+    tailMesh.position.set(-0.18, 0.46, 0);
+    tailMesh.rotation.z = 0.9;
+    petGroup.add(tailMesh);
+
+    const animateFx = (elapsed: number, idx: number) => {
+      iceBase.position.y = 0.26 + Math.sin(elapsed * 3.2 + idx) * 0.04;
+      crystals.forEach((c, i) => {
+        const a = elapsed * 2.2 + (i / crystals.length) * Math.PI * 2;
+        c.position.set(Math.cos(a) * 0.44, Math.sin(elapsed * 4 + i) * 0.08, Math.sin(a) * 0.44);
+        c.rotation.y = elapsed * 3 + i;
+      });
+    };
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
+
+  // 🤖 Handcrafted Cyber Cat Drone (โดรนแมวเหมียวไซเบอร์ — Epic Gacha)
+  if (petType === 'pet_gacha_cyber_drone') {
+    const petGroup = new THREE.Group();
+    const shellColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0xf8fafc);
+    const shellMat = new THREE.MeshStandardMaterial({ color: shellColor, roughness: 0.22, metalness: 0.35 });
+    const screenMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.15, metalness: 0.6 });
+    const cyanNeonMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const pinkNeonMat = new THREE.MeshBasicMaterial({ color: 0xf472b6 });
+
+    const chassis = new THREE.Mesh(new THREE.SphereGeometry(0.28, 20, 16), shellMat);
+    chassis.scale.set(1.06, 0.92, 1.06);
+    chassis.position.set(0, 0.64, 0);
+    chassis.castShadow = true;
+    const screen = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), screenMat);
+    screen.scale.set(0.6, 0.78, 0.95);
+    screen.position.set(0.16, 0.64, 0);
+    petGroup.add(chassis, screen);
+
+    // หูแมวนีออน + ตาจอ OLED ^ ^ + แก้มชมพูนีออน + ใบพัดข้าง
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.19, 4), shellMat);
+      ear.position.set(0.02, 0.93, side * 0.16);
+      ear.rotation.x = side * 0.22;
+      const earNeon = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.12, 4), pinkNeonMat);
+      earNeon.position.set(0.055, 0.92, side * 0.16);
+      earNeon.rotation.x = side * 0.22;
+
+      const eyeBar1 = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.022, 0.065), cyanNeonMat);
+      eyeBar1.position.set(0.305, 0.67, side * 0.085);
+      eyeBar1.rotation.x = side * 0.38;
+      const cheekLed = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), pinkNeonMat);
+      cheekLed.position.set(0.295, 0.59, side * 0.145);
+
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.14, 10), shellMat);
+      pod.rotation.z = Math.PI / 2;
+      pod.position.set(-0.04, 0.64, side * 0.33);
+      const podRing = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.014, 6, 12), cyanNeonMat);
+      podRing.rotation.y = Math.PI / 2;
+      podRing.position.set(-0.11, 0.64, side * 0.33);
+      petGroup.add(ear, earNeon, eyeBar1, cheekLed, pod, podRing);
+    });
+
+    // ใบพัดโฮโลแกรมหมุนด้านบน + วงแหวนสแกนใต้ตัว
+    const rotorHub = new THREE.Group();
+    rotorHub.position.set(0, 0.96, 0);
+    const blade1 = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.018, 0.06), cyanNeonMat);
+    const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.018, 0.52), pinkNeonMat);
+    rotorHub.add(blade1, blade2);
+    const scanRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.26, 0.018, 8, 22),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65 })
+    );
+    scanRing.rotation.x = Math.PI / 2;
+    scanRing.position.y = 0.24;
+    petGroup.add(rotorHub, scanRing);
+
+    const tailMesh = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.18, 8), pinkNeonMat);
+    tailMesh.rotation.z = Math.PI / 2;
+    tailMesh.position.set(-0.34, 0.64, 0);
+    petGroup.add(tailMesh);
+
+    const animateFx = (elapsed: number, idx: number) => {
+      rotorHub.rotation.y = elapsed * 14;
+      const pulse = 0.85 + Math.sin(elapsed * 5 + idx) * 0.25;
+      scanRing.scale.set(pulse, pulse, 1);
+      scanRing.position.y = 0.16 + ((elapsed * 0.45 + idx * 0.2) % 0.32);
+    };
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
+
+  // 🦊✨ Handcrafted Legendary Moonlight Nine-Tails Fox (จิ้งจอกเก้าหางแสงจันทร์ — Legendary Gacha)
+  if (petType === 'pet_gacha_nine_tail_fox') {
+    const petGroup = new THREE.Group();
+    const furColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0xf8fafc);
+    const furMat = new THREE.MeshStandardMaterial({ color: furColor, emissive: 0xe0f2fe, emissiveIntensity: 0.14, roughness: 0.4 });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.45,
+      metalness: 0.72,
+      roughness: 0.22,
+    });
+    const crimsonMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 0.35 });
+    const moonOrbMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.95,
+      roughness: 0.15,
+    });
+    const cyanGemMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x18181b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.3, 18, 16), furMat);
+    torso.scale.set(1.24, 0.88, 0.88);
+    torso.position.set(0, 0.38, 0);
+    torso.castShadow = true;
+    const chestFluff = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 12), furMat);
+    chestFluff.position.set(0.22, 0.44, 0);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 18, 16), furMat);
+    head.scale.set(1.12, 0.94, 1.0);
+    head.position.set(0.34, 0.66, 0);
+    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.2, 10), furMat);
+    snout.rotation.z = -Math.PI / 2;
+    snout.position.set(0.56, 0.62, 0);
+    const foreheadMark = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), crimsonMat);
+    foreheadMark.scale.set(0.45, 1.25, 0.8);
+    foreheadMark.position.set(0.55, 0.74, 0);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.028, 8, 18), crimsonMat);
+    collar.rotation.y = Math.PI / 2;
+    collar.position.set(0.24, 0.5, 0);
+    const collarGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), goldMat);
+    collarGem.position.set(0.41, 0.44, 0);
+    petGroup.add(torso, chestFluff, head, snout, foreheadMark, collar, collarGem);
+
+    [-1, 1].forEach((side) => {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.082, 0.26, 8), furMat);
+      ear.position.set(0.28, 0.92, side * 0.13);
+      ear.rotation.x = side * 0.2;
+      const earTip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.11, 8), crimsonMat);
+      earTip.position.set(0.28, 1.01, side * 0.15);
+      earTip.rotation.x = side * 0.2;
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 10), goldMat);
+      eye.position.set(0.52, 0.68, side * 0.11);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), pupilMat);
+      pupil.position.set(0.555, 0.68, side * 0.11);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), whiteMat);
+      shine.position.set(0.568, 0.7, side * 0.1);
+      petGroup.add(ear, earTip, eye, pupil, shine);
+    });
+
+    [
+      [0.2, 0.12, -0.13],
+      [0.2, 0.12, 0.13],
+      [-0.2, 0.12, -0.13],
+      [-0.2, 0.12, 0.13],
+    ].forEach(([lx, ly, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.04, 0.24, 8), furMat);
+      leg.position.set(lx, ly, lz);
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), goldMat);
+      paw.position.set(lx, 0.04, lz);
+      petGroup.add(leg, paw);
+    });
+
+    // เก้าหางแผ่รัศมีสีขาวปลายทอง! (หางกลางเป็น tailMesh แล้วผูกอีก 8 หางไว้กับมันเพื่อสะบัดพร้อมกัน)
+    const tailMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.42, 6, 10), furMat);
+    tailMesh.position.set(-0.34, 0.48, 0);
+    tailMesh.rotation.z = 0.65;
+    const centerTip = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), goldMat);
+    centerTip.position.set(0, 0.23, 0);
+    tailMesh.add(centerTip);
+
+    for (let i = 0; i < 8; i++) {
+      const fanIdx = i < 4 ? i - 4 : i - 3; // -4,-3,-2,-1, 1,2,3,4
+      const subTail = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.36, 6, 8), furMat);
+      subTail.position.set(-0.04 * Math.abs(fanIdx), 0.04, fanIdx * 0.09);
+      subTail.rotation.x = fanIdx * 0.28;
+      subTail.rotation.z = 0.12 * Math.abs(fanIdx);
+      const subTip = new THREE.Mesh(new THREE.SphereGeometry(0.064, 8, 8), i % 2 === 0 ? goldMat : crimsonMat);
+      subTip.position.set(0, 0.2, 0);
+      subTail.add(subTip);
+      tailMesh.add(subTail);
+    }
+    petGroup.add(tailMesh);
+
+    // วงแหวนรูนแสงจันทร์ + ลูกแก้วจันทราและวิญญาณดาว 6 ดวงโคจร
+    const moonRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.46, 0.55, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+    );
+    moonRing.rotation.x = -Math.PI / 2;
+    moonRing.position.y = 0.04;
+    const moonOrb = new THREE.Mesh(new THREE.SphereGeometry(0.095, 14, 14), moonOrbMat);
+    moonOrb.position.set(0.15, 1.15, 0);
+    const wisps: THREE.Mesh[] = [];
+    for (let w = 0; w < 6; w++) {
+      const wisp = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.045, 0),
+        w % 2 === 0 ? moonOrbMat : cyanGemMat
+      );
+      petGroup.add(wisp);
+      wisps.push(wisp);
+    }
+    petGroup.add(moonRing, moonOrb);
+
+    const animateFx = (elapsed: number, idx: number) => {
+      moonRing.rotation.z = elapsed * 1.1;
+      moonOrb.position.set(
+        Math.cos(elapsed * 2 + idx) * 0.26,
+        1.12 + Math.sin(elapsed * 3.5 + idx) * 0.08,
+        Math.sin(elapsed * 2 + idx) * 0.26
+      );
+      wisps.forEach((w, i) => {
+        const a = elapsed * 2.4 + (i / wisps.length) * Math.PI * 2;
+        w.position.set(Math.cos(a) * 0.52, 0.45 + Math.sin(elapsed * 3.8 + i) * 0.22, Math.sin(a) * 0.52);
+        w.rotation.y = elapsed * 4 + i;
+      });
+    };
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
+
+  // 🦉✨ Handcrafted Legendary Cosmic Star Owl (นกฮูกจักรวาลปีกดวงดาว — Legendary Gacha)
+  if (petType === 'pet_gacha_star_owl') {
+    const petGroup = new THREE.Group();
+    const indigoColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0x312e81);
+    const indigoMat = new THREE.MeshStandardMaterial({
+      color: indigoColor,
+      emissive: 0x3730a3,
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+    });
+    const nebulaBellyMat = new THREE.MeshStandardMaterial({
+      color: 0x6366f1,
+      emissive: 0x818cf8,
+      emissiveIntensity: 0.35,
+      roughness: 0.4,
+    });
+    const goldStarMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.85,
+      metalness: 0.6,
+      roughness: 0.2,
+    });
+    const cyanStarMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    // ตัวนกฮูกกลมปุ๊กสีครามดาราจักร + หน้าอกกาแล็กซี่
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.32, 18, 16), indigoMat);
+    body.scale.set(0.95, 1.18, 1.02);
+    body.position.set(0, 0.58, 0);
+    body.castShadow = true;
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 12), nebulaBellyMat);
+    belly.scale.set(0.8, 1.05, 0.9);
+    belly.position.set(0.14, 0.54, 0);
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.14, 6), goldStarMat);
+    beak.rotation.z = -Math.PI / 2;
+    beak.position.set(0.35, 0.72, 0);
+    petGroup.add(body, belly, beak);
+
+    // ตาโตสีทองเรืองแสง + หูขนตั้ง + ปีกดวงดาวกระพือ
+    const wingL = new THREE.Group();
+    const wingR = new THREE.Group();
+    [-1, 1].forEach((side) => {
+      const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.19, 6), indigoMat);
+      tuft.position.set(0.04, 0.96, side * 0.17);
+      tuft.rotation.x = side * 0.35;
+      const eyeRing = new THREE.Mesh(new THREE.SphereGeometry(0.092, 12, 12), goldStarMat);
+      eyeRing.scale.set(0.55, 1, 1);
+      eyeRing.position.set(0.27, 0.78, side * 0.12);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), pupilMat);
+      pupil.position.set(0.305, 0.78, side * 0.12);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), whiteMat);
+      shine.position.set(0.34, 0.805, side * 0.11);
+      const talon = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), goldStarMat);
+      talon.position.set(0.04, 0.2, side * 0.11);
+      petGroup.add(tuft, eyeRing, pupil, shine, talon);
+
+      const pivot = side === -1 ? wingL : wingR;
+      pivot.position.set(0, 0.66, side * 0.28);
+      const wingMesh = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), indigoMat);
+      wingMesh.scale.set(0.9, 0.32, 1.35);
+      wingMesh.position.set(-0.04, 0, side * 0.16);
+      const starTip = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), goldStarMat);
+      starTip.position.set(-0.04, 0.02, side * 0.42);
+      pivot.add(wingMesh, starTip);
+      petGroup.add(pivot);
+    });
+
+    // มงกุฎจันทร์เสี้ยวลอยเหนือหัว + วงแหวนกาแล็กซี่โคจร
+    const moonCrown = new THREE.Mesh(
+      new THREE.TorusGeometry(0.14, 0.026, 8, 18, Math.PI * 1.35),
+      goldStarMat
+    );
+    moonCrown.position.set(0.06, 1.09, 0);
+    moonCrown.rotation.z = 0.6;
+    const galaxyRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.018, 8, 28),
+      new THREE.MeshBasicMaterial({ color: 0x818cf8, transparent: true, opacity: 0.65 })
+    );
+    galaxyRing.position.y = 0.56;
+    galaxyRing.rotation.x = Math.PI / 2 - 0.35;
+    const orbitStars: THREE.Mesh[] = [];
+    for (let s = 0; s < 5; s++) {
+      const st = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.045, 0),
+        s % 2 === 0 ? goldStarMat : cyanStarMat
+      );
+      petGroup.add(st);
+      orbitStars.push(st);
+    }
+    petGroup.add(moonCrown, galaxyRing);
+
+    const tailMesh = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.24, 6), indigoMat);
+    tailMesh.rotation.z = 1.05;
+    tailMesh.position.set(-0.34, 0.44, 0);
+    petGroup.add(tailMesh);
+
+    const animateFx = (elapsed: number, idx: number) => {
+      const flap = Math.sin(elapsed * 8.5 + idx) * 0.45;
+      wingL.rotation.x = -flap;
+      wingR.rotation.x = flap;
+      moonCrown.position.y = 1.09 + Math.sin(elapsed * 3.2 + idx) * 0.04;
+      moonCrown.rotation.y = elapsed * 1.8;
+      galaxyRing.rotation.z = elapsed * 1.5;
+      orbitStars.forEach((st, i) => {
+        const a = elapsed * 2.3 + (i / orbitStars.length) * Math.PI * 2;
+        st.position.set(Math.cos(a) * 0.48, 0.56 + Math.sin(a) * 0.16, Math.sin(a) * 0.48);
+        st.rotation.y = elapsed * 4 + i;
+      });
+    };
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
+
+  // 🦥🏎️✨ Handcrafted Legendary Zootopia Flash Slothmore in Red Sports Car (แฟลชขับรถแข่งสายฟ้า — Legendary Gacha)
+  if (petType === 'pet_gacha_flash_racer') {
+    const petGroup = new THREE.Group();
+    const carColor = customHex && /^#[0-9A-Fa-f]{6}$/.test(customHex) ? new THREE.Color(customHex) : new THREE.Color(0xdc2626);
+    const carMat = new THREE.MeshPhysicalMaterial({
+      color: carColor,
+      emissive: 0x7f1d1d,
+      emissiveIntensity: 0.18,
+      roughness: 0.14,
+      metalness: 0.52,
+      clearcoat: 1.0,
+    });
+    const carbonMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.35, metalness: 0.45 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.18 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.78, roughness: 0.22 });
+    const stripeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 });
+    const ledWhiteMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+    const tailRedMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+    const underNeonMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const nitroBlueMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const nitroOrangeMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+
+    // วัสดุแฟลชสลอธแบบสมจริงสไตล์ Zootopia (ขนสีน้ำตาลคาราเมล หน้าครีมอุ่น คาดตาช็อกโกแลตลากเฉียงลงแก้ม เสื้อเชิ้ตเขียวอ่อน DMV + เนกไทเหลือง-แดง)
+    const slothFurMat = new THREE.MeshStandardMaterial({ color: 0x9b7a56, roughness: 0.65 });
+    const slothTuftMat = new THREE.MeshStandardMaterial({ color: 0x826241, roughness: 0.68 });
+    const slothBandMat = new THREE.MeshStandardMaterial({ color: 0x472e1d, roughness: 0.62 });
+    const slothCreamMat = new THREE.MeshStandardMaterial({ color: 0xf6e7c8, roughness: 0.55 });
+    const slothNoseMat = new THREE.MeshStandardMaterial({ color: 0x2b1b12, roughness: 0.35 });
+    const dmvShirtMat = new THREE.MeshStandardMaterial({ color: 0x9ec494, roughness: 0.48 });
+    const dmvCollarMat = new THREE.MeshStandardMaterial({ color: 0xb7d8ae, roughness: 0.45 });
+    const tieGoldMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.4 });
+    const tieBurgundyMat = new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.4 });
+    const clawMat = new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.3 });
+    const irisMat = new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.2 });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x09090b });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    // 1. รถสปอร์ตเปิดประทุนสีแดงสดสไตล์ Zootopia (มีซุ้มล้อโค้ง ฝากระโปรงสกู๊ปดำ แถบขาวคู่ ไฟหน้ากลมคู่ 4 ดวง ป้ายหลังสีเหลือง สปอยเลอร์ GT)
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.2, 0.62), carMat);
+    chassis.position.set(0.02, 0.2, 0);
+    chassis.castShadow = true;
+    const frontHood = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.56), carMat);
+    frontHood.position.set(0.62, 0.19, 0);
+    frontHood.rotation.z = -0.09;
+    const hoodScoop = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.055, 0.18), carbonMat);
+    hoodScoop.position.set(0.56, 0.28, 0);
+    const frontGrille = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 0.48), carbonMat);
+    frontGrille.position.set(0.83, 0.17, 0);
+    const rearDeck = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.6), carMat);
+    rearDeck.position.set(-0.46, 0.22, 0);
+    const cockpitTrim = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.07, 0.5), carbonMat);
+    cockpitTrim.position.set(-0.02, 0.31, 0);
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.24, 0.36), carbonMat);
+    seatBack.position.set(-0.26, 0.38, 0);
+    const windshield = new THREE.Mesh(
+      new THREE.BoxGeometry(0.035, 0.15, 0.5),
+      new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, roughness: 0.1, transparent: true, opacity: 0.48 })
+    );
+    windshield.position.set(0.32, 0.36, 0);
+    windshield.rotation.z = 0.65;
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.065, 0.16), goldMat);
+    plate.position.set(-0.61, 0.18, 0);
+    const underglow = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.028, 0.64), underNeonMat);
+    underglow.position.set(0.06, 0.09, 0);
+    const spoilerWing = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.7), carbonMat);
+    spoilerWing.position.set(-0.54, 0.48, 0);
+    const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.02, 8, 16), carbonMat);
+    steeringWheel.rotation.y = Math.PI / 2;
+    steeringWheel.position.set(0.27, 0.42, 0);
+    const steerHub = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.04, 8), chromeMat);
+    steerHub.rotation.z = Math.PI / 2;
+    steerHub.position.set(0.27, 0.42, 0);
+    petGroup.add(
+      chassis,
+      frontHood,
+      hoodScoop,
+      frontGrille,
+      rearDeck,
+      cockpitTrim,
+      seatBack,
+      windshield,
+      plate,
+      underglow,
+      spoilerWing,
+      steeringWheel,
+      steerHub
+    );
+
+    // แถบรถแข่งสีขาวคู่บนฝากระโปรง + ซุ้มล้อโค้ง 4 มุม
+    [-0.08, 0.08].forEach((sz) => {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.018, 0.065), stripeWhiteMat);
+      stripe.position.set(0.14, 0.295, sz);
+      petGroup.add(stripe);
+    });
+
+    // ล้อสปอร์ต 4 ล้อหมุนได้ + ซุ้มล้อโค้งสีแดง + ไฟหน้ากลมคู่ 4 ดวง + ไฟท้าย + ท่อไนโตรคู่
+    const wheelHubs: THREE.Group[] = [];
+    [-0.36, 0.44].forEach((wx) => {
+      [-0.33, 0.33].forEach((wz) => {
+        const fender = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), carMat);
+        fender.scale.set(1.35, 0.65, 0.55);
+        fender.position.set(wx, 0.23, wz * 0.92);
+        petGroup.add(fender);
+
+        const wGroup = new THREE.Group();
+        wGroup.position.set(wx, 0.135, wz);
+        const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.1, 16), tireMat);
+        tire.rotation.x = Math.PI / 2;
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.11, 10), chromeMat);
+        rim.rotation.x = Math.PI / 2;
+        const spoke1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.022, 0.115), carbonMat);
+        const spoke2 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.14, 0.115), carbonMat);
+        wGroup.add(tire, rim, spoke1, spoke2);
+        petGroup.add(wGroup);
+        wheelHubs.push(wGroup);
+      });
+    });
+
+    const nitroFlames: THREE.Mesh[] = [];
+    [-1, 1].forEach((side) => {
+      // ไฟหน้ากลมคู่สไตล์ Muscle Car (ข้างละ 2 ดวง)
+      [0.14, 0.23].forEach((hz) => {
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 10), ledWhiteMat);
+        lamp.position.set(0.84, 0.18, side * hz);
+        petGroup.add(lamp);
+      });
+      const tailLamp = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.065, 0.16), tailRedMat);
+      tailLamp.position.set(-0.6, 0.24, side * 0.2);
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.22, 0.035), carbonMat);
+      strut.position.set(-0.52, 0.37, side * 0.2);
+      const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.1, 0.022), carMat);
+      endplate.position.set(-0.54, 0.48, side * 0.35);
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.046, 0.14, 8), chromeMat);
+      pipe.rotation.z = Math.PI / 2;
+      pipe.position.set(-0.62, 0.15, side * 0.16);
+      const flameOut = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.36, 8), nitroBlueMat);
+      flameOut.rotation.z = Math.PI / 2;
+      flameOut.position.set(-0.84, 0.15, side * 0.16);
+      const flameIn = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.22, 8), nitroOrangeMat);
+      flameIn.rotation.z = Math.PI / 2;
+      flameIn.position.set(-0.77, 0.15, side * 0.16);
+      petGroup.add(tailLamp, strut, endplate, pipe, flameOut, flameIn);
+      nitroFlames.push(flameOut, flameIn);
+    });
+
+    // 2. น้องแฟลชสลอธ (Flash Slothmore) ขนาดใหญ่เด่นชัดกลางค็อกพิท!
+    const flashGroup = new THREE.Group();
+    flashGroup.position.set(-0.04, 0.28, 0);
+
+    // เสื้อเชิ้ตสีเขียวอ่อน DMV + ปกเชิ้ตพับ + เนกไทลายเหลืองสลับแดงเข้ม!
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.185, 0.28, 14), dmvShirtMat);
+    torso.position.set(0, 0.14, 0);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, 0.1, 10), slothFurMat);
+    neck.position.set(0.01, 0.29, 0);
+    const tieKnot = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), tieGoldMat);
+    tieKnot.position.set(0.145, 0.24, 0);
+    const tieBlade = new THREE.Mesh(new THREE.ConeGeometry(0.044, 0.2, 4), tieGoldMat);
+    tieBlade.rotation.x = Math.PI;
+    tieBlade.position.set(0.16, 0.14, 0);
+    const tieBand1 = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.026, 0.062), tieBurgundyMat);
+    tieBand1.position.set(0.165, 0.18, 0);
+    const tieBand2 = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.024, 0.048), tieBurgundyMat);
+    tieBand2.position.set(0.165, 0.115, 0);
+    flashGroup.add(torso, neck, tieKnot, tieBlade, tieBand1, tieBand2);
+
+    [-1, 1].forEach((side) => {
+      const collarFlap = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.075), dmvCollarMat);
+      collarFlap.position.set(0.11, 0.26, side * 0.065);
+      collarFlap.rotation.y = side * -0.4;
+      collarFlap.rotation.x = side * 0.25;
+      flashGroup.add(collarFlap);
+    });
+
+    // หัวแฟลชสลอธ 3 นิ้ว (หน้ากว้างรีแบบสลอธแท้ ขนคาราเมลฟูรอบหัว คาดตาน้ำตาลเข้มลากเฉียงยาวลงข้างแก้ม ตาปรือ ยิ้มช้าสุดกวน!)
+    const flashHead = new THREE.Group();
+    flashHead.position.set(0.01, 0.48, 0);
+
+    // กะโหลกสลอธทรงรีแนวนอน (ไม่มีหูยื่น)
+    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.24, 22, 18), slothFurMat);
+    cranium.scale.set(0.92, 0.88, 1.18);
+    cranium.castShadow = true;
+
+    // ปอยผมหน้าม้าเรียบๆ สไตล์แฟลชพาดหน้าผาก (ไม่ใช่หมวกดำ!)
+    [-0.14, -0.07, 0, 0.07, 0.14].forEach((fz, idx) => {
+      const tuft = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 10), idx % 2 === 0 ? slothFurMat : slothTuftMat);
+      tuft.scale.set(1.15, 0.52, 0.95);
+      tuft.position.set(0.09 - Math.abs(fz) * 0.28, 0.175 - Math.abs(fz) * 0.12, fz);
+      flashHead.add(tuft);
+    });
+
+    // หน้ากากหน้าสีครีมอ่อน + ปากแก้มอวบยื่นรับรอยยิ้มกว้าง
+    const faceMask = new THREE.Mesh(new THREE.SphereGeometry(0.2, 18, 16), slothCreamMat);
+    faceMask.scale.set(0.68, 0.82, 1.08);
+    faceMask.position.set(0.11, -0.015, 0);
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12), slothCreamMat);
+    muzzle.scale.set(0.7, 0.56, 1.02);
+    muzzle.position.set(0.175, -0.055, 0);
+
+    // จมูกสลอธแบนกว้างสีน้ำตาลเข้ม
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.044, 12, 10), slothNoseMat);
+    nose.scale.set(0.65, 0.58, 1.38);
+    nose.position.set(0.26, -0.008, 0);
+
+    // รอยยิ้มกว้างมุมปากยกชิลๆ เอกลักษณ์ของแฟลช! (โค้ง U สมมาตรซ้าย-ขวาแนบแก้มพอดี)
+    const grin = new THREE.Mesh(
+      new THREE.TorusGeometry(0.088, 0.013, 8, 20, Math.PI),
+      slothBandMat
+    );
+    grin.rotation.set(Math.PI, Math.PI / 2, 0.24);
+    grin.position.set(0.238, -0.022, 0);
+    // ฟันขาวจางๆ ในรอยยิ้มกวนสมมาตร
+    const toothBar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.078, 0.009, 6, 16, Math.PI),
+      whiteMat
+    );
+    toothBar.rotation.set(Math.PI, Math.PI / 2, 0.24);
+    toothBar.position.set(0.242, -0.028, 0);
+
+    flashHead.add(cranium, faceMask, muzzle, nose, grin, toothBar);
+
+    // แถบคาดตาสลอธสีช็อกโกแลตเข้มลากเฉียงยาวลงข้างแก้ม + ตาห่างปรือง่วง + แก้มยิ้มป่อง!
+    [-1, 1].forEach((side) => {
+      // แถบคาดตาเฉียงยาว (บนชิดตา -> ล่างลากเฉียงออกข้างแก้มแนบผิวหน้าพอดี)
+      const eyeStreak = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.135, 8, 12), slothBandMat);
+      eyeStreak.scale.set(0.45, 1.0, 0.85);
+      eyeStreak.position.set(0.205, 0.005, side * 0.145);
+      eyeStreak.rotation.x = -0.85 * side;
+      eyeStreak.rotation.y = side * -0.35;
+
+      const cheekStreakEnd = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 10), slothBandMat);
+      cheekStreakEnd.scale.set(0.45, 0.75, 1.1);
+      cheekStreakEnd.position.set(0.155, -0.048, side * 0.205);
+
+      // แก้มยิ้มนุ่มป่อง 2 ข้าง
+      const smileCheek = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), slothCreamMat);
+      smileCheek.scale.set(0.75, 0.72, 1.05);
+      smileCheek.position.set(0.205, -0.068, side * 0.115);
+
+      // ขนแก้มฟูข้างกรอบหน้า
+      const cheekFluff = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), slothFurMat);
+      cheekFluff.scale.set(0.8, 0.9, 0.75);
+      cheekFluff.position.set(0.04, -0.05, side * 0.255);
+
+      // ดวงตาสลอธห่างกัน + เปลือกตาบนปรือลงครึ่งดวงสุดชิล!
+      const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.044, 12, 12), whiteMat);
+      eyeWhite.scale.set(0.65, 0.92, 1.02);
+      eyeWhite.position.set(0.222, 0.044, side * 0.105);
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), irisMat);
+      iris.scale.set(0.6, 0.95, 0.95);
+      iris.position.set(0.236, 0.04, side * 0.105);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), pupilMat);
+      pupil.position.set(0.248, 0.038, side * 0.105);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), whiteMat);
+      shine.position.set(0.255, 0.048, side * 0.095);
+
+      // เปลือกตาบนครึ่งวงกลมหนาๆ ปิดตาลงครึ่งหนึ่ง (หัวใจความเหมือนแฟลช!)
+      const sleepyLid = new THREE.Mesh(
+        new THREE.SphereGeometry(0.049, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        slothFurMat
+      );
+      sleepyLid.scale.set(0.75, 0.95, 1.15);
+      sleepyLid.position.set(0.225, 0.052, side * 0.105);
+      sleepyLid.rotation.x = side * -0.22;
+      sleepyLid.rotation.z = -0.18;
+
+      flashHead.add(eyeStreak, cheekStreakEnd, smileCheek, cheekFluff, eyeWhite, iris, pupil, shine, sleepyLid);
+    });
+    flashGroup.add(flashHead);
+
+    // แขนเสื้อเชิ้ตเขียว + แขนสลอธยาว + กรงเล็บ 3 นิ้วสีงาช้างเกาะบนพวงมาลัย!
+    [-1, 1].forEach((side) => {
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.12, 8), dmvShirtMat);
+      sleeve.rotation.z = Math.PI / 2 - 0.15;
+      sleeve.position.set(0.08, 0.17, side * 0.16);
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.18, 6, 8), slothFurMat);
+      forearm.rotation.z = Math.PI / 2 - 0.1;
+      forearm.position.set(0.2, 0.16, side * 0.14);
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), slothBandMat);
+      paw.position.set(0.3, 0.15, side * 0.105);
+      flashGroup.add(sleeve, forearm, paw);
+      // กรงเล็บยาว 3 ซี่ของสลอธเกาะพวงมาลัย!
+      [-0.022, 0, 0.022].forEach((cz) => {
+        const claw = new THREE.Mesh(new THREE.ConeGeometry(0.011, 0.068, 5), clawMat);
+        claw.rotation.z = -Math.PI / 2 - 0.45;
+        claw.position.set(0.335, 0.135, side * 0.105 + cz);
+        flashGroup.add(claw);
+      });
+    });
+    petGroup.add(flashGroup);
+
+    // ธงซิ่งลายทองโบกสะบัดบนสปอยเลอร์หลัง (tailMesh) + ประกายสายฟ้าสีทองโคจร!
+    const tailMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.02), goldMat);
+    tailMesh.position.set(-0.62, 0.58, 0);
+    const flagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.14, 6), chromeMat);
+    flagPole.position.set(0.06, -0.04, 0);
+    tailMesh.add(flagPole);
+    petGroup.add(tailMesh);
+
+    const speedSparks: THREE.Mesh[] = [];
+    for (let s = 0; s < 4; s++) {
+      const spark = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.038, 0),
+        s % 2 === 0 ? goldMat : nitroOrangeMat
+      );
+      petGroup.add(spark);
+      speedSparks.push(spark);
+    }
+
+    const animateFx = (elapsed: number, idx: number) => {
+      wheelHubs.forEach((w) => {
+        w.rotation.z = -elapsed * 16;
+      });
+      // หันหัวช้าๆ สไตล์แฟลชสลอธแล้วยิ้มชิล!
+      flashHead.rotation.y = Math.sin(elapsed * 0.9 + idx) * 0.22;
+      flashHead.rotation.z = Math.sin(elapsed * 1.4 + idx) * 0.06;
+      nitroFlames.forEach((fl, i) => {
+        const flicker = 0.78 + Math.abs(Math.sin(elapsed * 28 + i * 1.3)) * 0.55;
+        fl.scale.set(1, flicker, 1);
+      });
+      speedSparks.forEach((sp, i) => {
+        const phase = (elapsed * 2.6 + i * 0.25 + idx * 0.1) % 1;
+        sp.position.set(
+          0.55 - phase * 1.5,
+          0.18 + Math.sin(elapsed * 6 + i * 2) * 0.12,
+          (i % 2 === 0 ? 1 : -1) * (0.4 + phase * 0.16)
+        );
+        sp.rotation.y = elapsed * 6 + i;
+      });
+    };
+    return { petGroup, tailMesh, mixer: null, animateFx };
+  }
   const palette = PET_COLORS[petType];
   const baseType = palette.baseSpecies;
   const petGroup = new THREE.Group();
@@ -8279,7 +9381,11 @@ export function animatePetMotion(
   let targetZ = 0.65;
   let hop = petParts.mixer ? 0.02 : Math.abs(Math.sin(t)) * 0.15;
 
-  if (baseType === 'dog') {
+  if (petType === 'pet_gacha_flash_racer') {
+    targetX = isCloseToFinish ? 1.35 : 1.05;
+    targetZ = 0.74;
+    hop = 0.012 + Math.abs(Math.sin(elapsed * 22 + idx)) * 0.016;
+  } else if (baseType === 'dog') {
     if (!isCloseToFinish) {
       targetX = 1.35;
       targetZ = 0.35;

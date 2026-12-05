@@ -39,8 +39,10 @@ const {
   executeGachaRolls,
 } = await import('@/lib/rpg_catalog');
 const { POST: postGacha } = await import('@/app/api/gacha/route');
+const { buildMountMesh, animateMountFrame } = await import('@/engine/entities/mount_entity');
+const { buildPetMesh } = await import('@/engine/entities/character_entity');
 
-test('Gacha banners partition all 52 gacha-exclusive items across 3 non-overlapping banners with every rarity represented', () => {
+test('Gacha banners partition all 67 gacha-exclusive items across 3 non-overlapping banners with every rarity represented', () => {
   assert.deepEqual(
     GACHA_BANNERS.map((b) => b.id),
     ['fashion', 'companion', 'aura']
@@ -67,8 +69,38 @@ test('Gacha banners partition all 52 gacha-exclusive items across 3 non-overlapp
   }
 
   assert.equal(seenIds.size, GACHA_EXCLUSIVE_ITEMS.length);
+  assert.equal(GACHA_EXCLUSIVE_ITEMS.length, 67);
+  const compItems = getGachaBannerItems('companion');
+  assert.equal(compItems.length, 30);
+  assert.equal(compItems.filter((it) => it.rarity === 'rare').length, 10);
+  assert.equal(compItems.filter((it) => it.rarity === 'epic').length, 11);
+  assert.equal(compItems.filter((it) => it.rarity === 'legendary').length, 9);
+  assert.ok(compItems.some((it) => it.id === 'pet_gacha_flash_racer' && it.rarity === 'legendary'));
+  assert.equal(compItems.some((it) => it.id === 'mount_gacha_sloth_supercar'), false);
+  assert.equal(buildMountMesh('mount_gacha_sloth_supercar'), null);
   assert.equal(isValidGachaBannerId('unknown'), false);
   assert.equal(getGachaBannerConfig('fashion').id, 'fashion');
+});
+
+test('All gacha pets and mounts in companion banner construct valid 3D meshes and animate cleanly', () => {
+  const companionItems = getGachaBannerItems('companion');
+  for (const item of companionItems) {
+    if (item.category === 'mount') {
+      const mount = buildMountMesh(item.id);
+      assert.ok(mount, `Expected buildMountMesh("${item.id}") to return a 3D mount mesh`);
+      assert.ok(mount.bodyBounceGroup.children.length > 0, `Mount ${item.id} should have 3D geometry`);
+      const yOffset = animateMountFrame(mount, 1.25, 0, true);
+      assert.ok(Number.isFinite(yOffset), `Mount ${item.id} animateMountFrame returned non-finite offset`);
+    } else if (item.category === 'pet') {
+      const pet = buildPetMesh(item.id);
+      assert.ok(pet, `Expected buildPetMesh("${item.id}") to return a 3D pet mesh`);
+      assert.ok(pet.petGroup.children.length > 0, `Pet ${item.id} should have 3D geometry`);
+      assert.ok(pet.tailMesh, `Pet ${item.id} should define tailMesh`);
+      if (pet.animateFx) {
+        pet.animateFx(1.25, 0);
+      }
+    }
+  }
 });
 
 test('Gacha rarity rates are 5% Legendary / 25% Epic / 70% Rare and guarantee maintains 5:25 high-tier ratio', () => {
