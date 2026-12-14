@@ -57,3 +57,11 @@ Before modifying an existing festival or creating a new seasonal event, read [`f
 - Run unit/integration tests: `node --test tests/*.test.mjs`
 - Run production build check when touching App Router / UI / Three.js bundles: `npm run build`
 - **Git safety**: Never `git push` or overwrite uncommitted user work unless explicitly asked by the user. Keep the managed `<!-- BEGIN:nextjs-agent-rules -->` block at the top of this file intact.
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->
