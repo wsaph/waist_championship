@@ -260,6 +260,7 @@ export async function GET(req: Request) {
         isInFoodStall,
         bmiBellyScale: bmiMeta.isValid ? bmiMeta.bellyScale : undefined,
         points: Number(u.points ?? 100),
+        gachaTickets: Math.max(0, Number(u.gacha_tickets ?? 0)),
         checkedInToday,
         beachCoinsToday,
         species: u.species ? String(u.species) : 'bunny',

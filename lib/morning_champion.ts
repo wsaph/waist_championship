@@ -1,4 +1,5 @@
 export const DAILY_CHECKIN_STEPS_PER_POINT = 1000;
+export const MORNING_CHAMPION_GACHA_TICKETS = 1;
 
 export interface SeasonStepSnapshotInput {
   userId: number;
@@ -13,6 +14,7 @@ export interface MorningChampionsResult {
 
 export interface DailyCheckinRewardResult {
   earned: number;
+  gachaTicketsEarned: number;
   stepsAt7Am: number;
   isMorningChampion: boolean;
   championStepsAt7Am: number;
@@ -97,9 +99,11 @@ export function resolveDailyCheckinReward(
   const { maxStepsAt7Am, championUserIds } = computeMorningChampionsAt7Am(entries);
   const isMorningChampion = championUserIds.includes(targetUid);
   const earned = computeDailyCheckinPointsFromSteps(userStepsAt7Am);
+  const gachaTicketsEarned = isMorningChampion ? MORNING_CHAMPION_GACHA_TICKETS : 0;
 
   return {
     earned,
+    gachaTicketsEarned,
     stepsAt7Am: userStepsAt7Am,
     isMorningChampion,
     championStepsAt7Am: isMorningChampion ? maxStepsAt7Am : 0,

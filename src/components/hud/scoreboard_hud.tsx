@@ -115,6 +115,11 @@ export function IslandScoreboardDrawer({
             )}
           </div>
 
+          <div className="mb-2 px-2 py-1 rounded-xl bg-emerald-950/70 border border-emerald-400/45 text-[10px] font-extrabold text-emerald-200 flex items-center justify-between gap-1 shrink-0">
+            <span>👑 อันดับ 1 ยอดสะสมตอน 07:00 น.</span>
+            <span className="text-amber-300 whitespace-nowrap">รับฟรี +1 🎫 ใบสุ่มกาชา!</span>
+          </div>
+
           <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
             {rankedPlayers.length === 0 ? (
               <p className="text-xs text-center py-4 font-bold text-amber-100/70">

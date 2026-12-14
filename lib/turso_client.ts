@@ -27,8 +27,9 @@ import {
  * - v5: Party Dice Board mini-game (`partyboard_stats` table + `users.partyboard_gp_date`, `users.partyboard_gp_earned_today`).
  * - v6: Cross-device character position & Onsen soak state persistence (`users.last_pos_x`, `last_pos_z`, `last_rot_y`, `last_onsen_seat_id`, `last_onsen_tier`).
  * - v7: Automatic monthly Step Challenge rollover (`seasons.month_key` + partial unique index `idx_seasons_month_key_unique`).
+ * - v8: Daily 07:00 Bangkok Morning Champion gacha ticket reward (`users.gacha_tickets`).
  */
-export const CURRENT_SCHEMA_VERSION = 7;
+export const CURRENT_SCHEMA_VERSION = 8;
 
 const url = process.env.TURSO_DATABASE_URL || 'file:local.db';
 const authToken = process.env.TURSO_AUTH_TOKEN;
@@ -67,6 +68,7 @@ const CORE_TABLE_DDL: readonly string[] = [
       height_cm REAL NOT NULL DEFAULT 0,
       gender TEXT DEFAULT 'female',
       points INTEGER NOT NULL DEFAULT 100,
+      gacha_tickets INTEGER NOT NULL DEFAULT 0,
       species TEXT DEFAULT 'bunny',
       breed TEXT DEFAULT '',
       theme_id TEXT DEFAULT 'none',
@@ -216,6 +218,7 @@ const LEGACY_COLUMN_ALTERS: ReadonlyArray<{
   sql: string;
 }> = [
   { table: 'users', column: 'points', sql: `ALTER TABLE users ADD COLUMN points INTEGER NOT NULL DEFAULT 100` },
+  { table: 'users', column: 'gacha_tickets', sql: `ALTER TABLE users ADD COLUMN gacha_tickets INTEGER NOT NULL DEFAULT 0` },
   { table: 'users', column: 'species', sql: `ALTER TABLE users ADD COLUMN species TEXT DEFAULT 'bunny'` },
   { table: 'users', column: 'breed', sql: `ALTER TABLE users ADD COLUMN breed TEXT DEFAULT ''` },
   { table: 'users', column: 'theme_id', sql: `ALTER TABLE users ADD COLUMN theme_id TEXT DEFAULT 'none'` },

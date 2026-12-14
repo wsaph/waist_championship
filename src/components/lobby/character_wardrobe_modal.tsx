@@ -34,11 +34,14 @@ import {
   GACHA_SPIN_COST,
   GACHA_MULTI_COUNT,
   GACHA_MULTI_COST,
+  GACHA_TICKET_COST_SINGLE,
+  GACHA_TICKET_COST_MULTI,
   GACHA_DUPLICATE_REFUND,
   getGachaBannerConfig,
   getGachaBannerForCategory,
   getGachaBannerItems,
   type GachaBannerId,
+  type GachaPaymentMethod,
   type GachaRollResult,
   FREE_DEFAULT_ITEMS,
   type GoalType,
@@ -80,9 +83,14 @@ interface WardrobeModalProps {
   editingPlayerId: number | null;
   currentUserId: number | null;
   userPoints: number;
+  userGachaTickets?: number;
   unlockedItems: string[];
   onUnlockOrEquipItem: (itemId: string) => Promise<void>;
-  onSpinGacha: (count?: 1 | 8, bannerId?: GachaBannerId) => Promise<GachaRollResult[]>;
+  onSpinGacha: (
+    count?: 1 | 8,
+    bannerId?: GachaBannerId,
+    paymentMethod?: GachaPaymentMethod
+  ) => Promise<GachaRollResult[]>;
   initialRightTab?: ShopCategory | 'gacha';
   joinRole: 'competitor' | 'spectator';
   setJoinRole: (r: 'competitor' | 'spectator') => void;
@@ -1023,6 +1031,7 @@ export function WardrobeShopModal({
   editingPlayerId,
   currentUserId,
   userPoints,
+  userGachaTickets = 0,
   unlockedItems,
   onUnlockOrEquipItem,
   onSpinGacha,
@@ -1953,13 +1962,26 @@ export function WardrobeShopModal({
       tick();
     });
 
-  const handleGachaSpinClick = async (count: 1 | 8 = 1) => {
+  const handleGachaSpinClick = async (
+    count: 1 | 8 = 1,
+    paymentMethod: GachaPaymentMethod = 'points'
+  ) => {
     setShopMsg('');
     if (mode === 'create' || !editingPlayerId) {
       setShopMsg('💡 กด "อัญเชิญลงสนามแข่ง" สร้างตัวละครก่อน แล้วกลับมาหมุนGachaได้เลย!');
       return;
     }
     if (gachaSpinning) return;
+    if (paymentMethod === 'ticket') {
+      const neededTickets =
+        count === GACHA_MULTI_COUNT ? GACHA_TICKET_COST_MULTI : GACHA_TICKET_COST_SINGLE;
+      if (userGachaTickets < neededTickets) {
+        setShopMsg(
+          `🎫 ใบสุ่มGachaไม่พอสุ่ม ×${count}! ใช้ ${neededTickets} 🎫 (คุณมี ${userGachaTickets} 🎫)`
+        );
+        return;
+      }
+    }
     gachaSkipRef.current = false;
     setGachaSpinning(true);
     setGachaPullCount(count);
@@ -1969,7 +1991,7 @@ export function WardrobeShopModal({
     playGachaSfx('charge');
     try {
       const [rollResults] = await Promise.all([
-        onSpinGacha(count, selectedGachaBanner),
+        onSpinGacha(count, selectedGachaBanner, paymentMethod),
         waitSkippable(count === 8 ? 1450 : 1150),
       ]);
       if (!rollResults || rollResults.length === 0) {
@@ -2016,12 +2038,13 @@ export function WardrobeShopModal({
         playGachaSfx('rare');
         confetti({ particleCount: 55, spread: 68, origin: { y: 0.55 }, colors: ['#38bdf8', '#bae6fd', '#ffffff'] });
       }
+      const ticketPrefix = paymentMethod === 'ticket' ? '🎫 ใช้ใบสุ่ม ' : '';
       setShopMsg(
         rollResults.length > 1
-          ? `🌟 อัญเชิญ ×${rollResults.length} สำเร็จ!${totalRefund > 0 ? ` (คืนแต้มของซ้ำ +${totalRefund} 💰)` : ''}`
+          ? `${ticketPrefix}🌟 อัญเชิญ ×${rollResults.length} สำเร็จ!${totalRefund > 0 ? ` (คืนแต้มของซ้ำ +${totalRefund} 💰)` : ''}`
           : rollResults[0].isDuplicate
-            ? `🔁 ได้ "${bestWon.icon} ${bestWon.name}" ซ้ำ! คืนแต้ม +${rollResults[0].refundPoints} 💰`
-            : `🎉 ยินดีด้วย! สุ่มได้ "${bestWon.icon} ${bestWon.name}"!`
+            ? `${ticketPrefix}🔁 ได้ "${bestWon.icon} ${bestWon.name}" ซ้ำ! คืนแต้ม +${rollResults[0].refundPoints} 💰`
+            : `${ticketPrefix}🎉 ยินดีด้วย! สุ่มได้ "${bestWon.icon} ${bestWon.name}"!`
       );
     } catch (err: any) {
       setGachaStage(null);
@@ -2122,6 +2145,16 @@ export function WardrobeShopModal({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 ml-auto shrink-0">
+            {(userGachaTickets > 0 || rightCategory === 'gacha') && (
+              <div
+                className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-emerald-500/95 to-teal-700/95 border-2 border-amber-200 text-white shadow-lg flex items-center gap-1 text-xs sm:text-sm font-extrabold"
+                title="ใบสุ่มกาชาฟรี (แชมป์ยอดก้าวสะสมอันดับ 1 ตอน 07:00 น. รับ +1 ใบ/วัน • ใช้ 1 ใบสุ่ม ×1 หรือ 8 ใบสุ่ม ×8 การันตี Epic+)"
+              >
+                <span>🎫</span>
+                <span>{userGachaTickets.toLocaleString()}</span>
+                <span className="hidden sm:inline">ใบ</span>
+              </div>
+            )}
             <div className="rpg-ribbon-header px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl flex items-center gap-1 text-xs sm:text-sm font-extrabold">
               <GoldCoinIcon size={16} />
               <span>{userPoints.toLocaleString()}</span>
@@ -3485,7 +3518,7 @@ export function WardrobeShopModal({
                     <button
                       type="button"
                       disabled={gachaSpinning}
-                      onClick={() => handleGachaSpinClick(1)}
+                      onClick={() => handleGachaSpinClick(1, 'points')}
                       className="py-2 px-2 rounded-xl font-[family-name:var(--font-kanit)] font-extrabold text-xs border-2 border-sky-200 bg-gradient-to-b from-sky-400 to-indigo-600 text-white shadow-[0_3px_0_#000] hover:brightness-110 cursor-pointer transition disabled:opacity-50"
                     >
                       <div>🎰 อัญเชิญ ×1</div>
@@ -3497,7 +3530,7 @@ export function WardrobeShopModal({
                     <button
                       type="button"
                       disabled={gachaSpinning}
-                      onClick={() => handleGachaSpinClick(8)}
+                      onClick={() => handleGachaSpinClick(8, 'points')}
                       className="relative py-2 px-2 rounded-xl font-[family-name:var(--font-kanit)] font-extrabold text-xs border-2 border-yellow-100 bg-gradient-to-r from-amber-400 via-pink-400 to-cyan-300 text-slate-950 shadow-[0_3px_0_#000] hover:brightness-110 cursor-pointer transition disabled:opacity-50"
                     >
                       <span className="absolute -top-2 right-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-extrabold border border-white shadow">
@@ -3509,6 +3542,47 @@ export function WardrobeShopModal({
                         <GoldCoinIcon size={12} />
                       </div>
                     </button>
+                  </div>
+
+                  {/* แผงใช้ใบสุ่มกาชาฟรี (รางวัลแชมป์อันดับ 1 ตอน 07:00 น.) */}
+                  <div className="rounded-xl bg-slate-950/75 border border-emerald-400/55 p-2 space-y-1.5 text-left">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[10.5px] font-extrabold text-emerald-200">
+                        🎫 ใบสุ่มกาชา: <span className="text-amber-300">{userGachaTickets.toLocaleString()} ใบ</span>
+                      </span>
+                      <span className="text-[9.5px] font-bold text-amber-200/90 text-right">
+                        👑 อันดับ 1 ตอน 07:00 น. รับ +1 🎫/วัน
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={gachaSpinning || userGachaTickets < GACHA_TICKET_COST_SINGLE}
+                        onClick={() => handleGachaSpinClick(1, 'ticket')}
+                        className="py-1.5 px-2 rounded-lg font-[family-name:var(--font-kanit)] font-extrabold text-[11px] border-2 border-emerald-200 bg-gradient-to-b from-emerald-400 to-teal-600 text-slate-950 shadow-[0_2px_0_#000] hover:brightness-110 cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed text-center"
+                      >
+                        <div>🎫 ใช้ใบสุ่ม ×1</div>
+                        <div className="text-[9.5px] font-black text-emerald-950">
+                          ใช้ {GACHA_TICKET_COST_SINGLE} ใบฟรี!
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={gachaSpinning || userGachaTickets < GACHA_TICKET_COST_MULTI}
+                        onClick={() => handleGachaSpinClick(8, 'ticket')}
+                        className="relative py-1.5 px-2 rounded-lg font-[family-name:var(--font-kanit)] font-extrabold text-[11px] border-2 border-amber-200 bg-gradient-to-r from-emerald-300 via-amber-300 to-yellow-400 text-slate-950 shadow-[0_2px_0_#000] hover:brightness-110 cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed text-center"
+                      >
+                        <span className="absolute -top-2 right-1 px-1.5 py-0.2 rounded-full bg-emerald-700 text-white text-[8.5px] font-extrabold border border-white shadow">
+                          การันตี Epic+
+                        </span>
+                        <div>🎟️ ใช้ใบสุ่ม ×{GACHA_MULTI_COUNT}</div>
+                        <div className="text-[9.5px] font-black text-slate-900">
+                          {userGachaTickets >= GACHA_TICKET_COST_MULTI
+                            ? `ใช้ ${GACHA_TICKET_COST_MULTI} ใบฟรี!`
+                            : `สะสม ${userGachaTickets}/${GACHA_TICKET_COST_MULTI} ใบ`}
+                        </div>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -4078,9 +4152,14 @@ export function WardrobeShopModal({
 
             {/* Top HUD: Points + Skip Button */}
             <div className="fixed top-4 inset-x-4 z-30 flex items-center justify-between max-w-5xl mx-auto pointer-events-none">
-              <div className="pointer-events-auto px-3 py-1.5 rounded-full bg-slate-950/80 border border-amber-400/70 text-amber-200 text-xs sm:text-sm font-extrabold shadow-lg flex items-center gap-1.5">
-                <GoldCoinIcon size={16} />
-                <span>แต้มคงเหลือ: {userPoints.toLocaleString()}</span>
+              <div className="pointer-events-auto px-3 py-1.5 rounded-full bg-slate-950/80 border border-amber-400/70 text-amber-200 text-xs sm:text-sm font-extrabold shadow-lg flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1">
+                  <GoldCoinIcon size={16} />
+                  <span>แต้มคงเหลือ: {userPoints.toLocaleString()}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <span>🎫 {userGachaTickets.toLocaleString()} ใบ</span>
+                </span>
                 <span className="text-amber-300/70 text-[11px]">
                   (ตู้นี้ {gachaOwnedInBannerCount}/{activeGachaBannerItems.length})
                 </span>
@@ -4396,10 +4475,32 @@ export function WardrobeShopModal({
                     ✓ รับของ &amp; ปิด
                   </button>
 
+                  {userGachaTickets >= GACHA_TICKET_COST_SINGLE && (
+                    <button
+                      type="button"
+                      disabled={gachaSpinning}
+                      onClick={() => handleGachaSpinClick(1, 'ticket')}
+                      className="inline-flex items-center gap-1 px-4 py-2.5 rounded-2xl bg-gradient-to-b from-emerald-400 to-teal-600 text-slate-950 border-2 border-emerald-100 font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <span>🎫 ใช้ใบสุ่มต่อ ×1 ({GACHA_TICKET_COST_SINGLE} ใบ)</span>
+                    </button>
+                  )}
+
+                  {userGachaTickets >= GACHA_TICKET_COST_MULTI && (
+                    <button
+                      type="button"
+                      disabled={gachaSpinning}
+                      onClick={() => handleGachaSpinClick(8, 'ticket')}
+                      className="inline-flex items-center gap-1 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-300 via-amber-300 to-yellow-400 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <span>🎟️ ใช้ใบสุ่มต่อ ×{GACHA_MULTI_COUNT} ({GACHA_TICKET_COST_MULTI} ใบ)</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     disabled={gachaSpinning || userPoints < GACHA_SPIN_COST}
-                    onClick={() => handleGachaSpinClick(1)}
+                    onClick={() => handleGachaSpinClick(1, 'points')}
                     className="inline-flex items-center gap-1 px-5 py-2.5 rounded-2xl bg-gradient-to-b from-sky-400 to-indigo-600 text-white border-2 border-sky-200 font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <span>🎰 สุ่มต่อ ×1 ({GACHA_SPIN_COST.toLocaleString()}</span>
@@ -4410,7 +4511,7 @@ export function WardrobeShopModal({
                   <button
                     type="button"
                     disabled={gachaSpinning || userPoints < GACHA_MULTI_COST}
-                    onClick={() => handleGachaSpinClick(8)}
+                    onClick={() => handleGachaSpinClick(8, 'points')}
                     className="inline-flex items-center gap-1 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 text-slate-950 border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs sm:text-sm cursor-pointer shadow-[0_4px_0_#000] hover:brightness-110 transition disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <span>🌟 สุ่มต่อ ×{GACHA_MULTI_COUNT} ({GACHA_MULTI_COST.toLocaleString()}</span>

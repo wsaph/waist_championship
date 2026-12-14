@@ -816,9 +816,12 @@ export const GACHA_RARITY_RANK: Record<GachaRarity, number> = {
   legendary: 3,
 };
 
+export type GachaPaymentMethod = 'points' | 'ticket';
 export const GACHA_SPIN_COST = 180;
 export const GACHA_MULTI_COUNT = 8;
 export const GACHA_MULTI_COST = 1280;
+export const GACHA_TICKET_COST_SINGLE = 1;
+export const GACHA_TICKET_COST_MULTI = GACHA_MULTI_COUNT;
 export const GACHA_DUPLICATE_REFUND: Record<GachaRarity, number> = {
   rare: 50,
   epic: 90,

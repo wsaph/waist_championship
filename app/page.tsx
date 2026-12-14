@@ -127,6 +127,7 @@ import {
   getGoalTypeMeta,
   resolveBreedOption,
   type GachaBannerId,
+  type GachaPaymentMethod,
   type GenderType,
   type GoalType,
   type ShopCategory,
@@ -339,6 +340,7 @@ interface Player {
   progressPct?: number;
   diffLabel?: string;
   points?: number;
+  gachaTickets?: number;
   checkedInToday?: boolean;
   beachCoinsToday?: number;
   species?: string;
@@ -1502,6 +1504,7 @@ export default function Arena3DPage() {
             p.heightCm,
             p.gender,
             p.points,
+            p.gachaTickets,
             p.checkedInToday,
             p.beachCoinsToday,
             p.species,
@@ -3209,7 +3212,7 @@ export default function Arena3DPage() {
               '👑',
               'โบนัสเจ้าบัลลังก์ประจำเช้านี้!',
               `${payload.actorEmoji || '👑'} ${payload.actorName} ${payload.detail ||
-              'ครองอันดับ 1 ตอน 07:00 น. รับโบนัสล็อกอินตามยอดก้าว! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)'
+              'ครองอันดับ 1 ตอน 07:00 น. รับโบนัสล็อกอิน + ใบสุ่มกาชา 1 🎫! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)'
               }`
             );
           } else if (payload.reason === 'weight_logged') {
@@ -9711,13 +9714,18 @@ export default function Arena3DPage() {
         const data = await res.json();
         if (cancelled) return;
         const earned = Math.max(0, Number(data.earned ?? 0));
+        const gachaTicketsEarned = Math.max(0, Number(data.gachaTicketsEarned ?? 0));
         const stepsAt7Am = Math.max(
           0,
           Number(data.stepsAt7Am ?? data.championStepsAt7Am ?? 0)
         );
         const stepsTxt = `ยอดก้าวตัดรอบ 07:00 น. ${stepsAt7Am.toLocaleString()} ก้าว • `;
         const nextPointsTxt = Number(data.points ?? me.points ?? 0).toLocaleString();
-        if (data.isMorningChampion && earned > 0) {
+        const nextTicketsTxt = Math.max(
+          0,
+          Number(data.gachaTickets ?? me.gachaTickets ?? 0)
+        ).toLocaleString();
+        if (data.isMorningChampion && (earned > 0 || gachaTicketsEarned > 0)) {
           const champColors = ['#facc15', '#fb923c', '#fef08a', '#ffffff'];
           confetti({
             particleCount: 110,
@@ -9734,20 +9742,26 @@ export default function Arena3DPage() {
             });
           }, 340);
           const isTie = Number(data.coChampionCount || 1) > 1;
+          const rewardSummary = [
+            earned > 0 ? `+${earned.toLocaleString()} 💰` : '',
+            gachaTicketsEarned > 0 ? `+${gachaTicketsEarned} 🎫 ใบสุ่มกาชา` : '',
+          ]
+            .filter(Boolean)
+            .join(' & ');
           showToast(
             '👑',
             isTie
-              ? `โบนัสแชมป์ร่วมอันดับ 1 เช้านี้ +${earned.toLocaleString()} 💰!`
-              : `โบนัสครองบัลลังก์อันดับ 1 เช้านี้ +${earned.toLocaleString()} 💰!`,
-            `${stepsTxt}สะสมเป็น ${nextPointsTxt} 💰 แล้ว! (1,000 ก้าว = 1 💰 รีเซ็ต 07:00 น.)`
+              ? `โบนัสแชมป์ร่วมอันดับ 1 เช้านี้ ${rewardSummary}!`
+              : `โบนัสครองบัลลังก์อันดับ 1 เช้านี้ ${rewardSummary}!`,
+            `${stepsTxt}สะสม ${nextPointsTxt} 💰 • ใบสุ่ม ${nextTicketsTxt} 🎫 (ตัดยอด 07:00 น. อันดับ 1 รับ +1 🎫!)`
           );
           broadcastArenaSync('champion_checkin', {
             actorId: me.id,
             actorName: me.name,
             actorEmoji: me.emoji || '👑',
             detail: isTie
-              ? `ครองแชมป์ร่วมอันดับ 1 ตอน 07:00 น. (${stepsAt7Am.toLocaleString()} ก้าว) รับโบนัสล็อกอิน +${earned.toLocaleString()} 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)`
-              : `ครองอันดับ 1 ตอน 07:00 น. (${stepsAt7Am.toLocaleString()} ก้าว) รับโบนัสล็อกอิน +${earned.toLocaleString()} 💰! (พรุ่งนี้รีบเดินแซงชิงมงนะ! 🔥)`,
+              ? `ครองแชมป์ร่วมอันดับ 1 ตอน 07:00 น. (${stepsAt7Am.toLocaleString()} ก้าว) รับโบนัส ${rewardSummary}! (พรุ่งนี้รีบเดินแซงชิงใบสุ่มนะ! 🔥)`
+              : `ครองอันดับ 1 ตอน 07:00 น. (${stepsAt7Am.toLocaleString()} ก้าว) รับโบนัส ${rewardSummary}! (พรุ่งนี้รีบเดินแซงชิงใบสุ่มนะ! 🔥)`,
           });
         } else if (earned > 0) {
           confetti({ particleCount: 75, spread: 70, origin: { y: 0.28 } });
@@ -10394,7 +10408,8 @@ export default function Arena3DPage() {
 
   const handleSpinGacha = async (
     count: 1 | 8 = 1,
-    bannerId: GachaBannerId = DEFAULT_GACHA_BANNER_ID
+    bannerId: GachaBannerId = DEFAULT_GACHA_BANNER_ID,
+    paymentMethod: GachaPaymentMethod = 'points'
   ) => {
     const targetUid = editingPlayerId || currentUserId;
     if (!targetUid) {
@@ -10403,7 +10418,13 @@ export default function Arena3DPage() {
     const res = await sessionFetch('/api/gacha', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: targetUid, count, bannerId }),
+      body: JSON.stringify({
+        userId: targetUid,
+        count,
+        bannerId,
+        paymentMethod,
+        useTicket: paymentMethod === 'ticket',
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -10416,13 +10437,14 @@ export default function Arena3DPage() {
           ? [{ item: data.wonItem, isDuplicate: false, refundPoints: 0 }]
           : [];
     const bannerMeta = getGachaBannerConfig(bannerId);
+    const ticketTag = paymentMethod === 'ticket' ? ' (ใช้ใบสุ่ม 🎫)' : '';
     await fetchArenaData({ force: true });
     broadcastArenaSync('shop_updated', {
       actorId: targetUid,
       detail:
         results.length > 1
-          ? `${bannerMeta.icon} อัญเชิญ${bannerMeta.name} ×${results.length} ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''} และอีก ${results.length - 1} ชิ้น!`
-          : `${bannerMeta.icon} สุ่ม${bannerMeta.name}ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''}!`,
+          ? `${bannerMeta.icon} อัญเชิญ${bannerMeta.name} ×${results.length}${ticketTag} ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''} และอีก ${results.length - 1} ชิ้น!`
+          : `${bannerMeta.icon} สุ่ม${bannerMeta.name}${ticketTag} ได้ ${data.wonItem?.icon || ''} ${data.wonItem?.name || ''}!`,
     });
     return results;
   };
@@ -11004,7 +11026,7 @@ export default function Arena3DPage() {
                 )}
               </div>
               <p className="hidden xl:block text-[10px] font-semibold text-amber-100/80 leading-tight mt-0.5 truncate">
-                สะสมก้าวเดินรับเหรียญล็อกอินรายวัน (1,000 ก้าว = 1 <GoldCoinIcon size={12} />) แลกเสื้อผ้า สัตว์ขี่ &amp; สร้างบ้าน 3D!
+                สะสมก้าวเดินรับเหรียญรายวัน (1,000 ก้าว = 1 <GoldCoinIcon size={12} />) • อันดับ 1 ตอน 07:00 น. รับใบสุ่มกาชา +1 🎫!
               </p>
             </div>
           </div>
@@ -11055,10 +11077,15 @@ export default function Arena3DPage() {
                   type="button"
                   onClick={() => openWardrobeModal(currentUserProfile, 'gacha')}
                   className="hidden lg:flex neo-btn bg-gradient-to-r from-fuchsia-600 via-amber-400 to-cyan-400 text-black border-2 border-white font-[family-name:var(--font-kanit)] font-extrabold text-xs lg:text-sm px-2.5 xl:px-3 py-1.5 rounded-xl items-center gap-1 cursor-pointer shadow-[0_3px_0_#000] whitespace-nowrap shrink-0"
-                  title="เปิดตู้สุ่มGachaลุ้นชุด สัตว์ขี่ และออร่าลิมิเต็ด!"
+                  title="เปิดตู้สุ่มGachaลุ้นชุด สัตว์ขี่ และออร่าลิมิเต็ด! (อันดับ 1 ตอน 07:00 น. รับใบสุ่ม +1 🎫)"
                 >
                   <span>🎰</span>
                   <span>Gacha</span>
+                  {(currentUserProfile.gachaTickets ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] bg-slate-950/85 text-amber-300 px-1.5 py-0.5 rounded-full border border-amber-300 font-extrabold">
+                      🎫 {currentUserProfile.gachaTickets}
+                    </span>
+                  )}
                 </button>
 
                 {/* Main Action 2: 👤 ชื่อ + GP (iPad md+ & Desktop) */}
@@ -11245,6 +11272,11 @@ export default function Arena3DPage() {
                     >
                       <span>🎰</span>
                       <span>Gacha</span>
+                      {(currentUserProfile.gachaTickets ?? 0) > 0 && (
+                        <span className="text-[10px] bg-slate-950/85 text-amber-300 px-1.5 py-0.2 rounded-full border border-amber-300">
+                          🎫{currentUserProfile.gachaTickets}
+                        </span>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -12348,6 +12380,9 @@ export default function Arena3DPage() {
         userPoints={
           players.find((pl) => pl.id === (editingPlayerId || currentUserId))?.points ?? 100
         }
+        userGachaTickets={
+          players.find((pl) => pl.id === (editingPlayerId || currentUserId))?.gachaTickets ?? 0
+        }
         unlockedItems={
           players.find((pl) => pl.id === (editingPlayerId || currentUserId))?.unlockedItems ?? []
         }
@@ -12856,8 +12891,13 @@ export default function Arena3DPage() {
                 <button
                   type="button"
                   onClick={() => openWardrobeModal(currentUser, 'gacha')}
-                  className="bg-gradient-to-r from-fuchsia-600 via-amber-400 to-cyan-400 text-black border-2 border-white rounded-xl py-2 px-1.5 flex flex-col items-center justify-center gap-0.5 cursor-pointer shadow"
+                  className="relative bg-gradient-to-r from-fuchsia-600 via-amber-400 to-cyan-400 text-black border-2 border-white rounded-xl py-2 px-1.5 flex flex-col items-center justify-center gap-0.5 cursor-pointer shadow"
                 >
+                  {(currentUser.gachaTickets ?? 0) > 0 && (
+                    <span className="absolute -top-1.5 -right-1 px-1.5 py-0.2 rounded-full bg-slate-950 text-amber-300 border border-amber-300 text-[9px] font-extrabold shadow">
+                      🎫{currentUser.gachaTickets}
+                    </span>
+                  )}
                   <span className="text-base leading-none">🎰</span>
                   <span className="text-[10.5px] font-extrabold leading-none">Gacha</span>
                 </button>

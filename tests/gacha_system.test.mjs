@@ -39,6 +39,9 @@ const {
   executeGachaRolls,
 } = await import('@/lib/rpg_catalog');
 const { POST: postGacha } = await import('@/app/api/gacha/route');
+const { POST: postRewards } = await import('@/app/api/rewards/route');
+const { GET: getWeights } = await import('@/app/api/weights/route');
+const { ensureCurrentMonthlySeason } = await import('@/lib/monthly_season');
 const { buildMountMesh, animateMountFrame } = await import('@/engine/entities/mount_entity');
 const { buildPetMesh } = await import('@/engine/entities/character_entity');
 
@@ -274,4 +277,161 @@ test('WebGL lifecycle guard: WardrobeShopModal reuses a single WebGLRenderer per
   assert.match(pageSrc, /addEventListener\('webglcontextlost'/);
   assert.match(pageSrc, /addEventListener\('webglcontextrestored'/);
   assert.match(pageSrc, /renderer\.forceContextLoss\(\)/);
+});
+
+test('End-to-end daily 07:00 AM champion earns +1 gacha ticket, GET /api/weights exposes it, and POST /api/gacha supports x1 and x8 ticket rolls', async () => {
+  const activeSeason = await ensureCurrentMonthlySeason(turso);
+  const champToken = 'tok-daily-champ';
+  const runnerToken = 'tok-daily-runner';
+
+  const champIns = await turso.execute({
+    sql: `INSERT INTO users (name, points, gacha_tickets, active_session_token) VALUES (?, ?, ?, ?)`,
+    args: ['champ_07am', 100, 0, champToken],
+  });
+  const runnerIns = await turso.execute({
+    sql: `INSERT INTO users (name, points, gacha_tickets, active_session_token) VALUES (?, ?, ?, ?)`,
+    args: ['runner_07am', 100, 0, runnerToken],
+  });
+  const champId = Number(champIns.lastInsertRowid);
+  const runnerId = Number(runnerIns.lastInsertRowid);
+
+  // Give champ 50,000 cumulative monthly steps before 07:00 AM; runner had 45,000 at 07:00 AM and +8,000 today (53,000 total now)
+  await turso.execute({
+    sql: `INSERT INTO season_entries (season_id, user_id, step_count) VALUES (?, ?, ?), (?, ?, ?)`,
+    args: [activeSeason.id, champId, 50000, activeSeason.id, runnerId, 53000],
+  });
+  await turso.execute({
+    sql: `INSERT INTO step_logs (season_id, user_id, steps_added, total_steps, logged_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+    args: [activeSeason.id, runnerId, 8000, 53000],
+  });
+
+  // 1. Champion daily check-in -> earns 50 coins + 1 gacha ticket
+  const champCheckinRes = await postRewards(
+    new Request('http://localhost/api/rewards', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': champToken },
+      body: JSON.stringify({ userId: champId, type: 'daily_checkin' }),
+    })
+  );
+  assert.equal(champCheckinRes.status, 200);
+  const champCheckinData = await champCheckinRes.json();
+  assert.equal(champCheckinData.isMorningChampion, true);
+  assert.equal(champCheckinData.earned, 50);
+  assert.equal(champCheckinData.gachaTicketsEarned, 1);
+  assert.equal(champCheckinData.gachaTickets, 1);
+  assert.equal(champCheckinData.points, 150);
+
+  // Duplicate check-in on the same day must be rejected without awarding a second ticket
+  const dupCheckinRes = await postRewards(
+    new Request('http://localhost/api/rewards', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': champToken },
+      body: JSON.stringify({ userId: champId, type: 'daily_checkin' }),
+    })
+  );
+  assert.equal(dupCheckinRes.status, 400);
+
+  // 2. Runner-up (who overtook after 07:00 AM) gets coins for 45,000 steps (45) and 0 gacha tickets
+  const runnerCheckinRes = await postRewards(
+    new Request('http://localhost/api/rewards', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': runnerToken },
+      body: JSON.stringify({ userId: runnerId, type: 'daily_checkin' }),
+    })
+  );
+  assert.equal(runnerCheckinRes.status, 200);
+  const runnerCheckinData = await runnerCheckinRes.json();
+  assert.equal(runnerCheckinData.isMorningChampion, false);
+  assert.equal(runnerCheckinData.earned, 45);
+  assert.equal(runnerCheckinData.gachaTicketsEarned, 0);
+  assert.equal(runnerCheckinData.gachaTickets, 0);
+
+  // 3. GET /api/weights exposes gachaTickets accurately
+  const weightsRes = await getWeights(
+    new Request(`http://localhost/api/weights?viewerId=${champId}`, {
+      headers: { 'x-session-token': champToken },
+    })
+  );
+  assert.equal(weightsRes.status, 200);
+  const weightsData = await weightsRes.json();
+  const champRow = weightsData.participants.find((p) => p.id === champId);
+  const runnerRow = weightsData.participants.find((p) => p.id === runnerId);
+  assert.equal(champRow?.gachaTickets, 1);
+  assert.equal(runnerRow?.gachaTickets, 0);
+
+  const makeGachaReq = (userId, token, body) =>
+    new Request('http://localhost/api/gacha', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': token },
+      body: JSON.stringify({ userId, ...body }),
+    });
+
+  // 4. Invalid paymentMethod -> 400
+  const invalidPayRes = await postGacha(
+    makeGachaReq(champId, champToken, { count: 1, bannerId: 'fashion', paymentMethod: 'gold_bar' })
+  );
+  assert.equal(invalidPayRes.status, 400);
+
+  // 5. Champion spends 1 ticket for x1 roll (points NOT deducted, even with only 150 < 180 points!)
+  const ticketSingleRes = await postGacha(
+    makeGachaReq(champId, champToken, { count: 1, bannerId: 'fashion', paymentMethod: 'ticket' })
+  );
+  assert.equal(ticketSingleRes.status, 200);
+  const ticketSingleData = await ticketSingleRes.json();
+  assert.equal(ticketSingleData.paymentMethod, 'ticket');
+  assert.equal(ticketSingleData.spentPoints, 0);
+  assert.equal(ticketSingleData.spentTickets, 1);
+  assert.equal(ticketSingleData.gachaTickets, 0);
+  assert.equal(ticketSingleData.points, 150 + ticketSingleData.totalRefund);
+  assert.equal(ticketSingleData.results.length, 1);
+
+  // 6. Spending a ticket with 0 left -> 400
+  const noTicketRes = await postGacha(
+    makeGachaReq(champId, champToken, { count: 1, bannerId: 'fashion', paymentMethod: 'ticket' })
+  );
+  assert.equal(noTicketRes.status, 400);
+
+  // 7. Accumulate 7 tickets -> x8 ticket roll must be rejected (requires 8)
+  await turso.execute({
+    sql: `UPDATE users SET gacha_tickets = 7, points = 50 WHERE id = ?`,
+    args: [champId],
+  });
+  const sevenTicketMultiRes = await postGacha(
+    makeGachaReq(champId, champToken, { count: 8, bannerId: 'companion', paymentMethod: 'ticket' })
+  );
+  assert.equal(sevenTicketMultiRes.status, 400);
+
+  // 8. Accumulate 9 tickets -> x8 ticket roll succeeds with Epic+ guarantee, leaves 1 ticket, keeps points + duplicate refund
+  await turso.execute({
+    sql: `UPDATE users SET gacha_tickets = 9, points = 50 WHERE id = ?`,
+    args: [champId],
+  });
+  const nineTicketMultiRes = await postGacha(
+    makeGachaReq(champId, champToken, { count: 8, bannerId: 'companion', paymentMethod: 'ticket' })
+  );
+  assert.equal(nineTicketMultiRes.status, 200);
+  const nineTicketMultiData = await nineTicketMultiRes.json();
+  assert.equal(nineTicketMultiData.paymentMethod, 'ticket');
+  assert.equal(nineTicketMultiData.spentPoints, 0);
+  assert.equal(nineTicketMultiData.spentTickets, 8);
+  assert.equal(nineTicketMultiData.gachaTickets, 1);
+  assert.equal(nineTicketMultiData.points, 50 + nineTicketMultiData.totalRefund);
+  assert.equal(nineTicketMultiData.results.length, 8);
+  assert.ok(
+    nineTicketMultiData.results.some(
+      (r) => r.item.rarity === 'epic' || r.item.rarity === 'legendary'
+    ),
+    'x8 ticket roll must guarantee at least 1 Epic+ item'
+  );
+  for (const r of nineTicketMultiData.results) {
+    assert.ok(r.item.category === 'mount' || r.item.category === 'pet');
+  }
+
+  // Verify DB persisted final balances accurately
+  const dbCheck = await turso.execute({
+    sql: `SELECT points, gacha_tickets FROM users WHERE id = ?`,
+    args: [champId],
+  });
+  assert.equal(Number(dbCheck.rows[0].gacha_tickets), 1);
+  assert.equal(Number(dbCheck.rows[0].points), 50 + nineTicketMultiData.totalRefund);
 });

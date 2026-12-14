@@ -101,10 +101,19 @@ export async function POST(req: Request) {
       const updRes = await turso.execute({
         sql: `
           UPDATE users
-          SET points = points + ?, last_checkin_date = ?
+          SET
+            points = points + ?,
+            gacha_tickets = COALESCE(gacha_tickets, 0) + ?,
+            last_checkin_date = ?
           WHERE id = ? AND COALESCE(last_checkin_date, '') != ?
         `,
-        args: [rewardMeta.earned, todayKey, uid, todayKey],
+        args: [
+          rewardMeta.earned,
+          rewardMeta.gachaTicketsEarned,
+          todayKey,
+          uid,
+          todayKey,
+        ],
       });
 
       if (Number(updRes.rowsAffected ?? 0) === 0) {
@@ -115,16 +124,25 @@ export async function POST(req: Request) {
       }
 
       const latestUserRes = await turso.execute({
-        sql: 'SELECT points FROM users WHERE id = ? LIMIT 1',
+        sql: 'SELECT points, COALESCE(gacha_tickets, 0) AS gacha_tickets FROM users WHERE id = ? LIMIT 1',
         args: [uid],
       });
       const nextPoints = Number(
         latestUserRes.rows[0]?.points ?? currentPoints + rewardMeta.earned
       );
+      const nextGachaTickets = Math.max(
+        0,
+        Number(
+          latestUserRes.rows[0]?.gacha_tickets ??
+            Number(user.gacha_tickets ?? 0) + rewardMeta.gachaTicketsEarned
+        )
+      );
 
       return NextResponse.json({
         success: true,
         earned: rewardMeta.earned,
+        gachaTicketsEarned: rewardMeta.gachaTicketsEarned,
+        gachaTickets: nextGachaTickets,
         stepsAt7Am: rewardMeta.stepsAt7Am,
         points: nextPoints,
         checkedInToday: true,
