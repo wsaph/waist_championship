@@ -188,16 +188,16 @@ export async function dropSpecialCatCoinAtomic(
   const nowMs = params.nowMs ?? Date.now();
   const amount = SPECIAL_CAT_COIN_AMOUNT;
 
-  // Check active count & anti-spam cooldown for this owner
+  // Check active count & anti-spam cooldown for this owner (even if previous coin was claimed immediately)
   const statsRes = await client.execute({
     sql: `
       SELECT
-        COUNT(*) AS active_count,
+        COALESCE(SUM(CASE WHEN claimed_by IS NULL AND expires_at > ? THEN 1 ELSE 0 END), 0) AS active_count,
         COALESCE(MAX(created_at), 0) AS last_created_at
       FROM special_cat_coins
-      WHERE owner_user_id = ? AND claimed_by IS NULL AND expires_at > ?
+      WHERE owner_user_id = ?
     `,
-    args: [params.ownerUserId, nowMs],
+    args: [nowMs, params.ownerUserId],
   });
   const activeCount = Number(statsRes.rows[0]?.active_count ?? 0);
   const lastCreatedAt = Number(statsRes.rows[0]?.last_created_at ?? 0);

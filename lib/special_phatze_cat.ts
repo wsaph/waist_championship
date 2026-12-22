@@ -20,9 +20,12 @@ export const PHATZE_CAT_COIN_DROP_EVENT = 'phatze_cat_coin_drop';
 export const PHATZE_CAT_COIN_CLAIMED_EVENT = 'phatze_cat_coin_claimed';
 
 export const SPECIAL_CAT_COIN_AMOUNT = 1;
-export const SPECIAL_CAT_COIN_COOLDOWN_MS = 1800;
-export const SPECIAL_CAT_COIN_MAX_ACTIVE = 12;
+export const SPECIAL_CAT_COIN_COOLDOWN_MS = 4500;
+export const SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS = 8000;
+export const SPECIAL_CAT_COIN_WALK_MAX_INTERVAL_MS = 14000;
+export const SPECIAL_CAT_COIN_MAX_ACTIVE = 100;
 export const SPECIAL_CAT_COIN_TTL_MS = 10 * 60 * 1000;
+export const SPECIAL_CAT_GUARD_PRANK_COOLDOWN_MS = 24_000;
 
 export const DEFAULT_PHATZE_CAT_PUPPET_KEY = 'meow24';
 
@@ -145,6 +148,48 @@ export const COIN_SABOTAGE_ACTIVITY_COPY: Record<
   },
 };
 
+export type SpecialCatProvokeStyle =
+  | 'rear_up'
+  | 'taunt_bounce'
+  | 'snob_butt'
+  | 'orbit_circle';
+
+export interface SpecialCatProvokeScenario {
+  id: string;
+  style: SpecialCatProvokeStyle;
+  line: string;
+}
+
+export const PHATZE_PEER_PROVOKE_SCENARIOS: readonly SpecialCatProvokeScenario[] = [
+  // 1-5: สายท้าตี / ขู่ฟ่อ (ยืน 2 ขา + เส้นเลือดปูด)
+  { id: 'belly_challenge', style: 'rear_up', line: 'มองพุงหาเรื่องเหรอ?! แบร่! เข้ามาดิ๊ 😜🥊' },
+  { id: 'pink_paw_slap', style: 'rear_up', line: 'เข้ามาดิ๊ กลัวที่ไหน! โดนอุ้งเท้าชมพูแน่ 🐾💢' },
+  { id: 'belly_slap_duel', style: 'rear_up', line: 'มองหน้าแบบนี้ อยากโดนตบพุงเหรอ?! 🥊🐱' },
+  { id: 'arm_wrestle', style: 'rear_up', line: 'แน่จริงมางัดข้อกับแมวสามสีดิ๊ ขาสั้นก็ชนะได้! 💪🐾' },
+  { id: 'chonky_charge', style: 'rear_up', line: 'จ้องนานไปแล้วนะ! เดี๋ยวพุ่งเอาพุงกระแทกเลยนิ! 💥🐱' },
+
+  // 6-10: สายยั่วของกิน / ล่มแผนลดเอว (กระโดดเด้งๆ ยั่วกวนๆ)
+  { id: 'shabu_tempt', style: 'taunt_bounce', line: 'เอวแค่นี้ยังจะเดินอีกเหรอ ไปกินชาบูไป๊! 🍲' },
+  { id: 'boba_tempt', style: 'taunt_bounce', line: 'เดินเหนื่อยแล้วมั้ง แวะสั่งชานมไข่มุกหวานร้อยเถอะ! 🧋😜' },
+  { id: 'mookata_tempt', style: 'taunt_bounce', line: 'คืนนี้หมูกระทะไหมล่ะ? น้ำจิ้มเด็ดรออยู่นะทาส! 🥓🔥' },
+  { id: 'fried_chicken_tempt', style: 'taunt_bounce', line: 'ลดเอวทำไมให้เหนื่อย กินไก่ทอดชีสยืดดีกว่าเยอะ! 🍗🧀' },
+  { id: 'mango_rice_tempt', style: 'taunt_bounce', line: 'ข้าวเหนียวมะม่วงราดกะทิฉ่ำๆ กำลังเรียกหาอยู่นะ! 🥭🍚' },
+
+  // 11-15: สายเชิดหยิ่ง / ดารา (หันก้นส่ายตูดใส่เพื่อน)
+  { id: 'celebrity_lane', style: 'snob_butt', line: 'หลบทางหน่อยซิ ยืนเกะกะทางเดินดาราสามสี! 🍑✨' },
+  { id: 'rare_flex', style: 'snob_butt', line: 'สัตว์เลี้ยงธรรมดาอย่ามาเทียบ ของแรร์ต้องหันก้นให้ดู! 🍑👑' },
+  { id: 'mackerel_tribute', style: 'snob_butt', line: 'ไม่มีปลาทูมาถวาย ก็เชิญคุยกับตูดเราไปก่อนนะ! 🐟🍑' },
+  { id: 'jealous_chonky', style: 'snob_butt', line: 'อิจฉาความอ้วนกลมระดับตำนานอ่ะดิ๊ แบร่! 🍑😜' },
+  { id: 'no_autograph', style: 'snob_butt', line: 'วันนี้ไม่รับแจกลายเซ็นจ้า ชมแต่พวงหางไปละกัน! 🌸🍑' },
+
+  // 16-20: สายป่วนประชิด (วิ่งวนรอบตัวเพื่อน 1-2 รอบแล้วเบรกหันตูดใส่)
+  { id: 'orbit_block', style: 'orbit_circle', line: 'วิ่งวนดักหน้าเลย! ดูซิจะเดินหนีแมวอ้วนพ้นไหม 🌀🐱' },
+  { id: 'slower_than_cat', style: 'orbit_circle', line: 'เดินช้ากว่าแมวขาสั้นอีกนะเนี่ย วนรอบให้ดูเลยเอ้า! 💨😜' },
+  { id: 'ruin_step_count', style: 'orbit_circle', line: 'แกล้งนับก้าวให้ผิด! หนึ่ง สอง ห้า แปด เอาใหม่เลย! 🔢🐾' },
+  { id: 'island_boss_cut', style: 'orbit_circle', line: 'ปาดหน้าหนึ่งที! เกาะนี้แมวสามสีเป็นเจ้าถิ่นนะรู้ยัง 🏁🐱' },
+  { id: 'orbit_butt_finish', style: 'orbit_circle', line: 'วนรอบเสร็จแถมส่ายตูดปิดท้ายให้ 1 ที แบร่!! 🌀🍑' },
+] as const;
+
 export const PHATZE_CAT_LINES = {
   swagger: [
     'เดินช้าๆ หน่อยทาส ขาสั้นตามไม่ทัน!! 😤',
@@ -158,12 +203,12 @@ export const PHATZE_CAT_LINES = {
     'เดินเร็วไปไหน พุงมันหนักนะรู้มั้ย!! 🐱💢',
     'หนีไม่พ้นหรอกทาส วาร์ปมาดักหน้าเลย! 💨😜',
   ],
-  provoke: [
-    'มองพุงหาเรื่องเหรอ?! แบร่! เข้ามาดิ๊ 😜🥊',
-    'เอวแค่นี้ยังจะเดินอีกเหรอ ไปกินชาบูไป๊! 🍲',
-    'เข้ามาดิ๊ กลัวที่ไหน! โดนอุ้งเท้าชมพูแน่ 🐾💢',
-    'พี่ยาม หลบไปดิ๊ ยืนเกะกะทางเดินดารา! 😤',
-    'มองหน้าแบบนี้ อยากโดนตบพุงเหรอ?! 🥊🐱',
+  provoke: PHATZE_PEER_PROVOKE_SCENARIOS.map((s) => s.line),
+  guardPrank: [
+    'พี่ยาม หลบไปดิ๊ ยืนเกะกะทางเดินดารา! 🥊🐱',
+    'แกล้งพี่ยามฟรีไม่ต้องเสียเหรียญ แบร่!! 😜💥',
+    'พี่ยามเผลอแล้ว! แมวสามสีจัดให้ชุดใหญ่! 🐾🔥',
+    'ดาราสามสีจะผ่าน พี่ยามรับของฝากไปเลย! 🌸💣',
   ],
   trackRefuse: [
     'ไม่เข้าลู่ว้อย เหนื่อย! นอนอืดดูทาสวิ่งละกัน 🛋️',
@@ -252,6 +297,24 @@ export function pickRandomLine(lines: readonly string[], seed?: number): string 
     return lines[Math.abs(Math.floor(seed)) % lines.length];
   }
   return lines[Math.floor(Math.random() * lines.length)];
+}
+
+export function pickRandomProvokeScenario(
+  rng: () => number = Math.random,
+  excludeId?: string
+): SpecialCatProvokeScenario {
+  const pool =
+    excludeId && PHATZE_PEER_PROVOKE_SCENARIOS.length > 1
+      ? PHATZE_PEER_PROVOKE_SCENARIOS.filter((s) => s.id !== excludeId)
+      : PHATZE_PEER_PROVOKE_SCENARIOS;
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * pool.length);
+  return pool[idx] ?? PHATZE_PEER_PROVOKE_SCENARIOS[0];
+}
+
+export function rollNextSpecialCatWalkCoinIntervalMs(rng: () => number = Math.random): number {
+  const span = SPECIAL_CAT_COIN_WALK_MAX_INTERVAL_MS - SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS;
+  const clamped = Math.max(0, Math.min(1, rng()));
+  return Math.round(SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS + clamped * span);
 }
 
 export function normalizePlayerNameForMatch(name?: string | null): string {
