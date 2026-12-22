@@ -115,7 +115,9 @@ import {
   PHATZE_CAT_COIN_CLAIMED_EVENT,
   PHATZE_CAT_COIN_DROP_EVENT,
   PHATZE_CAT_REALTIME_EVENT,
+  PHATZE_CAT_SPEECH_ACK_EVENT,
   SPECIAL_CAT_COIN_COOLDOWN_MS,
+  isOwnerPrankAction,
   isPhatzeSpecialCatWindowActive,
   resolvePhatzeSpecialCatOwner,
   sanitizeSpecialCatPuppetState,
@@ -131,6 +133,10 @@ import {
   type SpecialCatCoinsController,
 } from '@/engine/entities/phatze_chaotic_cat_entity';
 import { PhatzeCatSabotageModal } from '@/src/components/hud/phatze_cat_sabotage_modal';
+import {
+  PhatzeCatPrankOverlay,
+  type ActiveOwnerPrankState,
+} from '@/src/components/hud/phatze_cat_prank_overlay';
 import {
   DEFAULT_ISLAND_BGM_TRACK,
   playOnsenBellSfx,
@@ -672,6 +678,15 @@ export default function Arena3DPage() {
     useState<CoinSabotageActivity | null>(null);
   const pendingSabotageActionRef = useRef<(() => void) | null>(null);
   const sabotageGraceUntilRef = useRef<Partial<Record<CoinSabotageActivity, number>>>({});
+  const [activeOwnerPrank, setActiveOwnerPrank] = useState<ActiveOwnerPrankState | null>(null);
+  const activeOwnerPrankRef = useRef<ActiveOwnerPrankState | null>(null);
+  activeOwnerPrankRef.current = activeOwnerPrank;
+  const lastHandledPrankUntilRef = useRef<number>(0);
+  const lastAckedSpeechIdRef = useRef<number>(0);
+  const hijackCamSavedRef = useRef<{
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+  } | null>(null);
   const [isNearOcean, setIsNearOcean] = useState(false);
   const islandBoundsRef = useRef<{ centerX: number; centerZ: number; w: number; d: number }>({
     centerX: 9.0,
@@ -1721,6 +1736,66 @@ export default function Arena3DPage() {
     return () => clearInterval(timer);
   }, []);
 
+  const applyIncomingSpecialCatState = useCallback(
+    (rawState: unknown) => {
+      const clean = sanitizeSpecialCatPuppetState(rawState);
+      const now = Date.now();
+      specialCatStateRef.current = clean;
+      setSpecialCatState(clean);
+      phatzeCatCtrlRef.current?.applyPuppetCommand(clean, now);
+
+      const ownerId = specialCatActiveOwnerIdRef.current;
+      const viewerId = currentUserIdRef.current;
+      const viewerIsOwner = Boolean(viewerId && ownerId && viewerId === ownerId);
+
+      // Broadcast lightweight read-receipt ACK back to /cat-puppet so the typer knows the cat spoke on the island
+      if (
+        phatzeCatCtrlRef.current &&
+        ownerId !== null &&
+        clean.speechId > lastAckedSpeechIdRef.current &&
+        clean.speechText &&
+        clean.speechExpiresAt > now
+      ) {
+        lastAckedSpeechIdRef.current = clean.speechId;
+        broadcastRealtimeEvent(PHATZE_CAT_SPEECH_ACK_EVENT, {
+          speechId: clean.speechId,
+          viewerIsOwner,
+          ackAt: now,
+        });
+      }
+
+      // Trigger owner-only disruption prank effects (skip while inside a mini-game)
+      if (!viewerIsOwner) return;
+      if (clean.forcedAction === 'return' || clean.forcedAction === 'vanish') {
+        activeOwnerPrankRef.current = null;
+        setActiveOwnerPrank(null);
+        return;
+      }
+      if (
+        !isAnyGameOpenRef.current &&
+        isOwnerPrankAction(clean.forcedAction) &&
+        clean.forcedActionUntil > now &&
+        clean.forcedActionUntil !== lastHandledPrankUntilRef.current
+      ) {
+        lastHandledPrankUntilRef.current = clean.forcedActionUntil;
+        const nextPrank: ActiveOwnerPrankState = {
+          action: clean.forcedAction,
+          untilMs: clean.forcedActionUntil,
+          nonce: clean.forcedActionUntil,
+        };
+        activeOwnerPrankRef.current = nextPrank;
+        setActiveOwnerPrank(nextPrank);
+        if (clean.forcedAction === 'paw_screen') {
+          setShakeScreen(true);
+          setTimeout(() => setShakeScreen(false), 320);
+        }
+      }
+    },
+    [broadcastRealtimeEvent]
+  );
+  const applyIncomingSpecialCatStateRef = useRef(applyIncomingSpecialCatState);
+  applyIncomingSpecialCatStateRef.current = applyIncomingSpecialCatState;
+
   // Initial fetch + lightweight fallback poll for `/api/special-cat` (instant delivery also runs via Supabase Realtime)
   useEffect(() => {
     let cancelled = false;
@@ -1734,10 +1809,7 @@ export default function Arena3DPage() {
         if (res.ok && !cancelled) {
           const data = await res.json();
           if (!cancelled && data?.state) {
-            const clean = sanitizeSpecialCatPuppetState(data.state);
-            specialCatStateRef.current = clean;
-            setSpecialCatState(clean);
-            phatzeCatCtrlRef.current?.applyPuppetCommand(clean);
+            applyIncomingSpecialCatStateRef.current(data.state);
           }
         }
         if (coinsRes.ok && !cancelled) {
@@ -3744,10 +3816,7 @@ export default function Arena3DPage() {
         setContractBoardSyncVersion((v) => v + 1);
       } else if (event === PHATZE_CAT_REALTIME_EVENT) {
         if (payload && typeof payload === 'object' && payload.state) {
-          const clean = sanitizeSpecialCatPuppetState(payload.state);
-          specialCatStateRef.current = clean;
-          setSpecialCatState(clean);
-          phatzeCatCtrlRef.current?.applyPuppetCommand(clean);
+          applyIncomingSpecialCatStateRef.current(payload.state);
         }
       } else if (event === PHATZE_CAT_COIN_DROP_EVENT) {
         const dropped = payload?.coin as SpecialCatDroppedCoin | undefined;
@@ -8199,18 +8268,44 @@ export default function Arena3DPage() {
             plumbobMesh.rotation.y = elapsed * 2.4;
           }
           if (!soakEntry && activeWalkerId === c.id) {
-            const { right: inputRight, forward: inputForward } =
-              globalInputManager.getCombinedMoveAxes();
+            const rawAxes = globalInputManager.getCombinedMoveAxes();
+            let inputRight = rawAxes.right;
+            let inputForward = rawAxes.forward;
             const isSprintHeld = globalInputManager.isActionHeld('sprint');
             let dx = 0;
             let dz = 0;
             let isWalking = false;
 
+            const ownerPrankNow = activeOwnerPrankRef.current;
+            const isOwnerPrankLive =
+              Boolean(ownerPrankNow) &&
+              Date.now() < (ownerPrankNow?.untilMs ?? 0) &&
+              c.id === specialCatActiveOwnerIdRef.current &&
+              !isAnyGameOpenRef.current;
+            const isLeashPulling = isOwnerPrankLive && ownerPrankNow?.action === 'leash_pull';
+            const isTripReversed = isOwnerPrankLive && ownerPrankNow?.action === 'trip_walk';
+
+            if (isTripReversed) {
+              inputRight = -inputRight;
+              inputForward = -inputForward;
+            }
+
             const hasAxisMove = Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04;
             if (!hasAxisMove) {
               wasAxisWalkingForCatCoin = false;
             }
-            if (hasAxisMove) {
+            if (isLeashPulling) {
+              walkTargetRef.current = null;
+              const catWorldPos = phatzeCatController.getWorldPosition();
+              const toCatX = catWorldPos.x - c.rootGroup.position.x;
+              const toCatZ = catWorldPos.z - c.rootGroup.position.z;
+              const distToCat = Math.hypot(toCatX, toCatZ);
+              if (distToCat > 1.75) {
+                dx = toCatX / distToCat;
+                dz = toCatZ / distToCat;
+                isWalking = true;
+              }
+            } else if (hasAxisMove) {
               if (!wasAxisWalkingForCatCoin) {
                 wasAxisWalkingForCatCoin = true;
                 triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
@@ -8249,8 +8344,8 @@ export default function Arena3DPage() {
                 const toTargetZ = steer.z - c.rootGroup.position.z;
                 const dist = Math.hypot(toTargetX, toTargetZ);
                 if (dist > 0.05) {
-                  dx = toTargetX / dist;
-                  dz = toTargetZ / dist;
+                  dx = (toTargetX / dist) * (isTripReversed ? -1 : 1);
+                  dz = (toTargetZ / dist) * (isTripReversed ? -1 : 1);
                   isWalking = true;
                 }
               } else {
@@ -8259,7 +8354,7 @@ export default function Arena3DPage() {
             }
 
             if (isWalking) {
-              const speed = isSprintHeld ? 0.23 : 0.16;
+              const speed = isLeashPulling ? 0.2 : isSprintHeld ? 0.23 : 0.16;
               const walkStep = resolveWalkStep({
                 fromX: c.rootGroup.position.x,
                 fromZ: c.rootGroup.position.z,
@@ -9515,37 +9610,68 @@ export default function Arena3DPage() {
           });
         }
 
-        if (cameraController.getMode() === 'overview') {
-          if (cameraController.hasActiveOverviewGoal()) {
-            cameraController.update(delta);
-            controls.target.set(overviewCenterX, overviewTargetY, 0);
+        const activeCamPrank = activeOwnerPrankRef.current;
+        const isHijackCamLive =
+          Boolean(activeCamPrank) &&
+          activeCamPrank?.action === 'hijack_cam' &&
+          Date.now() < (activeCamPrank?.untilMs ?? 0) &&
+          currentUserIdRef.current !== null &&
+          currentUserIdRef.current === specialCatActiveOwnerIdRef.current &&
+          !isAnyGameOpenRef.current;
+
+        if (isHijackCamLive) {
+          if (!hijackCamSavedRef.current) {
+            hijackCamSavedRef.current = {
+              pos: camera.position.clone(),
+              target: controls.target.clone(),
+            };
+          }
+          const catPosNow = phatzeCatController.getWorldPosition();
+          const alpha = 1 - Math.exp(-7.5 * delta);
+          camera.position.x += (catPosNow.x - camera.position.x) * alpha;
+          camera.position.y += (catPosNow.y + 2.35 - camera.position.y) * alpha;
+          camera.position.z += (catPosNow.z + 4.9 - camera.position.z) * alpha;
+          camera.lookAt(catPosNow.x, catPosNow.y + 0.85, catPosNow.z);
+        } else {
+          if (hijackCamSavedRef.current) {
+            if (cameraController.getMode() === 'overview') {
+              camera.position.copy(hijackCamSavedRef.current.pos);
+              controls.target.copy(hijackCamSavedRef.current.target);
+            }
+            hijackCamSavedRef.current = null;
+          }
+          if (cameraController.getMode() === 'overview') {
+            if (cameraController.hasActiveOverviewGoal()) {
+              cameraController.update(delta);
+              controls.target.set(overviewCenterX, overviewTargetY, 0);
+            } else {
+              if (cameraTargetPosRef.current) {
+                camera.position.lerp(cameraTargetPosRef.current, 0.06);
+                controls.target.lerp(cameraLookAtRef.current, 0.08);
+                if (camera.position.distanceTo(cameraTargetPosRef.current) < 0.15) {
+                  cameraTargetPosRef.current = null;
+                }
+              }
+              controls.update();
+              cameraController.syncFromExternalCamera(controls.target);
+              cameraController.update(delta);
+            }
           } else {
-            if (cameraTargetPosRef.current) {
-              camera.position.lerp(cameraTargetPosRef.current, 0.06);
-              controls.target.lerp(cameraLookAtRef.current, 0.08);
-              if (camera.position.distanceTo(cameraTargetPosRef.current) < 0.15) {
-                cameraTargetPosRef.current = null;
+            // Third-Person Follow or Close-up mode: keep target synced to active walker if walking
+            if (walkingSpectatorIdRef.current !== null) {
+              const wMesh = meshMap.get(walkingSpectatorIdRef.current);
+              const wTarget = (wMesh?.rootGroup as THREE.Object3D | undefined) ?? null;
+              if (wTarget && cameraController.getTarget() !== wTarget) {
+                cameraController.setTarget(wTarget);
+              }
+            } else if (!cameraController.getTarget()) {
+              const fallbackTarget = resolveCameraTargetMesh();
+              if (fallbackTarget) {
+                cameraController.setTarget(fallbackTarget, { immediate: true });
               }
             }
-            controls.update();
-            cameraController.syncFromExternalCamera(controls.target);
             cameraController.update(delta);
           }
-        } else {
-          // Third-Person Follow or Close-up mode: keep target synced to active walker if walking
-          if (walkingSpectatorIdRef.current !== null) {
-            const wMesh = meshMap.get(walkingSpectatorIdRef.current);
-            const wTarget = (wMesh?.rootGroup as THREE.Object3D | undefined) ?? null;
-            if (wTarget && cameraController.getTarget() !== wTarget) {
-              cameraController.setTarget(wTarget);
-            }
-          } else if (!cameraController.getTarget()) {
-            const fallbackTarget = resolveCameraTargetMesh();
-            if (fallbackTarget) {
-              cameraController.setTarget(fallbackTarget, { immediate: true });
-            }
-          }
-          cameraController.update(delta);
         }
 
         if (!isContextLost) {
@@ -13868,6 +13994,14 @@ export default function Arena3DPage() {
           pendingSabotageActionRef.current = null;
           setSabotageModalActivity(null);
           if (pending) pending();
+        }}
+      />
+
+      <PhatzeCatPrankOverlay
+        prank={activeOwnerPrank}
+        onDismiss={() => {
+          activeOwnerPrankRef.current = null;
+          setActiveOwnerPrank(null);
         }}
       />
 

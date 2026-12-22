@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import {
-  getExpectedPuppetKey,
+  computeSpecialCatChatDurationSec,
+  getSpecialCatForcedActionDurationMs,
+  isValidSpecialCatForcedAction,
   sanitizeSpecialCatPuppetState,
   type SpecialCatForcedAction,
   type SpecialCatSabotageMode,
@@ -9,9 +11,6 @@ import {
   type SpecialCatTargetMode,
 } from '@/lib/special_phatze_cat';
 import { readSpecialCatState, writeSpecialCatState } from '@/lib/special_phatze_cat_schema';
-
-const SPEECH_DISPLAY_MS = 12_000;
-const FORCED_ACTION_DISPLAY_MS = 9_000;
 
 export async function GET() {
   try {
@@ -36,15 +35,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: 'รูปแบบข้อมูลไม่ถูกต้อง' }, { status: 400 });
     }
 
-    const providedKey = String(body.key ?? '').trim();
-    const expectedKey = getExpectedPuppetKey();
-    if (!providedKey || providedKey !== expectedKey) {
-      return NextResponse.json(
-        { ok: false, error: 'รหัสควบคุมลับไม่ถูกต้อง 🐱🚫' },
-        { status: 401 }
-      );
-    }
-
     const current = await readSpecialCatState(turso);
     const now = Date.now();
 
@@ -56,9 +46,14 @@ export async function POST(req: Request) {
     if (typeof body.speechText === 'string') {
       const trimmed = body.speechText.trim().slice(0, 140);
       if (trimmed.length > 0) {
+        const hasExplicitDuration =
+          body.durationSec !== undefined && body.durationSec !== null && body.durationSec !== '';
+        const requestedSec = hasExplicitDuration
+          ? Number(body.durationSec)
+          : computeSpecialCatChatDurationSec(trimmed);
         const durationSec = Math.max(
-          4,
-          Math.min(30, Math.round(Number(body.durationSec ?? SPEECH_DISPLAY_MS / 1000)))
+          2,
+          Math.min(20, Math.round(Number.isFinite(requestedSec) ? requestedSec : 4))
         );
         nextSpeechId = Math.max(current.speechId + 1, now);
         nextSpeechText = trimmed;
@@ -77,16 +72,9 @@ export async function POST(req: Request) {
     let nextForcedActionUntil = current.forcedActionUntil;
     if (typeof body.forcedAction === 'string') {
       const act = body.forcedAction.trim();
-      if (
-        act === 'butt' ||
-        act === 'provoke' ||
-        act === 'refuse' ||
-        act === 'vanish' ||
-        act === 'sabotage' ||
-        act === 'return'
-      ) {
+      if (isValidSpecialCatForcedAction(act)) {
         nextForcedAction = act;
-        nextForcedActionUntil = now + FORCED_ACTION_DISPLAY_MS;
+        nextForcedActionUntil = now + getSpecialCatForcedActionDurationMs(act);
       } else if (act === '') {
         nextForcedAction = '';
         nextForcedActionUntil = 0;
