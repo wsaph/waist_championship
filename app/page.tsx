@@ -110,6 +110,28 @@ import {
 } from '@/lib/guard_pranks';
 import { createGuardPrankFxRig } from '@/engine/entities/guard_prank_fx_entity';
 import {
+  COIN_SABOTAGE_HEADLINE,
+  DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+  PHATZE_CAT_COIN_CLAIMED_EVENT,
+  PHATZE_CAT_COIN_DROP_EVENT,
+  PHATZE_CAT_REALTIME_EVENT,
+  SPECIAL_CAT_COIN_COOLDOWN_MS,
+  isPhatzeSpecialCatWindowActive,
+  resolvePhatzeSpecialCatOwner,
+  sanitizeSpecialCatPuppetState,
+  type CoinSabotageActivity,
+  type SpecialCatDroppedCoin,
+  type SpecialCatPuppetState,
+} from '@/lib/special_phatze_cat';
+import {
+  clampOutsideTrackRect,
+  createPhatzeChaoticCatController,
+  createSpecialCatCoinsController,
+  type PhatzeChaoticCatController,
+  type SpecialCatCoinsController,
+} from '@/engine/entities/phatze_chaotic_cat_entity';
+import { PhatzeCatSabotageModal } from '@/src/components/hud/phatze_cat_sabotage_modal';
+import {
   DEFAULT_ISLAND_BGM_TRACK,
   playOnsenBellSfx,
   playOnsenBubbleSfx,
@@ -631,6 +653,25 @@ export default function Arena3DPage() {
   const [contractBoardSyncVersion, setContractBoardSyncVersion] = useState(0);
   const contractNoticeCheckedRef = useRef<string>('');
   const [isFortuneOpen, setIsFortuneOpen] = useState(false);
+  const [specialCatState, setSpecialCatState] = useState<SpecialCatPuppetState>(
+    DEFAULT_SPECIAL_CAT_PUPPET_STATE
+  );
+  const specialCatStateRef = useRef<SpecialCatPuppetState>(DEFAULT_SPECIAL_CAT_PUPPET_STATE);
+  specialCatStateRef.current = specialCatState;
+  const [specialCatPreview, setSpecialCatPreview] = useState(false);
+  const specialCatPreviewRef = useRef(false);
+  specialCatPreviewRef.current = specialCatPreview;
+  const [specialCatClockTick, setSpecialCatClockTick] = useState<number>(() => Date.now());
+  const phatzeCatCtrlRef = useRef<PhatzeChaoticCatController | null>(null);
+  const specialCatCoinsCtrlRef = useRef<SpecialCatCoinsController | null>(null);
+  const specialCatCoinsDataRef = useRef<SpecialCatDroppedCoin[]>([]);
+  const lastSpecialCoinDropAtRef = useRef<number>(0);
+  const droppingSpecialCoinRef = useRef<boolean>(false);
+  const specialCatActiveOwnerIdRef = useRef<number | null>(null);
+  const [sabotageModalActivity, setSabotageModalActivity] =
+    useState<CoinSabotageActivity | null>(null);
+  const pendingSabotageActionRef = useRef<(() => void) | null>(null);
+  const sabotageGraceUntilRef = useRef<Partial<Record<CoinSabotageActivity, number>>>({});
   const [isNearOcean, setIsNearOcean] = useState(false);
   const islandBoundsRef = useRef<{ centerX: number; centerZ: number; w: number; d: number }>({
     centerX: 9.0,
@@ -1661,10 +1702,241 @@ export default function Arena3DPage() {
   const handleFestivalRealtimeRef = useRef(festival.handleRealtimeEvent);
   handleFestivalRealtimeRef.current = festival.handleRealtimeEvent;
 
-  const games = useIslandGames({
+  const rawGames = useIslandGames({
     currentUserId,
     broadcastRealtimeEvent,
   });
+
+  // Read `?preview_phatze_cat=1` once on client mount & tick clock every 15s for automatic 07:00 window transition
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get('preview_phatze_cat') === '1' || qs.get('preview_phatze_cat') === 'true') {
+        setSpecialCatPreview(true);
+      }
+    }
+    const timer = setInterval(() => {
+      setSpecialCatClockTick(Date.now());
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Initial fetch + lightweight fallback poll for `/api/special-cat` (instant delivery also runs via Supabase Realtime)
+  useEffect(() => {
+    let cancelled = false;
+    const pullSpecialCatState = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const [res, coinsRes] = await Promise.all([
+          fetch('/api/special-cat', { cache: 'no-store' }),
+          fetch('/api/special-cat/coins', { cache: 'no-store' }),
+        ]);
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          if (!cancelled && data?.state) {
+            const clean = sanitizeSpecialCatPuppetState(data.state);
+            specialCatStateRef.current = clean;
+            setSpecialCatState(clean);
+            phatzeCatCtrlRef.current?.applyPuppetCommand(clean);
+          }
+        }
+        if (coinsRes.ok && !cancelled) {
+          const cData = await coinsRes.json();
+          if (!cancelled && Array.isArray(cData?.coins)) {
+            specialCatCoinsDataRef.current = cData.coins;
+            specialCatCoinsCtrlRef.current?.syncCoins(cData.coins);
+          }
+        }
+      } catch {
+        // Silent fallback
+      }
+    };
+    void pullSpecialCatState();
+    const pollTimer = setInterval(() => {
+      void pullSpecialCatState();
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+    };
+  }, []);
+
+  const trySabotageCoinActivity = useCallback(
+    (
+      activity: CoinSabotageActivity,
+      onProceed: () => void,
+      coinWorldPos?: { x: number; z: number } | null
+    ): boolean => {
+      const uid = currentUserIdRef.current;
+      const ownerId = specialCatActiveOwnerIdRef.current;
+      if (!uid || !ownerId || uid !== ownerId) return false;
+      const mode = specialCatStateRef.current.sabotageMode;
+      if (mode === 'off') return false;
+
+      const now = Date.now();
+      const graceUntil = sabotageGraceUntilRef.current[activity] ?? 0;
+      if (mode === 'playful' && now < graceUntil) {
+        return false;
+      }
+
+      phatzeCatCtrlRef.current?.triggerCoinSabotageVisual(coinWorldPos ?? null, now);
+      pendingSabotageActionRef.current = onProceed;
+      setSabotageModalActivity(activity);
+      return true;
+    },
+    []
+  );
+  const trySabotageCoinActivityRef = useRef(trySabotageCoinActivity);
+  trySabotageCoinActivityRef.current = trySabotageCoinActivity;
+
+  const openFortuneWithSabotageCheck = useCallback(() => {
+    if (trySabotageCoinActivityRef.current('fortune', () => setIsFortuneOpen(true))) {
+      return;
+    }
+    setIsFortuneOpen(true);
+  }, []);
+  const openFortuneWithSabotageCheckRef = useRef(openFortuneWithSabotageCheck);
+  openFortuneWithSabotageCheckRef.current = openFortuneWithSabotageCheck;
+
+  const games = React.useMemo(
+    () => ({
+      ...rawGames,
+      openGame: (opts: Parameters<typeof rawGames.openGame>[0]) => {
+        if (trySabotageCoinActivityRef.current('minigame', () => rawGames.openGame(opts))) {
+          return;
+        }
+        rawGames.openGame(opts);
+      },
+    }),
+    [rawGames]
+  );
+
+  const claimSpecialCatCoinRef = useRef<(coin: SpecialCatDroppedCoin) => void>(() => {});
+  claimSpecialCatCoinRef.current = (coin: SpecialCatDroppedCoin) => {
+    const uid = currentUserIdRef.current;
+    if (!uid || uid <= 0) {
+      showToast('💰', 'เข้าสู่ระบบเพื่อเก็บเหรียญ!', 'ล็อกอินก่อนแล้วค่อยเก็บเหรียญทองบนเกาะนะ!');
+      return;
+    }
+    void (async () => {
+      try {
+        const res = await sessionFetch('/api/special-cat/coins', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim', userId: uid, token: coin.token }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          specialCatCoinsCtrlRef.current?.removeCoin(coin.token);
+          specialCatCoinsDataRef.current = specialCatCoinsDataRef.current.filter(
+            (c) => c.token !== coin.token
+          );
+          if (data?.alreadyTaken) {
+            showToast('⚡', 'ช้าไปเสี้ยววินาที!!', data.error || 'มีคนเก็บเหรียญนี้ตัดหน้าไปแล้ว!');
+          }
+          return;
+        }
+        specialCatCoinsCtrlRef.current?.removeCoin(coin.token);
+        specialCatCoinsDataRef.current = specialCatCoinsDataRef.current.filter(
+          (c) => c.token !== coin.token
+        );
+        confetti({ particleCount: 26, spread: 48, origin: { y: 0.6 } });
+        showToast(
+          '💰',
+          `เก็บเหรียญทองสำเร็จ! (+${data.earned} 💰)`,
+          `มือไวสุดในสนาม! สะสมรวมเป็น ${data.points} 💰 แล้ว!`
+        );
+        setPlayers((prev) =>
+          prev.map((pl) => (pl.id === uid ? { ...pl, points: data.points } : pl))
+        );
+        broadcastRealtimeEvent(PHATZE_CAT_COIN_CLAIMED_EVENT, {
+          token: coin.token,
+          winnerId: uid,
+        });
+      } catch {
+        // Silent network fallback
+      }
+    })();
+  };
+
+  const triggerStealthSpecialCatCoinDropRef = useRef<
+    (
+      trackRect: { minX: number; maxX: number; minZ: number; maxZ: number },
+      walkBounds: { minX: number; maxX: number; minZ: number; maxZ: number }
+    ) => void
+  >(() => {});
+  triggerStealthSpecialCatCoinDropRef.current = (trackRect, walkBounds) => {
+    const uid = currentUserIdRef.current;
+    const ownerId = specialCatActiveOwnerIdRef.current;
+    if (!uid || !ownerId || uid !== ownerId) return;
+    if (!specialCatStateRef.current.coinScatterEnabled) return;
+    const catCtrl = phatzeCatCtrlRef.current;
+    if (!catCtrl) return;
+    const dbg = catCtrl.getDebugState();
+    if (!dbg.active || !dbg.isVisible || dbg.isVanished) return;
+
+    const now = Date.now();
+    if (droppingSpecialCoinRef.current) return;
+    if (now - lastSpecialCoinDropAtRef.current < SPECIAL_CAT_COIN_COOLDOWN_MS) return;
+    lastSpecialCoinDropAtRef.current = now;
+    droppingSpecialCoinRef.current = true;
+
+    const fromX = dbg.position.x;
+    const fromZ = dbg.position.z;
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 3.6 + Math.random() * 2.6;
+    const rawX = Math.max(
+      walkBounds.minX + 1.2,
+      Math.min(walkBounds.maxX - 1.2, fromX + Math.cos(angle) * dist)
+    );
+    const rawZ = Math.max(
+      walkBounds.minZ + 1.2,
+      Math.min(walkBounds.maxZ - 1.2, fromZ + Math.sin(angle) * dist)
+    );
+    const safe = clampOutsideTrackRect(rawX, rawZ, trackRect, 1.75);
+    const landX = Math.max(walkBounds.minX + 1.2, Math.min(walkBounds.maxX - 1.2, safe.x));
+    const landZ = Math.max(walkBounds.minZ + 1.2, Math.min(walkBounds.maxZ - 1.2, safe.z));
+
+    void (async () => {
+      try {
+        const res = await sessionFetch('/api/special-cat/coins', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'drop',
+            userId: uid,
+            fromX,
+            fromZ,
+            x: landX,
+            z: landZ,
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data?.ok || !data?.coin) return;
+
+        const dropped: SpecialCatDroppedCoin = data.coin;
+        // Silently update owner's points & toss 3D coin — zero giveaway alert!
+        if (typeof data.ownerPoints === 'number') {
+          setPlayers((prev) =>
+            prev.map((pl) => (pl.id === uid ? { ...pl, points: data.ownerPoints } : pl))
+          );
+        }
+        specialCatCoinsDataRef.current = [
+          dropped,
+          ...specialCatCoinsDataRef.current.filter((c) => c.token !== dropped.token),
+        ];
+        specialCatCoinsCtrlRef.current?.addCoin(dropped);
+        phatzeCatCtrlRef.current?.triggerStealthCoinFlingVisual();
+        broadcastRealtimeEvent(PHATZE_CAT_COIN_DROP_EVENT, { coin: dropped });
+      } catch {
+        // Silent fail
+      } finally {
+        droppingSpecialCoinRef.current = false;
+      }
+    })();
+  };
+
   isAnyGameOpenRef.current = games.isAnyGameOpen;
   useEffect(() => {
     if (games.isAnyGameOpen) {
@@ -1691,6 +1963,7 @@ export default function Arena3DPage() {
       isFortuneOpen ||
       isHouseModalOpen ||
       festival.isModalOpen ||
+      Boolean(sabotageModalActivity) ||
       (authChecked && currentUserId === null)
     );
     const wasPaused = pauseArenaRenderRef.current;
@@ -1717,6 +1990,7 @@ export default function Arena3DPage() {
     isFortuneOpen,
     isHouseModalOpen,
     festival.isModalOpen,
+    sabotageModalActivity,
     authChecked,
     currentUserId,
   ]);
@@ -1991,7 +2265,7 @@ export default function Arena3DPage() {
     };
   }, [handleForceSessionKick]);
 
-  const startFishing = useCallback(() => {
+  const startFishingCore = useCallback(() => {
     cancelFishing();
     setFishingResult(null);
     walkTargetRef.current = null;
@@ -2079,7 +2353,23 @@ export default function Arena3DPage() {
     scheduleNextBite();
   }, [cancelFishing, playFishingSfx, broadcastRealtimeEvent]);
 
+  const startFishing = useCallback(() => {
+    if (trySabotageCoinActivityRef.current('fishing', () => startFishingCore())) {
+      return;
+    }
+    startFishingCore();
+  }, [startFishingCore]);
+
   const reelInFish = useCallback(async () => {
+    if (
+      fishingPhaseRef.current === 'bite' &&
+      trySabotageCoinActivityRef.current('fishing', () => {
+        startFishingCore();
+      })
+    ) {
+      cancelFishing();
+      return;
+    }
     // กดดึงเร็วเกินไปก่อนขึ้น ! (สไตล์ Harvest Moon BTN)
     if (fishingPhaseRef.current === 'waiting') {
       cancelFishing();
@@ -3452,6 +3742,31 @@ export default function Arena3DPage() {
         }
       } else if (event === 'contract_board_sync') {
         setContractBoardSyncVersion((v) => v + 1);
+      } else if (event === PHATZE_CAT_REALTIME_EVENT) {
+        if (payload && typeof payload === 'object' && payload.state) {
+          const clean = sanitizeSpecialCatPuppetState(payload.state);
+          specialCatStateRef.current = clean;
+          setSpecialCatState(clean);
+          phatzeCatCtrlRef.current?.applyPuppetCommand(clean);
+        }
+      } else if (event === PHATZE_CAT_COIN_DROP_EVENT) {
+        const dropped = payload?.coin as SpecialCatDroppedCoin | undefined;
+        if (dropped && typeof dropped.token === 'string') {
+          specialCatCoinsDataRef.current = [
+            dropped,
+            ...specialCatCoinsDataRef.current.filter((c) => c.token !== dropped.token),
+          ];
+          specialCatCoinsCtrlRef.current?.addCoin(dropped);
+          phatzeCatCtrlRef.current?.triggerStealthCoinFlingVisual();
+        }
+      } else if (event === PHATZE_CAT_COIN_CLAIMED_EVENT) {
+        const tok = String(payload?.token ?? '');
+        if (tok) {
+          specialCatCoinsDataRef.current = specialCatCoinsDataRef.current.filter(
+            (c) => c.token !== tok
+          );
+          specialCatCoinsCtrlRef.current?.removeCoin(tok);
+        }
       } else if (ALL_FESTIVAL_REALTIME_EVENTS.includes(event)) {
         handleFestivalRealtimeRef.current(event, payload);
       }
@@ -3483,6 +3798,9 @@ export default function Arena3DPage() {
         'busy_status',
         'session_kick',
         'contract_board_sync',
+        PHATZE_CAT_REALTIME_EVENT,
+        PHATZE_CAT_COIN_DROP_EVENT,
+        PHATZE_CAT_COIN_CLAIMED_EVENT,
         ...ALL_ONSEN_REALTIME_EVENTS,
         ...ALL_FESTIVAL_REALTIME_EVENTS,
         ...ALL_GAME_REALTIME_EVENTS,
@@ -3846,6 +4164,17 @@ export default function Arena3DPage() {
   );
   const isCurrentUserWalkingPet = Boolean(canTogglePetWalk && currentUserProfile?.isRoaming);
 
+  const specialCatActiveOwnerId = React.useMemo(() => {
+    const windowActive = isPhatzeSpecialCatWindowActive(specialCatClockTick, {
+      previewOverride: specialCatPreview,
+      scheduleOverride: specialCatState.scheduleOverride,
+    });
+    if (!windowActive) return null;
+    const owner = resolvePhatzeSpecialCatOwner(players, rankedPlayers, specialCatState);
+    return owner ? owner.id : null;
+  }, [players, rankedPlayers, specialCatState, specialCatPreview, specialCatClockTick]);
+  specialCatActiveOwnerIdRef.current = specialCatActiveOwnerId;
+
   // ลายเซ็นเฉพาะฟิลด์ที่ส่งผลต่อโมเดลและตำแหน่ง 3D ในสนาม เพื่อไม่ให้ฉาก 3D ถูกรีเซ็ตหากเปลี่ยนแค่แต้มหรือข้อความพูดคุย
   const sceneSignature = React.useMemo(() => {
     return JSON.stringify(
@@ -4125,6 +4454,12 @@ export default function Arena3DPage() {
 
   const openWardrobeModal = useCallback(
     (p: Player, tab: ShopCategory | 'gacha' = 'armor') => {
+      if (
+        tab === 'gacha' &&
+        trySabotageCoinActivityRef.current('gacha', () => openWardrobeModal(p, tab))
+      ) {
+        return;
+      }
       setJoinMode('edit');
       setWardrobeInitialTab(tab);
       setEditingPlayerId(p.id);
@@ -5370,9 +5705,40 @@ export default function Arena3DPage() {
       onSelectBooth: () => {
         cameraLookAtRef.current.set(fortunePos.x, 2.8, fortunePos.z);
         cameraTargetPosRef.current = new THREE.Vector3(fortunePos.x + 10.5, 9.2, fortunePos.z + 9.5);
-        setIsFortuneOpen(true);
+        openFortuneWithSabotageCheckRef.current();
       },
     });
+
+    const specialCatTrackRect = {
+      minX: trackStartX,
+      maxX: trackEndX,
+      minZ: sideTrackZ - trackWidth * 0.5,
+      maxZ: sideTrackZ + trackWidth * 0.5,
+    };
+    const phatzeCatController = createPhatzeChaoticCatController({
+      scene,
+      labelsContainer,
+      walkBounds: islandWalkBounds,
+      trackRect: specialCatTrackRect,
+    });
+    phatzeCatCtrlRef.current = phatzeCatController;
+    phatzeCatController.applyPuppetCommand(specialCatStateRef.current);
+
+    const specialCatCoinsController = createSpecialCatCoinsController(scene, sampleIslandGroundY);
+    specialCatCoinsCtrlRef.current = specialCatCoinsController;
+    specialCatCoinsController.syncCoins(specialCatCoinsDataRef.current);
+    let wasAxisWalkingForCatCoin = false;
+
+    const handleSpecialCatKeyGuard = (ev: KeyboardEvent) => {
+      const keyLower = (ev.key || '').toLowerCase();
+      const isPrintScreen = keyLower === 'printscreen';
+      const isSnipCombo = (ev.ctrlKey || ev.metaKey) && ev.shiftKey && (keyLower === 's' || keyLower === '3' || keyLower === '4');
+      if (isPrintScreen || isSnipCombo) {
+        phatzeCatController.notifyScreenshotAttempt();
+      }
+    };
+    window.addEventListener('keydown', handleSpecialCatKeyGuard);
+    window.addEventListener('keyup', handleSpecialCatKeyGuard);
 
     // Enlarged Hokkaido 2×2 Grand Sports Park Complex on the East Plaza (`@/games`)
     const gameZonesController = createIslandGameZonesController({
@@ -5998,8 +6364,9 @@ export default function Arena3DPage() {
       const sigRows = nextChasers.map((chaser, slotIdx) => {
         const trueRankIdx = nextRanked.findIndex((r) => r.id === chaser.id);
         const resolvedPetType = resolvePlayerPetType(chaser);
+        const isSpecialCatRefusingTrack = chaser.id === specialCatActiveOwnerIdRef.current;
         const isPetOutForWalk = Boolean(chaser.isRoaming) && resolvedPetType !== 'none';
-        if (resolvedPetType !== 'none' && !isPetOutForWalk) {
+        if (resolvedPetType !== 'none' && !isPetOutForWalk && !isSpecialCatRefusingTrack) {
           petRacingIds.add(chaser.id);
         } else if (isPetOutForWalk) {
           petWalkingTop7Ids.add(chaser.id);
@@ -6014,6 +6381,7 @@ export default function Arena3DPage() {
           chaser.bandColor || chaser.colorHex || '',
           resolvedPetType,
           isPetOutForWalk ? 1 : 0,
+          isSpecialCatRefusingTrack ? 1 : 0,
           chaser.equipMarker || 'marker_wood',
           chaser.propColors?.pet || '',
         ];
@@ -6062,9 +6430,10 @@ export default function Arena3DPage() {
         tokenGroup.add(laneRing);
 
         const resolvedPetType = resolvePlayerPetType(chaser);
+        const isSpecialCatRefusingTrack = chaser.id === specialCatActiveOwnerIdRef.current;
         const isPetOutForWalk = Boolean(chaser.isRoaming) && resolvedPetType !== 'none';
         const runnerPetParts =
-          resolvedPetType !== 'none' && !isPetOutForWalk
+          resolvedPetType !== 'none' && !isPetOutForWalk && !isSpecialCatRefusingTrack
             ? buildPetMesh(resolvedPetType, chaser.propColors?.pet)
             : null;
         let runnerMarkerParts: TrackMarkerParts | null = null;
@@ -6088,7 +6457,13 @@ export default function Arena3DPage() {
         scene.add(tokenGroup);
 
         const rankBadge = trueRankIdx === 0 ? '👑#1' : `#${trueRankIdx + 1}`;
-        const repIcon = runnerPetParts ? '🐾' : isPetOutForWalk ? '🚩' : '🪧';
+        const repIcon = isSpecialCatRefusingTrack
+          ? '🐱🚫'
+          : runnerPetParts
+            ? '🐾'
+            : isPetOutForWalk
+              ? '🚩'
+              : '🪧';
         const pctVal = Math.round(chaser.progressPct ?? 0);
         const tokenTagEl = document.createElement('div');
         tokenTagEl.className = 'player-tag cursor-pointer flex flex-col items-center';
@@ -6100,7 +6475,7 @@ export default function Arena3DPage() {
         tokenTagEl.innerHTML = `
           <div class="player-tag-pill player-tag-pill--mini">
             <span class="player-tag-rank">${repIcon} ${rankBadge}</span>
-            <span class="font-[family-name:var(--font-kanit)]">${escHtmlTop(chaser.name)}</span>
+            <span class="font-[family-name:var(--font-kanit)]">${escHtmlTop(chaser.name)}${isSpecialCatRefusingTrack ? ' (แมวโดดร่ม!)' : ''}</span>
             <span class="tag-detail player-tag-pct">${pctVal}%</span>
           </div>
         `;
@@ -6153,6 +6528,7 @@ export default function Arena3DPage() {
         powerTier,
         isPetRacingOnTrack,
         isSoakingInOnsen,
+        p.id === specialCatActiveOwnerIdRef.current,
       ]);
     };
 
@@ -6284,8 +6660,9 @@ export default function Arena3DPage() {
 
       const petType = !isLegacySpectator ? resolvePlayerPetType(p) : 'none';
       const isPetRacingOnTrack = petRacingUserIds.has(p.id);
+      const isSpecialCatOwner = p.id === specialCatActiveOwnerIdRef.current;
       const petParts =
-        !isSoakingInOnsen && !isPetRacingOnTrack && petType !== 'none'
+        !isSoakingInOnsen && !isPetRacingOnTrack && !isSpecialCatOwner && petType !== 'none'
           ? buildPetMesh(petType, p.propColors?.pet)
           : null;
       if (petParts) {
@@ -6528,9 +6905,21 @@ export default function Arena3DPage() {
     const collectBeachCoinObj = (coinObj: (typeof beachCoins)[number]) => {
       if (!coinObj.group.visible || !coinObj.activeToken) return;
       const tok = coinObj.activeToken;
-      claimedTokensRef.current.add(tok);
-      coinObj.group.visible = false;
-      void claimBeachCoinRef.current(coinObj.index, tok);
+      const doClaim = () => {
+        if (!coinObj.group.visible || coinObj.activeToken !== tok) return;
+        claimedTokensRef.current.add(tok);
+        coinObj.group.visible = false;
+        void claimBeachCoinRef.current(coinObj.index, tok);
+      };
+      if (
+        trySabotageCoinActivityRef.current('lunch_coin', doClaim, {
+          x: coinObj.group.position.x,
+          z: coinObj.group.position.z,
+        })
+      ) {
+        return;
+      }
+      doClaim();
     };
 
     const tempProjVec = new THREE.Vector3();
@@ -6973,6 +7362,7 @@ export default function Arena3DPage() {
     let lastSyncedPlayersSig = JSON.stringify({
       uid: initialCurrentUserId,
       paired: initialPaired,
+      specialCatOwnerId: specialCatActiveOwnerIdRef.current,
       soakers: Array.from(onsenSoakersRef.current.keys()).sort((a, b) => a - b),
       players: initialPlayers.map((p) => [
         p.id,
@@ -7011,6 +7401,7 @@ export default function Arena3DPage() {
         const nextPlayersSig = JSON.stringify({
           uid: nextCurrentUserId,
           paired: nextPaired,
+          specialCatOwnerId: specialCatActiveOwnerIdRef.current,
           soakers: Array.from(onsenSoakersRef.current.keys()).sort((a, b) => a - b),
           players: nextPlayers.map((p) => [
             p.id,
@@ -7815,7 +8206,17 @@ export default function Arena3DPage() {
             let dz = 0;
             let isWalking = false;
 
-            if (Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04) {
+            const hasAxisMove = Math.abs(inputRight) > 0.04 || Math.abs(inputForward) > 0.04;
+            if (!hasAxisMove) {
+              wasAxisWalkingForCatCoin = false;
+            }
+            if (hasAxisMove) {
+              if (!wasAxisWalkingForCatCoin) {
+                wasAxisWalkingForCatCoin = true;
+                triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
+              } else if (Date.now() - lastSpecialCoinDropAtRef.current >= 4200) {
+                triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
+              }
               walkTargetRef.current = null;
               camera.getWorldDirection(scratchCamForward);
               scratchCamForward.y = 0;
@@ -7832,6 +8233,7 @@ export default function Arena3DPage() {
               dz = scratchMoveVec.z;
               isWalking = true;
             } else if (walkTargetRef.current) {
+              wasAxisWalkingForCatCoin = false;
               const finalDist = Math.hypot(
                 walkTargetRef.current.x - c.rootGroup.position.x,
                 walkTargetRef.current.z - c.rootGroup.position.z
@@ -9048,6 +9450,50 @@ export default function Arena3DPage() {
           nearWalkerRadius: 14,
         });
 
+        // Update Phat's 24-Hour Special Chaotic Chonky Calico Cat (2.5D animated cutout + 60 FPS AI)
+        {
+          const activeCatOwnerId = specialCatActiveOwnerIdRef.current;
+          const ownerMesh = activeCatOwnerId !== null ? meshMap.get(activeCatOwnerId) ?? null : null;
+          const catPeers: Array<{ id: number; name: string; position: THREE.Vector3 }> = [];
+          if (ownerMesh) {
+            for (let mi = 0; mi < meshes.length; mi++) {
+              const other = meshes[mi];
+              if (other.id !== ownerMesh.id) {
+                catPeers.push({
+                  id: other.id,
+                  name: other.player.name,
+                  position: other.rootGroup.position,
+                });
+              }
+            }
+          }
+          const ownerPos = ownerMesh ? ownerMesh.rootGroup.position : null;
+          const ownerTrackInfo = ownerPos ? getNearestTrackInfo(ownerPos) : null;
+          phatzeCatController.update({
+            delta,
+            elapsed,
+            nowWallMs: Date.now(),
+            active: Boolean(ownerMesh),
+            ownerPos,
+            ownerIsSoakingOnsen: Boolean(ownerMesh && onsenSoakersRef.current.has(ownerMesh.id)),
+            ownerIsOnTrack: Boolean(ownerTrackInfo?.onTrack),
+            peers: catPeers,
+            guardPos: guardParts.rootGroup.position,
+            lunchCoins: lunchCoinsRef.current,
+            sabotageEnabled: specialCatStateRef.current.sabotageMode !== 'off',
+            camera,
+            cameraMode: cameraController.getMode(),
+            tagLayout,
+            sampleGroundY: sampleIslandGroundY,
+          });
+          specialCatCoinsController.update(
+            elapsed,
+            Date.now(),
+            walkerMesh ? walkerMesh.rootGroup.position : null,
+            (coin) => claimSpecialCatCoinRef.current(coin)
+          );
+        }
+
         // Apply 3-Tier Distance LOD, Viewport Clamping, and Full Cross-Category 2D Anti-Overlap!
         tagLayout.resolveAndApply();
 
@@ -9219,6 +9665,18 @@ export default function Arena3DPage() {
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+
+      if (phatzeCatController.handleClick(raycaster)) {
+        return;
+      }
+
+      if (
+        specialCatCoinsController.checkPointerTap(raycaster, (coin) =>
+          claimSpecialCatCoinRef.current(coin)
+        )
+      ) {
+        return;
+      }
 
       // คลิกเก็บเหรียญทองนำโชค 3D บนชายหาด! (+10 💰)
       const visibleCoins = beachCoins.filter((bc) => bc.group.visible).map((bc) => bc.group);
@@ -9409,6 +9867,7 @@ export default function Arena3DPage() {
             sampleIslandGroundY(safeDest.x, safeDest.z),
             safeDest.z
           );
+          triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
         }
       }
     };
@@ -9479,6 +9938,12 @@ export default function Arena3DPage() {
       onsenController.dispose();
       onsenCtrlRef.current = null;
       fortuneBoothController.dispose();
+      phatzeCatController.dispose();
+      phatzeCatCtrlRef.current = null;
+      specialCatCoinsController.dispose();
+      specialCatCoinsCtrlRef.current = null;
+      window.removeEventListener('keydown', handleSpecialCatKeyGuard);
+      window.removeEventListener('keyup', handleSpecialCatKeyGuard);
       fountainTagEl?.remove();
       foodMarketTagEl?.remove();
       onsenTagEl?.remove();
@@ -9532,7 +9997,15 @@ export default function Arena3DPage() {
       pairedActivitiesRef.current,
       currentUserId
     );
-  }, [playersLoadedOnce, sceneSignature, rankedPlayers, pairedActivities, currentUserId, onsenSoakerVersion]);
+  }, [
+    playersLoadedOnce,
+    sceneSignature,
+    rankedPlayers,
+    pairedActivities,
+    currentUserId,
+    onsenSoakerVersion,
+    specialCatActiveOwnerId,
+  ]);
 
   // Incremental North Village House Sync (updates village meshes & obstacles without tearing down main THREE.Scene)
   useEffect(() => {
@@ -9776,6 +10249,20 @@ export default function Arena3DPage() {
             'เช็คอินรายวันแล้ว (วันนี้ได้ +0 💰)',
             `${stepsTxt}สะสมครบทุก 1,000 ก้าวรับ 1 💰 รีบเดินเก็บก้าวรับแต้มพรุ่งนี้ 07:00 น. นะ!`
           );
+        }
+        if (
+          me.id === specialCatActiveOwnerIdRef.current &&
+          specialCatStateRef.current.sabotageMode !== 'off' &&
+          (earned > 0 || gachaTicketsEarned > 0)
+        ) {
+          phatzeCatCtrlRef.current?.triggerCoinSabotageVisual(null);
+          setTimeout(() => {
+            showToast(
+              '🐱💢',
+              COIN_SABOTAGE_HEADLINE,
+              'แมวสามสีพิเศษเห็นคุณรับเหรียญเช้าแล้วทำหน้ามุ่ย! แบ่งมาซื้อปลาทูด้วยนะทาส!'
+            );
+          }, 950);
         }
         await fetchArenaData({ force: true });
       } catch {
@@ -10415,6 +10902,14 @@ export default function Arena3DPage() {
     if (!targetUid) {
       throw new Error('กรุณาเข้าสู่ระบบก่อนหมุนGacha');
     }
+    if (
+      targetUid === specialCatActiveOwnerIdRef.current &&
+      trySabotageCoinActivityRef.current('gacha', () => {
+        showToast('🐱', 'แอบหลบแมวอ้วนสำเร็จ!', 'กดสุ่มกาชาได้แล้ว (ก่อนน้องหันมาเห็นนะ! 🏃💨)');
+      })
+    ) {
+      throw new Error(COIN_SABOTAGE_HEADLINE);
+    }
     const res = await sessionFetch('/api/gacha', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -10579,6 +11074,19 @@ export default function Arena3DPage() {
     if (!currentUserId || currentUserId <= 0 || togglingRoam) return;
     const me = playersRef.current.find((pl) => pl.id === currentUserId);
     if (!me) return;
+    if (me.id === specialCatActiveOwnerIdRef.current) {
+      showToast(
+        '🐱💢',
+        'แมวสามสีปฏิเสธไม่ยอมเข้าลู่!',
+        'น้องล้มตัวนอนตะแคงพุงปลิ้นอยู่นอกลู่วิ่ง ไม่ยอมลงไปวิ่งแทนให้หรอก! 🛋️😜'
+      );
+      phatzeCatCtrlRef.current?.applyPuppetCommand({
+        ...specialCatStateRef.current,
+        forcedAction: 'refuse',
+        forcedActionUntil: Date.now() + 7000,
+      });
+      return;
+    }
     if (!top7ChaserIdSet.has(me.id) || resolvePlayerPetType(me) === 'none') {
       showToast(
         '🐾',
@@ -12820,6 +13328,10 @@ export default function Arena3DPage() {
         onRetryLoadPlayers={() => void fetchArenaData({ force: true, viewerId: 0 })}
         players={players}
         champion={rankedPlayers[0] ?? competitors[0] ?? null}
+        isChampionSpecialCatActive={Boolean(
+          specialCatActiveOwnerId &&
+            (rankedPlayers[0]?.id ?? competitors[0]?.id ?? null) === specialCatActiveOwnerId
+        )}
         signInUsername={signInUsername}
         setSignInUsername={setSignInUsername}
         signInError={signInError}
@@ -12944,7 +13456,7 @@ export default function Arena3DPage() {
               onOpenGuardPrankMenu: () =>
                 openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2),
               onOpenPetCafe: () => setIsPetCafeOpen(true),
-              onOpenFortune: () => setIsFortuneOpen(true),
+              onOpenFortune: openFortuneWithSabotageCheck,
               onOpenContractBoard: () => {
                 setIsContractBoardDailyNotice(false);
                 setIsContractBoardOpen(true);
@@ -13036,7 +13548,7 @@ export default function Arena3DPage() {
                 openGuardPrankMenu(window.innerWidth / 2, window.innerHeight / 2)
               }
               onOpenPetCafe={() => setIsPetCafeOpen(true)}
-              onOpenFortune={() => setIsFortuneOpen(true)}
+              onOpenFortune={openFortuneWithSabotageCheck}
               onOpenContractBoard={() => {
                 setIsContractBoardDailyNotice(false);
                 setIsContractBoardOpen(true);
@@ -13342,6 +13854,22 @@ export default function Arena3DPage() {
           onShowToast={(icon, title, desc) => showToast(icon, title, desc || '')}
         />
       )}
+
+      <PhatzeCatSabotageModal
+        activity={sabotageModalActivity}
+        sabotageMode={specialCatState.sabotageMode}
+        onDismiss={() => {
+          pendingSabotageActionRef.current = null;
+          setSabotageModalActivity(null);
+        }}
+        onAllowEscape={(act) => {
+          sabotageGraceUntilRef.current[act] = Date.now() + 25_000;
+          const pending = pendingSabotageActionRef.current;
+          pendingSabotageActionRef.current = null;
+          setSabotageModalActivity(null);
+          if (pending) pending();
+        }}
+      />
 
       <GuardDanceLoader visible={!initialArenaReady} />
 

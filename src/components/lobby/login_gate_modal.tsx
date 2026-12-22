@@ -15,6 +15,10 @@ import {
   syncCharacterMountPose,
   type CharacterMeshParts,
 } from '@/engine/entities/character_entity';
+import {
+  buildPhatzePedestalCatMesh,
+  type PhatzePedestalCatHandle,
+} from '@/engine/entities/phatze_chaotic_cat_entity';
 
 export interface LoginGatePlayerSummary {
   id: number;
@@ -51,6 +55,7 @@ export interface LoginGateModalProps {
   onRetryLoadPlayers?: () => void;
   players: LoginGatePlayerSummary[];
   champion: LoginGatePlayerSummary | null;
+  isChampionSpecialCatActive?: boolean;
   signInUsername: string;
   setSignInUsername: (v: string) => void;
   signInError: string;
@@ -118,6 +123,7 @@ interface ChampionSceneRig {
   actorRoot: THREE.Group;
   charParts: CharacterMeshParts | null;
   petParts: ReturnType<typeof buildPetMesh>;
+  specialCatRig: PhatzePedestalCatHandle | null;
   petType: string;
   hasMount: boolean;
 }
@@ -130,6 +136,7 @@ export function LoginGateModal({
   onRetryLoadPlayers,
   players,
   champion,
+  isChampionSpecialCatActive = false,
   signInUsername,
   setSignInUsername,
   signInError,
@@ -261,6 +268,7 @@ export function LoginGateModal({
       actorRoot,
       charParts: null,
       petParts: null,
+      specialCatRig: null,
       petType: 'none',
       hasMount: false,
     };
@@ -309,6 +317,9 @@ export function LoginGateModal({
         if (petParts) {
           animatePetMotion(petParts, charParts, petType, false, t, 0);
         }
+        if (activeRig.specialCatRig) {
+          activeRig.specialCatRig.update(t);
+        }
         if (hasMount) {
           syncCharacterMountPose(charParts, t, 0, true, false);
         } else {
@@ -328,6 +339,10 @@ export function LoginGateModal({
       }
       if (rig.petParts) {
         rig.petParts.petGroup.userData.disposed = true;
+      }
+      if (rig.specialCatRig) {
+        rig.specialCatRig.dispose();
+        rig.specialCatRig = null;
       }
       disposeObject3D(scene);
       renderer.dispose();
@@ -349,6 +364,10 @@ export function LoginGateModal({
     }
     if (rig.petParts) {
       rig.petParts.petGroup.userData.disposed = true;
+    }
+    if (rig.specialCatRig) {
+      rig.specialCatRig.dispose();
+      rig.specialCatRig = null;
     }
     while (rig.actorRoot.children.length > 0) {
       const child = rig.actorRoot.children[0];
@@ -400,18 +419,28 @@ export function LoginGateModal({
         ? champion.equipPetGear
         : champion.petType || 'none'
       : 'none';
-    const petParts = buildPetMesh(champPetType, champion?.propColors?.pet);
+    const petParts = !isChampionSpecialCatActive
+      ? buildPetMesh(champPetType, champion?.propColors?.pet)
+      : null;
     if (petParts) {
       charParts.rootGroup.add(petParts.petGroup);
       if (petParts.leashMesh) charParts.rootGroup.add(petParts.leashMesh);
     }
 
+    let specialCatRig: PhatzePedestalCatHandle | null = null;
+    if (isChampionSpecialCatActive && champion) {
+      specialCatRig = buildPhatzePedestalCatMesh();
+      specialCatRig.group.position.set(1.38, 0.02, 0.72);
+      rig.actorRoot.add(specialCatRig.group);
+    }
+
     rig.actorRoot.add(charParts.rootGroup);
     rig.charParts = charParts;
     rig.petParts = petParts;
+    rig.specialCatRig = specialCatRig;
     rig.petType = champPetType;
     rig.hasMount = hasMount;
-  }, [isOpen, isLoadingPlayers, qualityMode, championSignature, champion]);
+  }, [isOpen, isLoadingPlayers, qualityMode, championSignature, champion, isChampionSpecialCatActive]);
 
   if (!isOpen) return null;
 

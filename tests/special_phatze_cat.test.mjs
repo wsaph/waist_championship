@@ -1,0 +1,377 @@
+import './_ts_alias_loader.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { createClient } from '@libsql/client';
+
+test('Special Phat Cat Schedule: active immediately until stopped (or Force OFF)', async () => {
+  const {
+    DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+    PHATZE_SPECIAL_CAT_START_MS,
+    PHATZE_SPECIAL_CAT_END_MS,
+    isPhatzeSpecialCatWindowActive,
+    getPhatzeSpecialCatRemainingMs,
+  } = await import('@/lib/special_phatze_cat');
+
+  assert.equal(DEFAULT_SPECIAL_CAT_PUPPET_STATE.scheduleOverride, 'force_on');
+  assert.equal(DEFAULT_SPECIAL_CAT_PUPPET_STATE.coinScatterEnabled, true);
+  assert.equal(isPhatzeSpecialCatWindowActive(PHATZE_SPECIAL_CAT_START_MS - 1000), false);
+  assert.equal(isPhatzeSpecialCatWindowActive(PHATZE_SPECIAL_CAT_START_MS), true);
+  assert.equal(isPhatzeSpecialCatWindowActive(Date.parse('2026-12-22T17:10:00+07:00')), true);
+  assert.equal(isPhatzeSpecialCatWindowActive(Date.parse('2026-12-25T12:00:00+07:00')), true);
+  assert.equal(isPhatzeSpecialCatWindowActive(PHATZE_SPECIAL_CAT_END_MS), false);
+
+  assert.equal(
+    isPhatzeSpecialCatWindowActive(PHATZE_SPECIAL_CAT_START_MS - 1000, { previewOverride: true }),
+    true
+  );
+  assert.equal(
+    isPhatzeSpecialCatWindowActive(PHATZE_SPECIAL_CAT_START_MS + 5000, {
+      scheduleOverride: 'force_off',
+    }),
+    false
+  );
+
+  assert.ok(getPhatzeSpecialCatRemainingMs(PHATZE_SPECIAL_CAT_START_MS + 1000) > 0);
+  assert.equal(getPhatzeSpecialCatRemainingMs(PHATZE_SPECIAL_CAT_END_MS + 1000), 0);
+});
+
+test('Special Phat Cat Target Resolution: matches Phat, phatze, Rank #1, and explicit override', async () => {
+  const { resolvePhatzeSpecialCatOwner } = await import('@/lib/special_phatze_cat');
+
+  const players = [
+    { id: 10, name: 'Trevor', role: 'competitor' },
+    { id: 22, name: 'Phat', role: 'competitor' },
+    { id: 33, name: 'Phatze', role: 'competitor' },
+  ];
+  const ranked = [players[0], players[1], players[2]];
+
+  assert.equal(resolvePhatzeSpecialCatOwner(players, ranked, { targetMode: 'auto', targetUserId: null })?.id, 22);
+  assert.equal(resolvePhatzeSpecialCatOwner(players, ranked, { targetMode: 'rank1', targetUserId: null })?.id, 10);
+  assert.equal(resolvePhatzeSpecialCatOwner(players, ranked, { targetMode: 'user', targetUserId: 33 })?.id, 33);
+
+  const onlyPhatze = [players[0], players[2]];
+  assert.equal(resolvePhatzeSpecialCatOwner(onlyPhatze, onlyPhatze, { targetMode: 'auto', targetUserId: null })?.id, 33);
+});
+
+test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & claim by anyone)', async () => {
+  const {
+    ensureSpecialCatSchema,
+    readSpecialCatState,
+    writeSpecialCatState,
+    dropSpecialCatCoinAtomic,
+    claimSpecialCatCoinAtomic,
+    listActiveSpecialCatCoins,
+  } = await import('@/lib/special_phatze_cat_schema');
+  const { COIN_SABOTAGE_HEADLINE } = await import('@/lib/special_phatze_cat');
+
+  const client = createClient({ url: ':memory:' });
+  await client.execute(`
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      avatar_emoji TEXT DEFAULT '🤍',
+      points INTEGER DEFAULT 0
+    )
+  `);
+  await client.execute(`INSERT INTO users (id, name, avatar_emoji, points) VALUES (22, 'Phat', '🤍', 2), (10, 'Friend', '🐰', 50)`);
+
+  await ensureSpecialCatSchema(client);
+  await ensureSpecialCatSchema(client); // Idempotent check
+
+  const initial = await readSpecialCatState(client);
+  assert.equal(initial.sabotageMode, 'playful');
+  assert.equal(initial.coinScatterEnabled, true);
+
+  const now = Date.now();
+  await writeSpecialCatState(client, {
+    speechId: 9001,
+    speechText: COIN_SABOTAGE_HEADLINE,
+    speechExpiresAt: now + 12000,
+    speakAloud: true,
+    forcedAction: 'butt',
+    forcedActionUntil: now + 9000,
+    targetMode: 'rank1',
+    targetUserId: 22,
+    scheduleOverride: 'force_on',
+    sabotageMode: 'strict',
+    coinScatterEnabled: false,
+    updatedAt: now,
+  });
+  const saved = await readSpecialCatState(client);
+  assert.equal(saved.coinScatterEnabled, false);
+  assert.equal(saved.sabotageMode, 'strict');
+
+  // 1. Drop coin #1 from Phat (2 -> 1)
+  const drop1 = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 10,
+    x: 4,
+    z: 12,
+    nowMs: now,
+  });
+  assert.equal(drop1.ok, true);
+  if (drop1.ok) {
+    assert.equal(drop1.ownerPoints, 1);
+    assert.equal(drop1.coin.amount, 1);
+  }
+
+  // 2. Anti-spam cooldown rejects immediate second drop within 1.8s
+  const dropSpam = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 10,
+    x: 5,
+    z: 12,
+    nowMs: now + 500,
+  });
+  assert.equal(dropSpam.ok, false);
+  if (!dropSpam.ok) assert.equal(dropSpam.reason, 'cooldown');
+
+  // 3. After cooldown, drop coin #2 (1 -> 0)
+  const drop2 = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 10,
+    x: -4,
+    z: 14,
+    nowMs: now + 2500,
+  });
+  assert.equal(drop2.ok, true);
+  if (drop2.ok) assert.equal(drop2.ownerPoints, 0);
+
+  // 4. Out-of-coins guard prevents balance from going negative!
+  const dropEmpty = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 10,
+    x: -6,
+    z: 14,
+    nowMs: now + 5000,
+  });
+  assert.equal(dropEmpty.ok, false);
+  if (!dropEmpty.ok) assert.equal(dropEmpty.reason, 'out_of_coins');
+
+  const activeList = await listActiveSpecialCatCoins(client, now + 5000);
+  assert.equal(activeList.length, 2);
+
+  // 5. Friend claims coin #1 atomically (50 -> 51); second claim gets already_taken
+  if (drop1.ok) {
+    const claim1 = await claimSpecialCatCoinAtomic(client, {
+      token: drop1.coin.token,
+      claimerUserId: 10,
+      nowMs: now + 6000,
+    });
+    assert.equal(claim1.ok, true);
+    if (claim1.ok) {
+      assert.equal(claim1.earned, 1);
+      assert.equal(claim1.points, 51);
+    }
+
+    const claimDup = await claimSpecialCatCoinAtomic(client, {
+      token: drop1.coin.token,
+      claimerUserId: 22,
+      nowMs: now + 6100,
+    });
+    assert.equal(claimDup.ok, false);
+    if (!claimDup.ok) assert.equal(claimDup.reason, 'already_taken');
+  }
+
+  // 6. Stealth rule: Owner (Phat) CAN also pick up coin #2 normally (0 -> 1)!
+  if (drop2.ok) {
+    const ownerClaim = await claimSpecialCatCoinAtomic(client, {
+      token: drop2.coin.token,
+      claimerUserId: 22,
+      nowMs: now + 6500,
+    });
+    assert.equal(ownerClaim.ok, true);
+    if (ownerClaim.ok) {
+      assert.equal(ownerClaim.earned, 1);
+      assert.equal(ownerClaim.points, 1);
+    }
+  }
+
+  client.close();
+});
+
+test('Authentic 3D Gacha Cat Controller (Option 1) & 3D Coins Controller: 360° butt turn, rear-up, lounge, toss arc, and dispose', async () => {
+  const {
+    createPhatzeChaoticCatController,
+    createSpecialCatCoinsController,
+    isPointInsideTrackRect,
+  } = await import('@/engine/entities/phatze_chaotic_cat_entity');
+  const { COIN_SABOTAGE_HEADLINE, DEFAULT_SPECIAL_CAT_PUPPET_STATE } = await import(
+    '@/lib/special_phatze_cat'
+  );
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  const trackRect = { minX: -24, maxX: 24, minZ: -6, maxZ: 6 };
+  const walkBounds = { minX: -60, maxX: 60, minZ: -45, maxZ: 45 };
+
+  const ctrl = createPhatzeChaoticCatController({
+    scene,
+    labelsContainer: null,
+    walkBounds,
+    trackRect,
+    initialPos: new THREE.Vector3(0, 0.2, 12),
+    rng: () => 0.5,
+  });
+
+  const ownerPos = new THREE.Vector3(0, 0.2, 12);
+  let elapsed = 0;
+  const nowBase = Date.parse('2026-12-22T18:00:00+07:00');
+
+  // 1. Far camera -> normal Gacha cat idle/walk
+  camera.position.set(0, 12, 30);
+  camera.lookAt(0, 0.5, 12);
+  camera.updateMatrixWorld();
+  ctrl.update({
+    delta: 0.016,
+    elapsed: (elapsed += 0.016),
+    nowWallMs: nowBase,
+    active: true,
+    ownerPos,
+    peers: [],
+    camera,
+    cameraMode: 'follow',
+  });
+  let st = ctrl.getDebugState();
+  assert.equal(st.active, true);
+  assert.equal(st.isButtLocked, false);
+
+  // 2. Zoom camera closely toward cat from +Z -> true 3D 180° butt turn (angleToCam = -PI/2 -> butt yaw = +PI/2!)
+  camera.position.set(0, 2.2, 17.5);
+  camera.lookAt(0, 0.7, 12);
+  camera.updateMatrixWorld();
+  for (let i = 0; i < 30; i++) {
+    ctrl.update({
+      delta: 0.05,
+      elapsed: (elapsed += 0.05),
+      nowWallMs: nowBase + 100 + i * 50,
+      active: true,
+      ownerPos,
+      peers: [],
+      camera,
+      cameraMode: 'follow',
+    });
+  }
+  st = ctrl.getDebugState();
+  assert.equal(st.aiState, 'anti_photo_butt');
+  assert.equal(st.poseKind, 'butt');
+  assert.equal(st.isButtLocked, true);
+  // Local +X points to -Z (away from camera at +Z), meaning rotation.y ≈ +PI/2
+  const diffFromExpectedButtYaw = Math.abs(Math.atan2(Math.sin(st.yawRad - Math.PI / 2), Math.cos(st.yawRad - Math.PI / 2)));
+  assert.ok(diffFromExpectedButtYaw < 0.15, `Expected butt yaw near +PI/2, got ${st.yawRad}`);
+
+  // 3. Zoom back out > 10.2m for > 0.6s -> releases butt lock
+  camera.position.set(0, 14, 34);
+  camera.lookAt(0, 0.5, 12);
+  camera.updateMatrixWorld();
+  for (let i = 0; i < 20; i++) {
+    ctrl.update({
+      delta: 0.05,
+      elapsed: (elapsed += 0.05),
+      nowWallMs: nowBase + 2000 + i * 50,
+      active: true,
+      ownerPos,
+      peers: [],
+      camera,
+      cameraMode: 'follow',
+    });
+  }
+  st = ctrl.getDebugState();
+  assert.equal(st.isButtLocked, false);
+
+  // 4. Owner steps onto red track -> cat clamps outside and flops sideways ('lounge')
+  const trackOwnerPos = new THREE.Vector3(2, 0.2, 0);
+  for (let i = 0; i < 40; i++) {
+    ctrl.update({
+      delta: 0.05,
+      elapsed: (elapsed += 0.05),
+      nowWallMs: nowBase + 4000 + i * 50,
+      active: true,
+      ownerPos: trackOwnerPos,
+      ownerIsOnTrack: true,
+      peers: [],
+      camera,
+      cameraMode: 'follow',
+    });
+  }
+  st = ctrl.getDebugState();
+  assert.equal(st.aiState, 'track_refuse');
+  assert.equal(st.poseKind, 'lounge');
+  assert.equal(isPointInsideTrackRect(st.position.x, st.position.z, trackRect, 0.5), false);
+
+  // 5. Coin sabotage visual rears up on 2 hind legs ('rear_up') & shouts headline!
+  ctrl.triggerCoinSabotageVisual({ x: st.position.x, z: st.position.z }, nowBase + 7000);
+  ctrl.update({
+    delta: 0.05,
+    elapsed: (elapsed += 0.05),
+    nowWallMs: nowBase + 7050,
+    active: true,
+    ownerPos,
+    ownerIsOnTrack: false,
+    peers: [],
+    camera,
+    cameraMode: 'follow',
+  });
+  st = ctrl.getDebugState();
+  assert.equal(st.aiState, 'coin_sabotage');
+  assert.equal(st.poseKind, 'rear_up');
+  assert.equal(st.bubbleText, COIN_SABOTAGE_HEADLINE);
+
+  // 6. Live /cat-puppet custom speech
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      speechId: 777,
+      speechText: 'Phat แอบกินชานมเหรอ!!',
+      speechExpiresAt: nowBase + 20000,
+      speakAloud: false,
+    },
+    nowBase + 8000
+  );
+  st = ctrl.getDebugState();
+  assert.equal(st.isPuppetBubble, true);
+  assert.equal(st.bubbleText, 'Phat แอบกินชานมเหรอ!!');
+
+  // 7. 3D Coins Controller parabolic toss + walk-over pickup after landing
+  const coinsCtrl = createSpecialCatCoinsController(scene, () => 0.2);
+  const droppedCoin = {
+    token: 'sc_test_1',
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    amount: 1,
+    fromX: 0,
+    fromZ: 12,
+    x: 5,
+    z: 14,
+    createdAt: nowBase + 9000,
+    expiresAt: nowBase + 9000 + 600_000,
+  };
+  coinsCtrl.addCoin(droppedCoin, nowBase + 9000);
+  assert.equal(coinsCtrl.getActiveCount(), 1);
+
+  let claimedToken = '';
+  // Mid-flight (200ms) -> walker at landing spot shouldn't auto-grab before coin lands
+  coinsCtrl.update(1, nowBase + 9200, new THREE.Vector3(5, 0.2, 14), (c) => {
+    claimedToken = c.token;
+  });
+  assert.equal(claimedToken, '');
+
+  // Landed (700ms) -> walker at landing spot picks it up cleanly!
+  coinsCtrl.update(2, nowBase + 9700, new THREE.Vector3(5, 0.2, 14), (c) => {
+    claimedToken = c.token;
+  });
+  assert.equal(claimedToken, 'sc_test_1');
+
+  coinsCtrl.dispose();
+  ctrl.dispose();
+  assert.equal(scene.children.includes(ctrl.rootGroup), false);
+});
