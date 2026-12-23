@@ -118,7 +118,7 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     assert.equal(drop1.coin.amount, 1);
   }
 
-  // 2. Anti-spam cooldown rejects immediate second drop within 1.8s
+  // 2. Anti-spam cooldown rejects immediate second drop within 4.5s
   const dropSpam = await dropSpecialCatCoinAtomic(client, {
     ownerUserId: 22,
     ownerName: 'Phat',
@@ -126,12 +126,12 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     fromZ: 10,
     x: 5,
     z: 12,
-    nowMs: now + 500,
+    nowMs: now + 2500,
   });
   assert.equal(dropSpam.ok, false);
   if (!dropSpam.ok) assert.equal(dropSpam.reason, 'cooldown');
 
-  // 3. After cooldown, drop coin #2 (1 -> 0)
+  // 3. After cooldown (>= 4.5s), drop coin #2 (1 -> 0)
   const drop2 = await dropSpecialCatCoinAtomic(client, {
     ownerUserId: 22,
     ownerName: 'Phat',
@@ -139,7 +139,7 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     fromZ: 10,
     x: -4,
     z: 14,
-    nowMs: now + 2500,
+    nowMs: now + 5000,
   });
   assert.equal(drop2.ok, true);
   if (drop2.ok) assert.equal(drop2.ownerPoints, 0);
@@ -152,12 +152,12 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     fromZ: 10,
     x: -6,
     z: 14,
-    nowMs: now + 5000,
+    nowMs: now + 10000,
   });
   assert.equal(dropEmpty.ok, false);
   if (!dropEmpty.ok) assert.equal(dropEmpty.reason, 'out_of_coins');
 
-  const activeList = await listActiveSpecialCatCoins(client, now + 5000);
+  const activeList = await listActiveSpecialCatCoins(client, now + 10000);
   assert.equal(activeList.length, 2);
 
   // 5. Friend claims coin #1 atomically (50 -> 51); second claim gets already_taken
@@ -165,7 +165,7 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     const claim1 = await claimSpecialCatCoinAtomic(client, {
       token: drop1.coin.token,
       claimerUserId: 10,
-      nowMs: now + 6000,
+      nowMs: now + 11000,
     });
     assert.equal(claim1.ok, true);
     if (claim1.ok) {
@@ -176,7 +176,7 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     const claimDup = await claimSpecialCatCoinAtomic(client, {
       token: drop1.coin.token,
       claimerUserId: 22,
-      nowMs: now + 6100,
+      nowMs: now + 11100,
     });
     assert.equal(claimDup.ok, false);
     if (!claimDup.ok) assert.equal(claimDup.reason, 'already_taken');
@@ -187,7 +187,7 @@ test('Special Cat Turso Schema, State & Atomic Stealth Coin Scatter (drop & clai
     const ownerClaim = await claimSpecialCatCoinAtomic(client, {
       token: drop2.coin.token,
       claimerUserId: 22,
-      nowMs: now + 6500,
+      nowMs: now + 11500,
     });
     assert.equal(ownerClaim.ok, true);
     if (ownerClaim.ok) {
@@ -552,4 +552,297 @@ test('Authentic 3D Gacha Cat Controller (Option 1) & 3D Coins Controller: 360° 
   coinsCtrl.dispose();
   ctrl.dispose();
   assert.equal(scene.children.includes(ctrl.rootGroup), false);
+});
+
+test('Special Cat 100-coin cap, stealth 8-14s walk interval, and 20 diverse peer provoke scenarios', async () => {
+  const {
+    PHATZE_CAT_LINES,
+    PHATZE_PEER_PROVOKE_SCENARIOS,
+    SPECIAL_CAT_COIN_COOLDOWN_MS,
+    SPECIAL_CAT_COIN_MAX_ACTIVE,
+    SPECIAL_CAT_COIN_WALK_MAX_INTERVAL_MS,
+    SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS,
+    pickRandomProvokeScenario,
+    rollNextSpecialCatWalkCoinIntervalMs,
+  } = await import('@/lib/special_phatze_cat');
+
+  assert.equal(SPECIAL_CAT_COIN_MAX_ACTIVE, 100);
+  assert.equal(SPECIAL_CAT_COIN_COOLDOWN_MS, 4500);
+  assert.equal(SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS, 8000);
+  assert.equal(SPECIAL_CAT_COIN_WALK_MAX_INTERVAL_MS, 14000);
+  assert.equal(rollNextSpecialCatWalkCoinIntervalMs(() => 0), 8000);
+  assert.equal(rollNextSpecialCatWalkCoinIntervalMs(() => 0.5), 11000);
+  assert.equal(rollNextSpecialCatWalkCoinIntervalMs(() => 1), 14000);
+
+  assert.equal(PHATZE_PEER_PROVOKE_SCENARIOS.length, 20);
+  assert.equal(PHATZE_CAT_LINES.provoke.length, 20);
+  assert.ok(PHATZE_CAT_LINES.guardPrank.length >= 4);
+
+  const uniqueIds = new Set(PHATZE_PEER_PROVOKE_SCENARIOS.map((s) => s.id));
+  const uniqueLines = new Set(PHATZE_PEER_PROVOKE_SCENARIOS.map((s) => s.line));
+  assert.equal(uniqueIds.size, 20);
+  assert.equal(uniqueLines.size, 20);
+
+  const styleCounts = new Map();
+  for (const s of PHATZE_PEER_PROVOKE_SCENARIOS) {
+    styleCounts.set(s.style, (styleCounts.get(s.style) ?? 0) + 1);
+  }
+  assert.equal(styleCounts.get('rear_up'), 5);
+  assert.equal(styleCounts.get('taunt_bounce'), 5);
+  assert.equal(styleCounts.get('snob_butt'), 5);
+  assert.equal(styleCounts.get('orbit_circle'), 5);
+
+  const first = PHATZE_PEER_PROVOKE_SCENARIOS[0];
+  const next = pickRandomProvokeScenario(() => 0, first.id);
+  assert.notEqual(next.id, first.id);
+});
+
+test('Special Cat 3D AI: free guard prank trigger (with cooldown) & peer orbit_circle -> snob_butt finale', async () => {
+  const { createPhatzeChaoticCatController } = await import(
+    '@/engine/entities/phatze_chaotic_cat_entity'
+  );
+  const { SPECIAL_CAT_GUARD_PRANK_COOLDOWN_MS } = await import('@/lib/special_phatze_cat');
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  const trackRect = { minX: -24, maxX: 24, minZ: -6, maxZ: 6 };
+  const walkBounds = { minX: -60, maxX: 60, minZ: -45, maxZ: 45 };
+
+  // 1. Guard provoke fires onGuardProvokeHit once when reaching guard
+  const guardCtrl = createPhatzeChaoticCatController({
+    scene,
+    labelsContainer: null,
+    walkBounds,
+    trackRect,
+    initialPos: new THREE.Vector3(0, 0.2, 12),
+    rng: () => 0.1, // nextProvokeAtSec = 14s
+  });
+
+  const ownerPos = new THREE.Vector3(0, 0.2, 12);
+  const guardPos = new THREE.Vector3(4.5, 0.2, 12);
+  camera.position.set(0, 14, 34);
+  camera.lookAt(0, 0.5, 12);
+  camera.updateMatrixWorld();
+
+  let guardHits = 0;
+  let elapsed = 0;
+  const nowBase = Date.parse('2026-12-22T18:00:00+07:00');
+
+  for (let i = 0; i < 360; i++) {
+    elapsed += 0.05; // up to 18s
+    guardCtrl.update({
+      delta: 0.05,
+      elapsed,
+      nowWallMs: nowBase + Math.round(elapsed * 1000),
+      active: true,
+      ownerPos,
+      peers: [],
+      guardPos,
+      camera,
+      cameraMode: 'overview',
+      onGuardProvokeHit: () => {
+        guardHits += 1;
+      },
+    });
+  }
+  assert.equal(guardHits, 1, 'Expected exactly 1 free guard prank hit during first guard provoke');
+  const guardState = guardCtrl.getDebugState();
+  assert.equal(guardState.aiState, 'provoke_fight');
+  assert.equal(guardState.provokeTargetIsGuard, true);
+  assert.ok(SPECIAL_CAT_GUARD_PRANK_COOLDOWN_MS >= 20_000);
+  guardCtrl.dispose();
+
+  // 2. Peer orbit_circle style orbits peer then finishes with snob_butt
+  const peerCtrl = createPhatzeChaoticCatController({
+    scene,
+    labelsContainer: null,
+    walkBounds,
+    trackRect,
+    initialPos: new THREE.Vector3(0, 0.2, 14),
+    rng: () => 0.9, // picks orbit_circle (indices 15..19 out of 20)
+  });
+
+  const peerPos = new THREE.Vector3(3.2, 0.2, 14);
+  let sawOrbitPose = false;
+  let sawSnobButtFinale = false;
+  let pElapsed = 0;
+
+  for (let i = 0; i < 650; i++) {
+    pElapsed += 0.05; // up to 32.5s
+    peerCtrl.update({
+      delta: 0.05,
+      elapsed: pElapsed,
+      nowWallMs: nowBase + Math.round(pElapsed * 1000),
+      active: true,
+      ownerPos: new THREE.Vector3(0, 0.2, 14),
+      peers: [{ id: 99, name: 'Buddy', position: peerPos }],
+      guardPos: null,
+      camera,
+      cameraMode: 'overview',
+    });
+    const st = peerCtrl.getDebugState();
+    if (st.aiState === 'provoke_fight' && st.provokeStyle === 'orbit_circle') {
+      if (st.poseKind === 'orbit_circle') sawOrbitPose = true;
+      if (st.poseKind === 'snob_butt') sawSnobButtFinale = true;
+    }
+  }
+  assert.equal(sawOrbitPose, true, 'Expected cat to enter orbit_circle pose around peer');
+  assert.equal(sawSnobButtFinale, true, 'Expected orbit_circle to finish with snob_butt wiggle');
+  peerCtrl.dispose();
+});
+
+test('Special Cat Regression: instant coin claim cannot bypass 4.5s server cooldown', async () => {
+  const {
+    ensureSpecialCatSchema,
+    dropSpecialCatCoinAtomic,
+    claimSpecialCatCoinAtomic,
+  } = await import('@/lib/special_phatze_cat_schema');
+
+  const client = createClient({ url: ':memory:' });
+  await client.execute(`
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      avatar_emoji TEXT DEFAULT '🤍',
+      points INTEGER DEFAULT 0
+    )
+  `);
+  await client.execute(
+    `INSERT INTO users (id, name, avatar_emoji, points) VALUES (22, 'Phat', '🤍', 10), (10, 'Friend', '🐰', 0)`
+  );
+  await ensureSpecialCatSchema(client);
+
+  const t0 = Date.now();
+  const d1 = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 12,
+    x: 4,
+    z: 14,
+    nowMs: t0,
+  });
+  assert.equal(d1.ok, true);
+
+  // Friend claims coin immediately within 500ms
+  if (d1.ok) {
+    const claim = await claimSpecialCatCoinAtomic(client, {
+      token: d1.coin.token,
+      claimerUserId: 10,
+      nowMs: t0 + 500,
+    });
+    assert.equal(claim.ok, true);
+  }
+
+  // Attempting another drop at t0 + 2000ms (< 4500ms) must STILL be rejected as cooldown!
+  const d2Early = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 12,
+    x: 5,
+    z: 14,
+    nowMs: t0 + 2000,
+  });
+  assert.equal(d2Early.ok, false);
+  if (!d2Early.ok) assert.equal(d2Early.reason, 'cooldown');
+
+  // After >= 4500ms, next drop succeeds
+  const d2Ok = await dropSpecialCatCoinAtomic(client, {
+    ownerUserId: 22,
+    ownerName: 'Phat',
+    fromX: 0,
+    fromZ: 12,
+    x: 6,
+    z: 14,
+    nowMs: t0 + 4600,
+  });
+  assert.equal(d2Ok.ok, true);
+  client.close();
+});
+
+test('Special Cat Regression: track-edge orbit_circle approaches in walk pose without entering track, and puppet preset keeps rear_up', async () => {
+  const { createPhatzeChaoticCatController, isPointInsideTrackRect } = await import(
+    '@/engine/entities/phatze_chaotic_cat_entity'
+  );
+  const { DEFAULT_SPECIAL_CAT_PUPPET_STATE } = await import('@/lib/special_phatze_cat');
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  const trackRect = { minX: -24, maxX: 24, minZ: -6, maxZ: 6 };
+  const walkBounds = { minX: -60, maxX: 60, minZ: -45, maxZ: 45 };
+  camera.position.set(0, 14, 34);
+  camera.lookAt(0, 0.5, 10);
+  camera.updateMatrixWorld();
+
+  // Peer stands close to the south edge of the red track (z = 7.4), cat starts further away (z = 14)
+  const ctrl = createPhatzeChaoticCatController({
+    scene,
+    labelsContainer: null,
+    walkBounds,
+    trackRect,
+    initialPos: new THREE.Vector3(0, 0.2, 14),
+    rng: () => 0.9, // picks orbit_circle
+  });
+
+  const nowBase = Date.parse('2026-12-22T18:00:00+07:00');
+  const peerEdgePos = new THREE.Vector3(0, 0.2, 7.4);
+  let sawWalkApproach = false;
+  let sawOrbitPose = false;
+  let sawSnobButtFinale = false;
+  let elapsed = 0;
+
+  for (let i = 0; i < 650; i++) {
+    elapsed += 0.05;
+    ctrl.update({
+      delta: 0.05,
+      elapsed,
+      nowWallMs: nowBase + Math.round(elapsed * 1000),
+      active: true,
+      ownerPos: new THREE.Vector3(0, 0.2, 14),
+      peers: [{ id: 88, name: 'TrackEdgePeer', position: peerEdgePos }],
+      guardPos: null,
+      camera,
+      cameraMode: 'overview',
+    });
+    const st = ctrl.getDebugState();
+    assert.equal(isPointInsideTrackRect(st.position.x, st.position.z, trackRect, 0.5), false);
+    if (st.aiState === 'provoke_fight' && st.provokeStyle === 'orbit_circle') {
+      if (st.poseKind === 'walk' && !sawOrbitPose) sawWalkApproach = true;
+      if (st.poseKind === 'orbit_circle') sawOrbitPose = true;
+      if (st.poseKind === 'snob_butt') sawSnobButtFinale = true;
+    }
+  }
+  assert.equal(sawWalkApproach, true, 'Expected normal walk pose while approaching peer from afar');
+  assert.equal(sawOrbitPose, true, 'Expected orbit_circle pose after reaching peer');
+  assert.equal(sawSnobButtFinale, true, 'Expected snob_butt finale at end of orbit_circle');
+
+  // Puppet preset with custom speech + forcedAction='provoke' must stay rear_up (not turn butt away)
+  const puppetNow = nowBase + 40_000;
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      speechId: 888,
+      speechText: 'Phat แอบกินชานมอีกแล้วใช่ไหม เรารู้นะ!! 👀🧋',
+      speechExpiresAt: puppetNow + 12_000,
+      forcedAction: 'provoke',
+      forcedActionUntil: puppetNow + 9_000,
+    },
+    puppetNow
+  );
+  ctrl.update({
+    delta: 0.05,
+    elapsed: (elapsed += 0.05),
+    nowWallMs: puppetNow + 50,
+    active: true,
+    ownerPos: new THREE.Vector3(0, 0.2, 14),
+    peers: [],
+    guardPos: null,
+    camera,
+    cameraMode: 'overview',
+  });
+  const pState = ctrl.getDebugState();
+  assert.equal(pState.aiState, 'provoke_fight');
+  assert.equal(pState.provokeStyle, 'rear_up');
+  ctrl.dispose();
 });

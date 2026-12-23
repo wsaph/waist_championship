@@ -15,13 +15,24 @@ import type { IslandTagLayoutManager } from '@/engine/scene/tag_layout_manager';
 import {
   COIN_SABOTAGE_HEADLINE,
   PHATZE_CAT_LINES,
+  SPECIAL_CAT_GUARD_PRANK_COOLDOWN_MS,
   pickRandomLine,
+  pickRandomProvokeScenario,
   type SpecialCatDroppedCoin,
   type SpecialCatForcedAction,
+  type SpecialCatProvokeStyle,
   type SpecialCatPuppetState,
 } from '@/lib/special_phatze_cat';
 
-export type PhatzeCatPoseKind = 'walk' | 'rear_up' | 'lounge' | 'butt' | 'idle';
+export type PhatzeCatPoseKind =
+  | 'walk'
+  | 'rear_up'
+  | 'taunt_bounce'
+  | 'snob_butt'
+  | 'orbit_circle'
+  | 'lounge'
+  | 'butt'
+  | 'idle';
 
 export type PhatzeCatAiState =
   | 'swagger_follow'
@@ -75,12 +86,15 @@ export interface PhatzeCatUpdateInput {
   cameraMode: 'overview' | 'follow' | 'closeup';
   tagLayout?: IslandTagLayoutManager | null;
   sampleGroundY?: (x: number, z: number) => number;
+  onGuardProvokeHit?: (info: { guardPos: THREE.Vector3; nowWallMs: number }) => void;
 }
 
 export interface PhatzeCatDebugState {
   active: boolean;
   aiState: PhatzeCatAiState;
   poseKind: PhatzeCatPoseKind;
+  provokeStyle: SpecialCatProvokeStyle | '';
+  provokeTargetIsGuard: boolean;
   yawRad: number;
   isVisible: boolean;
   isVanished: boolean;
@@ -531,9 +545,19 @@ export function createPhatzeChaoticCatController(
   let bubbleExpiresAtMs = 0;
 
   let nextProvokeAtSec = 13 + rng() * 10;
+  let provokeStartedAtSec = 0;
   let provokeEndsAtSec = 0;
   let provokeTargetPos = new THREE.Vector3();
   let provokeTargetName = '';
+  let provokeTargetPeerId: number | null = null;
+  let provokeTargetIsGuard = false;
+  let provokeStyle: SpecialCatProvokeStyle = 'rear_up';
+  let lastProvokeScenarioId = '';
+  let provokeOrbitAngle = 0;
+  let provokeOrbitDir = 1;
+  let provokeOrbitEntered = false;
+  let provokeGuardPrankFired = false;
+  let nextGuardPrankAllowedMs = 0;
 
   let nextVanishAtSec = 36 + rng() * 20;
   let vanishPhase: 'none' | 'walking_away' | 'hidden' = 'none';
@@ -700,9 +724,26 @@ export function createPhatzeChaoticCatController(
         }
       } else if (state.forcedAction === 'provoke') {
         vanishPhase = 'none';
+        const hasActiveCustomSpeech = Boolean(
+          state.speechText && state.speechExpiresAt > nowWallMs
+        );
+        provokeTargetIsGuard = false;
+        provokeTargetPeerId = null;
+        provokeGuardPrankFired = false;
+        provokeOrbitEntered = false;
+        provokeStartedAtSec = lastElapsedSec;
         provokeEndsAtSec = lastElapsedSec + 7.5;
-        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
-          setBubble(pickRandomLine(PHATZE_CAT_LINES.provoke), nowWallMs, 6000, false);
+        provokeOrbitDir = rng() >= 0.5 ? 1 : -1;
+        if (hasActiveCustomSpeech) {
+          // Preset/live puppet scolding keeps face-to-face rear_up posture
+          provokeStyle = 'rear_up';
+        } else {
+          const scenario = pickRandomProvokeScenario(rng, lastProvokeScenarioId);
+          lastProvokeScenarioId = scenario.id;
+          provokeStyle = scenario.style;
+          if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+            setBubble(scenario.line, nowWallMs, 6000, false);
+          }
         }
       } else if (state.forcedAction === 'clone') {
         vanishPhase = 'none';
@@ -963,6 +1004,8 @@ export function createPhatzeChaoticCatController(
     ) {
       let bestTarget: THREE.Vector3 | null = null;
       let bestName = '';
+      let bestPeerId: number | null = null;
+      let bestIsGuard = false;
       let bestDistSq = 14.5 * 14.5;
 
       for (const peer of input.peers) {
@@ -974,6 +1017,8 @@ export function createPhatzeChaoticCatController(
           bestDistSq = dSq;
           bestTarget = peer.position;
           bestName = peer.name;
+          bestPeerId = peer.id;
+          bestIsGuard = false;
         }
       }
       if (input.guardPos && !isPointInsideTrackRect(input.guardPos.x, input.guardPos.z, trackRect, 0.8)) {
@@ -984,20 +1029,37 @@ export function createPhatzeChaoticCatController(
           bestDistSq = dSq;
           bestTarget = input.guardPos;
           bestName = 'พี่ยาม';
+          bestPeerId = null;
+          bestIsGuard = true;
         }
       }
 
       if (bestTarget) {
         provokeTargetPos.copy(bestTarget);
         provokeTargetName = bestName;
-        provokeEndsAtSec = elapsed + 5.5 + rng() * 2.8;
+        provokeTargetPeerId = bestPeerId;
+        provokeTargetIsGuard = bestIsGuard;
+        provokeGuardPrankFired = false;
+        provokeOrbitEntered = false;
+        provokeStartedAtSec = elapsed;
+        provokeEndsAtSec = elapsed + 5.8 + rng() * 2.8;
         nextProvokeAtSec = provokeEndsAtSec + 14 + rng() * 11;
+        provokeOrbitAngle = Math.atan2(catPos.z - bestTarget.z, catPos.x - bestTarget.x);
+        provokeOrbitDir = rng() >= 0.5 ? 1 : -1;
+
+        let line: string;
+        if (bestIsGuard) {
+          provokeStyle = 'rear_up';
+          const guardLines = PHATZE_CAT_LINES.guardPrank;
+          line = guardLines[Math.floor(rng() * guardLines.length) % guardLines.length];
+        } else {
+          const scenario = pickRandomProvokeScenario(rng, lastProvokeScenarioId);
+          lastProvokeScenarioId = scenario.id;
+          provokeStyle = scenario.style;
+          line = scenario.line;
+        }
         if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
-          const line =
-            provokeTargetName === 'พี่ยาม'
-              ? 'พี่ยาม หลบไปดิ๊ ยืนเกะกะทางเดินดารา! 🥊🐱'
-              : pickRandomLine(PHATZE_CAT_LINES.provoke);
-          setBubble(line, nowWallMs, 5000, false);
+          setBubble(line, nowWallMs, 5200, false);
         }
       } else {
         nextProvokeAtSec = elapsed + 8;
@@ -1140,24 +1202,131 @@ export function createPhatzeChaoticCatController(
           smokePopUntilSec = elapsed + 0.95;
         }
       } else if (aiState === 'provoke_fight') {
+        if (provokeTargetIsGuard && input.guardPos) {
+          provokeTargetPos.copy(input.guardPos);
+        } else if (provokeTargetPeerId !== null) {
+          const livePeer = input.peers.find((p) => p.id === provokeTargetPeerId);
+          if (livePeer) provokeTargetPos.copy(livePeer.position);
+        } else if (input.ownerPos) {
+          provokeTargetPos.copy(input.ownerPos);
+        }
+
         const dx = catPos.x - provokeTargetPos.x;
         const dz = catPos.z - provokeTargetPos.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > 2.05) {
-          const dirX = dist > 0.01 ? dx / dist : 1;
-          const dirZ = dist > 0.01 ? dz / dist : 0;
-          const safe = clampOutsideTrackRect(
-            provokeTargetPos.x + dirX * 1.75,
-            provokeTargetPos.z + dirZ * 1.75,
-            trackRect,
-            1.65
-          );
-          const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
-          _desiredPos.set(bounded.x, 0, bounded.z);
-          isMoving = true;
-          moveSpeed = 4.2;
+        const angleToTarget = Math.atan2(
+          -(provokeTargetPos.z - catPos.z),
+          provokeTargetPos.x - catPos.x
+        );
+
+        if (provokeTargetIsGuard) {
+          if (
+            dist <= 2.55 &&
+            !provokeGuardPrankFired &&
+            nowWallMs >= nextGuardPrankAllowedMs
+          ) {
+            provokeGuardPrankFired = true;
+            nextGuardPrankAllowedMs = nowWallMs + SPECIAL_CAT_GUARD_PRANK_COOLDOWN_MS;
+            puppetBounceUntilSec = elapsed + 0.6;
+            playCatMeowPopSfx();
+            input.onGuardProvokeHit?.({
+              guardPos: provokeTargetPos.clone(),
+              nowWallMs,
+            });
+          }
+          if (dist > 2.05) {
+            const dirX = dist > 0.01 ? dx / dist : 1;
+            const dirZ = dist > 0.01 ? dz / dist : 0;
+            const safe = clampOutsideTrackRect(
+              provokeTargetPos.x + dirX * 1.75,
+              provokeTargetPos.z + dirZ * 1.75,
+              trackRect,
+              1.65
+            );
+            const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+            _desiredPos.set(bounded.x, 0, bounded.z);
+            isMoving = true;
+            moveSpeed = 4.5;
+          } else {
+            targetYaw = angleToTarget;
+          }
         } else {
-          targetYaw = Math.atan2(-(provokeTargetPos.z - catPos.z), provokeTargetPos.x - catPos.x);
+          const provokeDur = Math.max(0.5, provokeEndsAtSec - provokeStartedAtSec);
+          const provokeProg = Math.max(0, Math.min(1, (elapsed - provokeStartedAtSec) / provokeDur));
+
+          if (provokeStyle === 'orbit_circle') {
+            if (provokeProg < 0.72) {
+              if (!provokeOrbitEntered && dist > 2.6) {
+                const dirX = dist > 0.01 ? dx / dist : 1;
+                const dirZ = dist > 0.01 ? dz / dist : 0;
+                const safe = clampOutsideTrackRect(
+                  provokeTargetPos.x + dirX * 1.95,
+                  provokeTargetPos.z + dirZ * 1.95,
+                  trackRect,
+                  1.65
+                );
+                const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+                _desiredPos.set(bounded.x, 0, bounded.z);
+                isMoving = true;
+                moveSpeed = 4.7;
+              } else {
+                if (!provokeOrbitEntered) {
+                  provokeOrbitEntered = true;
+                  provokeOrbitAngle = Math.atan2(
+                    catPos.z - provokeTargetPos.z,
+                    catPos.x - provokeTargetPos.x
+                  );
+                }
+                const orbitRadius = 1.95;
+                const nextAngle = provokeOrbitAngle + provokeOrbitDir * 3.15 * dt;
+                const orbX = provokeTargetPos.x + Math.cos(nextAngle) * orbitRadius;
+                const orbZ = provokeTargetPos.z + Math.sin(nextAngle) * orbitRadius;
+                const safe = clampOutsideTrackRect(orbX, orbZ, trackRect, 1.65);
+                const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+                const blockedByEdge =
+                  safe.clamped ||
+                  Math.abs(bounded.x - safe.x) > 0.01 ||
+                  Math.abs(bounded.z - safe.z) > 0.01;
+                if (blockedByEdge && Math.hypot(bounded.x - catPos.x, bounded.z - catPos.z) < 0.12) {
+                  // Reverse sweep cleanly along the safe side instead of stalling against track/border
+                  provokeOrbitDir *= -1;
+                  provokeOrbitAngle =
+                    Math.atan2(catPos.z - provokeTargetPos.z, catPos.x - provokeTargetPos.x) +
+                    provokeOrbitDir * 3.15 * dt;
+                  const altX = provokeTargetPos.x + Math.cos(provokeOrbitAngle) * orbitRadius;
+                  const altZ = provokeTargetPos.z + Math.sin(provokeOrbitAngle) * orbitRadius;
+                  const altSafe = clampOutsideTrackRect(altX, altZ, trackRect, 1.65);
+                  const altBound = clampToIslandBounds(altSafe.x, altSafe.z, walkBounds);
+                  _desiredPos.set(altBound.x, 0, altBound.z);
+                } else {
+                  provokeOrbitAngle = nextAngle;
+                  _desiredPos.set(bounded.x, 0, bounded.z);
+                }
+                isMoving = Math.hypot(_desiredPos.x - catPos.x, _desiredPos.z - catPos.z) > 0.04;
+                moveSpeed = 5.2;
+              }
+            } else {
+              // Cheeky finale: brake and point butt at peer!
+              isMoving = false;
+              targetYaw = angleToTarget + Math.PI;
+            }
+          } else if (dist > 2.05) {
+            const dirX = dist > 0.01 ? dx / dist : 1;
+            const dirZ = dist > 0.01 ? dz / dist : 0;
+            const safe = clampOutsideTrackRect(
+              provokeTargetPos.x + dirX * 1.75,
+              provokeTargetPos.z + dirZ * 1.75,
+              trackRect,
+              1.65
+            );
+            const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+            _desiredPos.set(bounded.x, 0, bounded.z);
+            isMoving = true;
+            moveSpeed = 4.2;
+          } else {
+            // Snob style turns 180° to show butt to the peer; others face the peer
+            targetYaw = provokeStyle === 'snob_butt' ? angleToTarget + Math.PI : angleToTarget;
+          }
         }
       } else if (vanishPhase !== 'hidden' && nowWallMs < tripWalkUntilMs) {
         // Zoom tightly around owner's feet like a mischievous cat tripping their ankles!
@@ -1296,6 +1465,57 @@ export function createPhatzeChaoticCatController(
         petParts.tailMesh.rotation.z = 0.68;
         petParts.tailMesh.rotation.y = Math.sin(elapsed * 3.2) * 0.25;
       }
+    } else if (
+      aiState === 'provoke_fight' &&
+      provokeStyle === 'orbit_circle' &&
+      provokeOrbitEntered &&
+      isMoving
+    ) {
+      poseKind = 'orbit_circle';
+      // Zoomies circle-orbit around peer with playful bank lean!
+      desiredPoseY = Math.abs(Math.sin(elapsed * 15)) * 0.22 + extraJumpY;
+      desiredPoseX = provokeOrbitDir * 0.24;
+      desiredPoseZ = Math.cos(elapsed * 15) * 0.08;
+      noPhotoSign.visible = false;
+      angerVein.visible = false;
+      if (petParts) {
+        petParts.tailMesh.rotation.z = 0.45;
+        petParts.tailMesh.rotation.y = Math.sin(elapsed * 18) * 0.6;
+      }
+    } else if (
+      aiState === 'provoke_fight' &&
+      !isMoving &&
+      !provokeTargetIsGuard &&
+      (provokeStyle === 'snob_butt' || provokeStyle === 'orbit_circle')
+    ) {
+      poseKind = 'snob_butt';
+      // Cheeky snob butt-wiggle facing away from peer!
+      desiredPoseX = Math.sin(elapsed * 15) * 0.14;
+      desiredPoseZ = -0.14 + Math.cos(elapsed * 15) * 0.06;
+      desiredPoseY = 0.04 + extraJumpY;
+      noPhotoSign.visible = false;
+      angerVein.visible = false;
+      if (petParts) {
+        petParts.tailMesh.rotation.z = 0.24 + Math.sin(elapsed * 17) * 0.2;
+        petParts.tailMesh.rotation.y = Math.sin(elapsed * 17) * 0.62;
+      }
+    } else if (
+      aiState === 'provoke_fight' &&
+      !isMoving &&
+      !provokeTargetIsGuard &&
+      provokeStyle === 'taunt_bounce'
+    ) {
+      poseKind = 'taunt_bounce';
+      // Bouncy food-tempting shimmy hop!
+      desiredPoseY = Math.abs(Math.sin(elapsed * 11)) * 0.26 + extraJumpY;
+      desiredPoseX = Math.sin(elapsed * 11) * 0.2;
+      desiredPoseZ = 0.22 + Math.cos(elapsed * 11) * 0.1;
+      noPhotoSign.visible = false;
+      angerVein.visible = false;
+      if (petParts) {
+        petParts.tailMesh.rotation.z = 0.52;
+        petParts.tailMesh.rotation.y = Math.sin(elapsed * 15) * 0.55;
+      }
     } else if ((aiState === 'provoke_fight' || aiState === 'coin_sabotage') && !isMoving) {
       poseKind = 'rear_up';
       // Option 1 highlight: Rear up on 2 hind legs like a feisty sassy cat!
@@ -1318,7 +1538,9 @@ export function createPhatzeChaoticCatController(
       desiredPoseX = Math.sin(elapsed * wFreq) * 0.09;
       desiredPoseZ = Math.cos(elapsed * wFreq) * 0.06;
       noPhotoSign.visible = false;
-      angerVein.visible = aiState === 'provoke_fight' || aiState === 'coin_sabotage';
+      angerVein.visible =
+        aiState === 'coin_sabotage' ||
+        (aiState === 'provoke_fight' && (provokeTargetIsGuard || provokeStyle === 'rear_up'));
       if (petParts) {
         petParts.tailMesh.rotation.z = 0.62;
         petParts.tailMesh.rotation.y = Math.sin(elapsed * 14) * 0.5;
@@ -1546,6 +1768,8 @@ export function createPhatzeChaoticCatController(
     active: rootGroup.visible,
     aiState,
     poseKind,
+    provokeStyle: aiState === 'provoke_fight' ? provokeStyle : '',
+    provokeTargetIsGuard: aiState === 'provoke_fight' ? provokeTargetIsGuard : false,
     yawRad: currentYaw,
     isVisible: rootGroup.visible && yawPivot.visible,
     isVanished: vanishPhase === 'hidden',

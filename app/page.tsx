@@ -120,6 +120,7 @@ import {
   isOwnerPrankAction,
   isPhatzeSpecialCatWindowActive,
   resolvePhatzeSpecialCatOwner,
+  rollNextSpecialCatWalkCoinIntervalMs,
   sanitizeSpecialCatPuppetState,
   type CoinSabotageActivity,
   type SpecialCatDroppedCoin,
@@ -672,6 +673,7 @@ export default function Arena3DPage() {
   const specialCatCoinsCtrlRef = useRef<SpecialCatCoinsController | null>(null);
   const specialCatCoinsDataRef = useRef<SpecialCatDroppedCoin[]>([]);
   const lastSpecialCoinDropAtRef = useRef<number>(0);
+  const lastCatGuardPrankSyncAtRef = useRef<number>(0);
   const droppingSpecialCoinRef = useRef<boolean>(false);
   const specialCatActiveOwnerIdRef = useRef<number | null>(null);
   const [sabotageModalActivity, setSabotageModalActivity] =
@@ -2007,6 +2009,59 @@ export default function Arena3DPage() {
         droppingSpecialCoinRef.current = false;
       }
     })();
+  };
+
+  const triggerFreeCatGuardPrankRef = useRef<() => void>(() => {});
+  triggerFreeCatGuardPrankRef.current = () => {
+    if (guardPrankFxRef.current) return;
+    const now = Date.now();
+    if (now - lastCatGuardPrankSyncAtRef.current < 15_000) return;
+    if (!GUARD_PRANKS.length) return;
+
+    const uid = currentUserIdRef.current;
+    const ownerId = specialCatActiveOwnerIdRef.current;
+    const isOwnerClient = Boolean(uid && ownerId && uid === ownerId);
+    const isOwnerOnlineRemotely = Boolean(
+      ownerId && !isOwnerClient && now - (remoteLiveEventAtRef.current[ownerId] ?? 0) < 60_000
+    );
+    if (isOwnerOnlineRemotely) return;
+
+    const prank = GUARD_PRANKS[Math.floor(Math.random() * GUARD_PRANKS.length)];
+    if (!prank) return;
+
+    const actorName = '🌸🐱 แมวสามสีพิเศษ';
+    lastCatGuardPrankSyncAtRef.current = now;
+    guardRageRef.current = Math.min(10, guardRageRef.current + 1.8);
+    guardPrankFxRef.current = {
+      prank,
+      actorName,
+      startedAt: performance.now(),
+      durationMs: 3600,
+    };
+
+    if (!isAnyGameOpenRef.current) {
+      confetti({
+        particleCount: 38,
+        spread: 68,
+        origin: { y: 0.62 },
+        colors: ['#f472b6', '#facc15', '#fb923c', '#ffffff'],
+      });
+      showToast(
+        prank.icon,
+        '🌸🐱 แมวสามสีแอบแกล้งพี่ยาม! (ฟรี 0 💰)',
+        `${prank.label} • พี่ยามร้อง: "${prank.guardSpeech}"`
+      );
+    }
+
+    if (isOwnerClient) {
+      broadcastRealtimeEvent('guard_prank', {
+        prankId: prank.id,
+        actorId: 0,
+        actorName,
+        actorGender: 'male',
+        isFreeCatPrank: true,
+      });
+    }
   };
 
   isAnyGameOpenRef.current = games.isAnyGameOpen;
@@ -3465,9 +3520,13 @@ export default function Arena3DPage() {
       } else if (event === 'guard_prank') {
         const prank = GUARD_PRANKS.find((p) => p.id === payload.prankId);
         if (prank) {
-          const actorName = String(payload.actorName || 'ผู้กล้า');
+          const isFreeCatPrank = Boolean(payload.isFreeCatPrank);
+          const actorName = String(payload.actorName || (isFreeCatPrank ? '🌸🐱 แมวสามสีพิเศษ' : 'ผู้กล้า'));
           const actorGender = payload.actorGender === 'female' ? 'female' : 'male';
-          if (actorGender === 'female') {
+          if (isFreeCatPrank) {
+            lastCatGuardPrankSyncAtRef.current = Date.now();
+            guardRageRef.current = Math.min(10, guardRageRef.current + 1.8);
+          } else if (actorGender === 'female') {
             guardRageRef.current = Math.max(0, guardRageRef.current - 2.6);
           } else {
             guardRageRef.current = Math.min(10, guardRageRef.current + 2.8);
@@ -3478,7 +3537,11 @@ export default function Arena3DPage() {
             startedAt: performance.now(),
             durationMs: 3600,
           };
-          showToast(prank.icon, `${actorName} แกล้งพี่ยาม!`, `${prank.label} — "${prank.guardSpeech}"`);
+          showToast(
+            prank.icon,
+            isFreeCatPrank ? `${actorName} แอบแกล้งพี่ยาม! (ฟรี 0 💰)` : `${actorName} แกล้งพี่ยาม!`,
+            `${prank.label} — "${prank.guardSpeech}"`
+          );
         }
       } else if (event === 'status') {
         if (typeof payload.userId !== 'number') return;
@@ -5797,6 +5860,7 @@ export default function Arena3DPage() {
     specialCatCoinsCtrlRef.current = specialCatCoinsController;
     specialCatCoinsController.syncCoins(specialCatCoinsDataRef.current);
     let wasAxisWalkingForCatCoin = false;
+    let nextAxisWalkCatCoinAtMs = 0;
 
     const handleSpecialCatKeyGuard = (ev: KeyboardEvent) => {
       const keyLower = (ev.key || '').toLowerCase();
@@ -8306,11 +8370,14 @@ export default function Arena3DPage() {
                 isWalking = true;
               }
             } else if (hasAxisMove) {
+              const nowAxisMs = Date.now();
               if (!wasAxisWalkingForCatCoin) {
                 wasAxisWalkingForCatCoin = true;
                 triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
-              } else if (Date.now() - lastSpecialCoinDropAtRef.current >= 4200) {
+                nextAxisWalkCatCoinAtMs = nowAxisMs + rollNextSpecialCatWalkCoinIntervalMs();
+              } else if (nowAxisMs >= nextAxisWalkCatCoinAtMs) {
                 triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
+                nextAxisWalkCatCoinAtMs = nowAxisMs + rollNextSpecialCatWalkCoinIntervalMs();
               }
               walkTargetRef.current = null;
               camera.getWorldDirection(scratchCamForward);
@@ -9580,6 +9647,9 @@ export default function Arena3DPage() {
             cameraMode: cameraController.getMode(),
             tagLayout,
             sampleGroundY: sampleIslandGroundY,
+            onGuardProvokeHit: () => {
+              triggerFreeCatGuardPrankRef.current();
+            },
           });
           specialCatCoinsController.update(
             elapsed,
