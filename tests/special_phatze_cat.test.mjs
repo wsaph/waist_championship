@@ -326,20 +326,198 @@ test('Authentic 3D Gacha Cat Controller (Option 1) & 3D Coins Controller: 360° 
   assert.equal(st.poseKind, 'rear_up');
   assert.equal(st.bubbleText, COIN_SABOTAGE_HEADLINE);
 
-  // 6. Live /cat-puppet custom speech
+  // 6. Live /cat-puppet custom speech (snappy 3-5s auto duration, natural expiry, and clearSpeech)
+  const { computeSpecialCatChatDurationSec } = await import('@/lib/special_phatze_cat');
+  assert.equal(computeSpecialCatChatDurationSec('หิวปลาทู'), 3);
+  assert.equal(computeSpecialCatChatDurationSec('Phat แอบกินชานมอีกแล้วใช่ไหม เรารู้นะ!!'), 4);
+  assert.equal(
+    computeSpecialCatChatDurationSec(
+      'นี่คือข้อความที่ค่อนข้างยาวหน่อยเพื่อให้แมวสามสีค้างฟองคำพูดให้อ่านทันครบห้าวินาทีพอดี'
+    ),
+    5
+  );
+
   ctrl.applyPuppetCommand(
     {
       ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
       speechId: 777,
-      speechText: 'Phat แอบกินชานมเหรอ!!',
-      speechExpiresAt: nowBase + 20000,
+      speechText: 'หิวปลาทู!',
+      speechExpiresAt: nowBase + 11000, // 3s from nowBase + 8000
       speakAloud: false,
     },
     nowBase + 8000
   );
   st = ctrl.getDebugState();
   assert.equal(st.isPuppetBubble, true);
-  assert.equal(st.bubbleText, 'Phat แอบกินชานมเหรอ!!');
+  assert.equal(st.bubbleText, 'หิวปลาทู!');
+
+  // After 3.1s (nowBase + 11100), the short 3s bubble clears cleanly
+  ctrl.update({
+    delta: 0.05,
+    elapsed: (elapsed += 0.05),
+    nowWallMs: nowBase + 11100,
+    active: true,
+    ownerPos,
+    ownerIsOnTrack: false,
+    peers: [],
+    camera,
+    cameraMode: 'follow',
+  });
+  st = ctrl.getDebugState();
+  assert.equal(st.bubbleText, '');
+  assert.equal(st.isPuppetBubble, false);
+
+  // clearSpeech immediately clears an active puppet bubble
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      speechId: 778,
+      speechText: 'Phat แอบกินชานมเหรอ!!',
+      speechExpiresAt: nowBase + 16000,
+      speakAloud: false,
+    },
+    nowBase + 11200
+  );
+  assert.equal(ctrl.getDebugState().bubbleText, 'Phat แอบกินชานมเหรอ!!');
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      speechId: 778,
+      speechText: '',
+      speechExpiresAt: 0,
+      speakAloud: false,
+    },
+    nowBase + 11300
+  );
+  assert.equal(ctrl.getDebugState().bubbleText, '');
+
+  // 6b. Giant kaiju scale (`giant`) + 3D Shadow Clones (`clone`) + clean reset on `return`
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      forcedAction: 'giant',
+      forcedActionUntil: nowBase + 24000,
+    },
+    nowBase + 12000
+  );
+  for (let i = 0; i < 20; i++) {
+    ctrl.update({
+      delta: 0.05,
+      elapsed: (elapsed += 0.05),
+      nowWallMs: nowBase + 12050 + i * 50,
+      active: true,
+      ownerPos,
+      ownerIsOnTrack: false,
+      peers: [],
+      camera,
+      cameraMode: 'follow',
+    });
+  }
+  st = ctrl.getDebugState();
+  assert.equal(st.isGiant, true);
+  assert.ok(st.scaleMult > 2.4, `Expected giant scaleMult > 2.4, got ${st.scaleMult}`);
+
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      forcedAction: 'clone',
+      forcedActionUntil: nowBase + 26000,
+    },
+    nowBase + 13100
+  );
+  for (let i = 0; i < 10; i++) {
+    ctrl.update({
+      delta: 0.05,
+      elapsed: (elapsed += 0.05),
+      nowWallMs: nowBase + 13150 + i * 50,
+      active: true,
+      ownerPos,
+      ownerIsOnTrack: false,
+      peers: [],
+      camera,
+      cameraMode: 'follow',
+    });
+  }
+  st = ctrl.getDebugState();
+  assert.equal(st.activeCloneCount, 3);
+  assert.equal(st.isGiant, true); // Giant + Clone combo works simultaneously!
+
+  // `return` resets both giant and clones cleanly
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      forcedAction: 'return',
+      forcedActionUntil: nowBase + 27000,
+    },
+    nowBase + 14000
+  );
+  ctrl.update({
+    delta: 0.05,
+    elapsed: (elapsed += 0.05),
+    nowWallMs: nowBase + 14050,
+    active: true,
+    ownerPos,
+    ownerIsOnTrack: false,
+    peers: [],
+    camera,
+    cameraMode: 'follow',
+  });
+  st = ctrl.getDebugState();
+  assert.equal(st.isGiant, false);
+  assert.equal(st.activeCloneCount, 0);
+
+  // 6c. Owner disruption pranks (`leash_pull` 3D pink leash + `trip_walk` + duration helpers)
+  const {
+    getSpecialCatForcedActionDurationMs,
+    isOwnerPrankAction,
+    isValidSpecialCatForcedAction,
+  } = await import('@/lib/special_phatze_cat');
+  assert.equal(isOwnerPrankAction('paw_screen'), true);
+  assert.equal(isOwnerPrankAction('leash_pull'), true);
+  assert.equal(isOwnerPrankAction('trip_walk'), true);
+  assert.equal(isOwnerPrankAction('hijack_cam'), true);
+  assert.equal(isValidSpecialCatForcedAction('keyboard_smash'), false);
+  assert.equal(getSpecialCatForcedActionDurationMs('paw_screen'), 7000);
+  assert.equal(getSpecialCatForcedActionDurationMs('leash_pull'), 4500);
+  assert.equal(getSpecialCatForcedActionDurationMs('trip_walk'), 6000);
+
+  const farOwnerPos = new THREE.Vector3(6, 0.2, 16);
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      forcedAction: 'leash_pull',
+      forcedActionUntil: nowBase + 20000,
+    },
+    nowBase + 15000
+  );
+  ctrl.update({
+    delta: 0.05,
+    elapsed: (elapsed += 0.05),
+    nowWallMs: nowBase + 15050,
+    active: true,
+    ownerPos: farOwnerPos,
+    ownerIsOnTrack: false,
+    peers: [],
+    camera,
+    cameraMode: 'follow',
+  });
+  st = ctrl.getDebugState();
+  assert.equal(st.leashVisible, true);
+  assert.equal(st.activePrank, 'leash_pull');
+
+  // After leash_pull expires, 3D pink leash hides cleanly
+  ctrl.update({
+    delta: 0.05,
+    elapsed: (elapsed += 0.05),
+    nowWallMs: nowBase + 20500,
+    active: true,
+    ownerPos: farOwnerPos,
+    ownerIsOnTrack: false,
+    peers: [],
+    camera,
+    cameraMode: 'follow',
+  });
+  assert.equal(ctrl.getDebugState().leashVisible, false);
 
   // 7. 3D Coins Controller parabolic toss + walk-over pickup after landing
   const coinsCtrl = createSpecialCatCoinsController(scene, () => 0.2);

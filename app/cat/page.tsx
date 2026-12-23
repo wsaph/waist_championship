@@ -1,0 +1,985 @@
+'use client';
+
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { ArenaRealtimeSync } from '@/network/realtime_sync';
+import {
+  DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+  PHATZE_CAT_REALTIME_EVENT,
+  PHATZE_CAT_SPEECH_ACK_EVENT,
+  computeSpecialCatChatDurationSec,
+  isPhatzeSpecialCatWindowActive,
+  resolvePhatzeSpecialCatOwner,
+  type SpecialCatForcedAction,
+  type SpecialCatPuppetState,
+  type SpecialCatSabotageMode,
+  type SpecialCatScheduleOverride,
+  type SpecialCatTargetMode,
+} from '@/lib/special_phatze_cat';
+
+interface SimpleParticipant {
+  id: number;
+  name: string;
+  emoji?: string;
+  role?: string;
+  stepCount?: number;
+  progressPct?: number;
+  statusText?: string;
+}
+
+interface ChatMessage {
+  id: string;
+  sender: 'cat' | 'owner' | 'system';
+  text: string;
+  at: string;
+  createdAtMs: number;
+  expiresAtMs?: number;
+  speechId?: number;
+  status?: 'sending' | 'sent' | 'error';
+  ackStatus?: 'island' | 'owner';
+  tts?: boolean;
+}
+
+const QUICK_ACTIONS: ReadonlyArray<{
+  act: SpecialCatForcedAction;
+  emoji: string;
+  label: string;
+  pillText: string;
+}> = [
+  { act: 'butt', emoji: '🍑', label: 'หันก้น', pillText: '🍑 สั่งแมวหันก้นใส่กล้อง' },
+  { act: 'clone', emoji: '👥', label: 'แยกร่าง', pillText: '👥 คาถาแยกร่างแมว 4 ตัว!' },
+  { act: 'giant', emoji: '🦖', label: 'ขยายร่าง', pillText: '🦖 ขยายร่างแมวไคจูยักษ์!' },
+];
+
+const PRANK_MENU_ACTIONS: ReadonlyArray<{
+  act: SpecialCatForcedAction;
+  emoji: string;
+  label: string;
+  sub: string;
+  pillText: string;
+}> = [
+  {
+    act: 'paw_screen',
+    emoji: '🐾',
+    label: 'อุ้งเท้าแปะจอ',
+    sub: 'บังจอเจ้าของ ต้องปัด 3 ที',
+    pillText: '🐾 แปะอุ้งเท้าบังจอเจ้าของ!',
+  },
+  {
+    act: 'leash_pull',
+    emoji: '🧲',
+    label: 'ลากเจ้าของกลับ',
+    sub: 'สายจูงชมพู 3D ดึงกลับมา',
+    pillText: '🧲 คล้องสายจูงชมพูลากเจ้าของกลับ!',
+  },
+  {
+    act: 'trip_walk',
+    emoji: '🌀',
+    label: 'สลับปุ่มเดิน',
+    sub: 'พันแข้งพันขา เดินกลับด้าน 6 วิ',
+    pillText: '🌀 วิ่งพันแข้งพันขา สลับปุ่มเดิน 6 วิ!',
+  },
+  {
+    act: 'hijack_cam',
+    emoji: '📸',
+    label: 'แย่งกล้องซูมแมว',
+    sub: 'ดึงกล้องเจ้าของมาซูมแมว 4.5 วิ',
+    pillText: '📸 แย่งกล้องเจ้าของมาซูมแมว!',
+  },
+  {
+    act: 'provoke',
+    emoji: '🥊',
+    label: 'ชูอุ้งเท้าหาเรื่อง',
+    sub: 'ยืนสองขากวนโอ๊ย',
+    pillText: '🥊 สั่งแมวชูอุ้งเท้าหาเรื่อง',
+  },
+];
+
+function formatTimeTh(ms: number): string {
+  return new Date(ms).toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function CatPuppetConsoleInner() {
+  const searchParams = useSearchParams();
+  const initialSay = searchParams.get('say') || '';
+
+  const [catState, setCatState] = useState<SpecialCatPuppetState>(DEFAULT_SPECIAL_CAT_PUPPET_STATE);
+  const [participants, setParticipants] = useState<SimpleParticipant[]>([]);
+  const [speechInput, setSpeechInput] = useState(initialSay);
+  const [speakAloud, setSpeakAloud] = useState<boolean>(false);
+
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [prankMenuOpen, setPrankMenuOpen] = useState<boolean>(false);
+  const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [realtimeReady, setRealtimeReady] = useState<boolean>(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [ownerLiveText, setOwnerLiveText] = useState<string>('');
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  const syncRef = useRef<ArenaRealtimeSync | null>(null);
+  const clientIdRef = useRef<string>(
+    `puppet-${Math.random().toString(36).slice(2, 10)}-${Date.now()}`
+  );
+  const quickSayFiredRef = useRef(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const ownerIdRef = useRef<number | null>(null);
+  const ownerStatusDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seenSpeechIdsRef = useRef<Set<number>>(new Set());
+  const speechAckMapRef = useRef<Map<number, 'island' | 'owner'>>(new Map());
+  const initialOwnerSeededRef = useRef<boolean>(false);
+
+  // Tick once per second for active bubble countdown badge
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const resolvedOwner = useMemo(
+    () => resolvePhatzeSpecialCatOwner(participants, participants, catState),
+    [participants, catState]
+  );
+
+  useEffect(() => {
+    ownerIdRef.current = resolvedOwner?.id ?? null;
+  }, [resolvedOwner]);
+
+  // Seed owner's existing island bubble once on load if present
+  useEffect(() => {
+    if (initialOwnerSeededRef.current || !resolvedOwner) return;
+    const existing = String(resolvedOwner.statusText ?? '').trim();
+    initialOwnerSeededRef.current = true;
+    if (existing) {
+      const now = Date.now();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `owner-init-${now}`,
+          sender: 'owner',
+          text: existing,
+          at: formatTimeTh(now),
+          createdAtMs: now,
+        },
+      ]);
+    }
+  }, [resolvedOwner]);
+
+  // Auto-scroll chat feed when new messages or owner live typing arrive
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, ownerLiveText]);
+
+  // Cleanup owner typing debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (ownerStatusDebounceRef.current) {
+        clearTimeout(ownerStatusDebounceRef.current);
+      }
+    };
+  }, []);
+
+  // Connect lightweight Realtime Sync on waist-arena-live (cat state + island speech ACK + owner's live 'status' bubble)
+  useEffect(() => {
+    const sync = new ArenaRealtimeSync({
+      channelName: 'waist-arena-live',
+      localChannelName: 'waist-arena-local-sync',
+      clientInstanceId: clientIdRef.current,
+      events: [PHATZE_CAT_REALTIME_EVENT, PHATZE_CAT_SPEECH_ACK_EVENT, 'status'],
+      onEvent: (ev, payload) => {
+        if (ev === PHATZE_CAT_SPEECH_ACK_EVENT) {
+          const sid = Number(payload.speechId ?? 0);
+          if (!sid) return;
+          const level: 'island' | 'owner' = payload.viewerIsOwner ? 'owner' : 'island';
+          const prevLevel = speechAckMapRef.current.get(sid);
+          if (prevLevel === 'owner') return;
+          speechAckMapRef.current.set(sid, level);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.speechId === sid && m.ackStatus !== 'owner' ? { ...m, ackStatus: level } : m
+            )
+          );
+        } else if (ev === PHATZE_CAT_REALTIME_EVENT && payload.state) {
+          const incoming = payload.state as SpecialCatPuppetState;
+          setCatState(incoming);
+          if (
+            incoming.speechId > 0 &&
+            incoming.speechText &&
+            !seenSpeechIdsRef.current.has(incoming.speechId)
+          ) {
+            seenSpeechIdsRef.current.add(incoming.speechId);
+            const now = Date.now();
+            setMessages((prev) => [
+              ...prev.slice(-79),
+              {
+                id: `cat-sync-${incoming.speechId}`,
+                sender: 'cat',
+                text: incoming.speechText,
+                at: formatTimeTh(now),
+                createdAtMs: now,
+                expiresAtMs: incoming.speechExpiresAt,
+                speechId: incoming.speechId,
+                status: 'sent',
+                ackStatus: speechAckMapRef.current.get(incoming.speechId),
+                tts: incoming.speakAloud,
+              },
+            ]);
+          }
+        } else if (ev === 'status') {
+          const uid = typeof payload.userId === 'number' ? payload.userId : Number(payload.userId);
+          if (!uid || uid !== ownerIdRef.current) return;
+          const nextText = String(payload.statusText ?? '').trim();
+          setOwnerLiveText(nextText);
+          if (ownerStatusDebounceRef.current) {
+            clearTimeout(ownerStatusDebounceRef.current);
+          }
+          if (!nextText) return;
+          ownerStatusDebounceRef.current = setTimeout(() => {
+            const committed = nextText;
+            const now = Date.now();
+            setOwnerLiveText('');
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && last.sender === 'owner') {
+                if (last.text === committed) return prev;
+                // Update in-place if owner continued editing the same bubble within 4s
+                if (now - last.createdAtMs < 4000) {
+                  const copy = [...prev];
+                  copy[copy.length - 1] = {
+                    ...last,
+                    text: committed,
+                    at: formatTimeTh(now),
+                    createdAtMs: now,
+                  };
+                  return copy;
+                }
+              }
+              return [
+                ...prev.slice(-79),
+                {
+                  id: `owner-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                  sender: 'owner',
+                  text: committed,
+                  at: formatTimeTh(now),
+                  createdAtMs: now,
+                },
+              ];
+            });
+          }, 1400);
+        }
+      },
+      onSubscriptionChange: (sub) => setRealtimeReady(sub),
+    });
+    syncRef.current = sync;
+    sync.connect();
+    return () => {
+      sync.dispose();
+      syncRef.current = null;
+    };
+  }, []);
+
+  const loadInitialData = useCallback(async () => {
+    try {
+      const [catRes, weightsRes] = await Promise.all([
+        fetch('/api/special-cat', { cache: 'no-store' }),
+        fetch('/api/weights', { cache: 'no-store' }),
+      ]);
+      if (catRes.ok) {
+        const d = await catRes.json();
+        if (d?.state) {
+          setCatState(d.state);
+          if (d.state.speechId > 0) {
+            seenSpeechIdsRef.current.add(d.state.speechId);
+          }
+        }
+      }
+      if (weightsRes.ok) {
+        const w = await weightsRes.json();
+        if (Array.isArray(w?.participants)) {
+          const sorted = [...w.participants].sort(
+            (a: SimpleParticipant, b: SimpleParticipant) =>
+              Number(b.stepCount ?? 0) - Number(a.stepCount ?? 0)
+          );
+          setParticipants(sorted);
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadInitialData();
+  }, [loadInitialData]);
+
+  const sendCommand = useCallback(
+    async (
+      patch: {
+        speechText?: string;
+        clearSpeech?: boolean;
+        durationSec?: number;
+        speakAloud?: boolean;
+        forcedAction?: SpecialCatForcedAction;
+        targetMode?: SpecialCatTargetMode;
+        targetUserId?: number | null;
+        scheduleOverride?: SpecialCatScheduleOverride;
+        sabotageMode?: SpecialCatSabotageMode;
+        coinScatterEnabled?: boolean;
+      },
+      options?: {
+        systemLabel?: string;
+        optimisticId?: string;
+        silentBusy?: boolean;
+      }
+    ) => {
+      if (!options?.silentBusy) setBusyAction(true);
+      try {
+        const res = await fetch('/api/special-cat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          if (options?.optimisticId) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === options.optimisticId ? { ...m, status: 'error' } : m))
+            );
+          }
+          return false;
+        }
+        const savedState: SpecialCatPuppetState = data.state;
+        if (savedState.speechId > 0) {
+          seenSpeechIdsRef.current.add(savedState.speechId);
+        }
+        setCatState(savedState);
+
+        // Broadcast instantly to all live island tabs & Supabase Realtime peers
+        syncRef.current?.broadcast(PHATZE_CAT_REALTIME_EVENT, {
+          state: savedState,
+          sentAt: Date.now(),
+        });
+
+        if (options?.optimisticId) {
+          const cachedAck = speechAckMapRef.current.get(savedState.speechId);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === options.optimisticId
+                ? {
+                    ...m,
+                    status: 'sent',
+                    speechId: savedState.speechId,
+                    expiresAtMs: savedState.speechExpiresAt,
+                    ...(cachedAck ? { ackStatus: cachedAck } : {}),
+                  }
+                : m
+            )
+          );
+        } else if (options?.systemLabel) {
+          const now = Date.now();
+          setMessages((prev) => [
+            ...prev.slice(-79),
+            {
+              id: `sys-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              sender: 'system',
+              text: options.systemLabel!,
+              at: formatTimeTh(now),
+              createdAtMs: now,
+            },
+          ]);
+        }
+        return true;
+      } catch {
+        if (options?.optimisticId) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === options.optimisticId ? { ...m, status: 'error' } : m))
+          );
+        }
+        return false;
+      } finally {
+        if (!options?.silentBusy) setBusyAction(false);
+      }
+    },
+    []
+  );
+
+  const sendChatText = useCallback(
+    async (rawText: string, ttsEnabled: boolean) => {
+      const text = rawText.trim().slice(0, 140);
+      if (!text) return false;
+      const now = Date.now();
+      const autoSec = computeSpecialCatChatDurationSec(text);
+      const optimisticId = `cat-${now}-${Math.random().toString(36).slice(2, 6)}`;
+      setMessages((prev) => [
+        ...prev.slice(-79),
+        {
+          id: optimisticId,
+          sender: 'cat',
+          text,
+          at: formatTimeTh(now),
+          createdAtMs: now,
+          expiresAtMs: now + autoSec * 1000,
+          status: 'sending',
+          tts: ttsEnabled,
+        },
+      ]);
+      return sendCommand(
+        { speechText: text, speakAloud: ttsEnabled },
+        { optimisticId, silentBusy: true }
+      );
+    },
+    [sendCommand]
+  );
+
+  // Auto-fire once if opened via quick URL `/cat?say=...`
+  useEffect(() => {
+    if (initialSay && !quickSayFiredRef.current) {
+      quickSayFiredRef.current = true;
+      setSpeechInput('');
+      void sendChatText(initialSay, false);
+    }
+  }, [initialSay, sendChatText]);
+
+  const isWindowLive = isPhatzeSpecialCatWindowActive(nowTick, {
+    scheduleOverride: catState.scheduleOverride,
+  });
+
+  const handleSpeakSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = speechInput.trim();
+    if (!text) return;
+    setSpeechInput('');
+    inputRef.current?.focus();
+    await sendChatText(text, speakAloud);
+  };
+
+  const targetSelectValue =
+    catState.targetMode === 'user' && catState.targetUserId
+      ? `user:${catState.targetUserId}`
+      : catState.targetMode;
+
+  const handleTargetSelectChange = (val: string) => {
+    if (val === 'auto') {
+      void sendCommand(
+        { targetMode: 'auto', targetUserId: null },
+        { systemLabel: '🎯 เปลี่ยนเป้าหมาย: อัตโนมัติ (Phat)' }
+      );
+    } else if (val === 'rank1') {
+      void sendCommand(
+        { targetMode: 'rank1', targetUserId: null },
+        { systemLabel: '👑 เปลี่ยนเป้าหมาย: อันดับ #1 เสมอ' }
+      );
+    } else if (val.startsWith('user:')) {
+      const uid = Number(val.slice(5));
+      if (uid > 0) {
+        const pl = participants.find((p) => p.id === uid);
+        void sendCommand(
+          { targetMode: 'user', targetUserId: uid },
+          { systemLabel: `🎯 เปลี่ยนเป้าหมาย: ${pl?.name || uid}` }
+        );
+      }
+    }
+  };
+
+  return (
+    <main className="h-[100dvh] bg-slate-950 text-slate-100 flex flex-col">
+      <div className="flex-1 flex flex-col w-full max-w-xl mx-auto min-h-0 bg-slate-950 sm:border-x sm:border-slate-800/80">
+        {/* Compact Chat Header */}
+        <header className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-800 bg-slate-900/90 backdrop-blur">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="relative w-10 h-10 rounded-full bg-gradient-to-br from-pink-500/30 to-amber-400/30 border border-pink-400/70 flex items-center justify-center text-xl shrink-0">
+              🐱
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-slate-900 ${
+                  isWindowLive ? 'bg-emerald-400' : 'bg-rose-500'
+                }`}
+              />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-sm font-black text-white truncate">
+                {resolvedOwner ? `คุยกับ ${resolvedOwner.name}` : 'แชทแทนแมวสามสี'}
+              </h1>
+              <div className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
+                <span>{realtimeReady ? '⚡ เรียลไทม์' : '📡 ซิงก์ DB'}</span>
+                <span>·</span>
+                <span>ฟองคำพูด 3–5 วิ</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() =>
+                void sendCommand(
+                  { scheduleOverride: isWindowLive ? 'force_off' : 'force_on' },
+                  {
+                    systemLabel: isWindowLive
+                      ? '⛔ ปิดแมวสามสี (กลับไปเล่นปกติ)'
+                      : '🟢 เปิดแมวสามสีออกป่วนแล้ว!',
+                  }
+                )
+              }
+              title={isWindowLive ? 'กดเพื่อปิดแมวสามสีกลับไปเล่นปกติ' : 'กดเพื่อเปิดแมวสามสีอีกครั้ง'}
+              className={`rounded-full border px-2.5 py-1.5 text-[11px] font-black cursor-pointer transition-all active:scale-95 disabled:opacity-50 ${
+                isWindowLive
+                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-300'
+                  : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-300'
+              }`}
+            >
+              {isWindowLive ? '🟢 เปิดอยู่' : '⛔ ปิดแมว'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="ตั้งค่าแมวสามสี"
+              className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center justify-center text-base cursor-pointer transition-colors"
+            >
+              ⚙️
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable 2-Way Chat Feed */}
+        <section className="flex-1 overflow-y-auto px-3.5 py-4 space-y-2.5">
+          {messages.length === 0 && !ownerLiveText && (
+            <div className="h-full flex flex-col items-center justify-center text-center px-6 text-slate-400 gap-2">
+              <div className="text-4xl">🐱💬</div>
+              <div className="text-sm font-bold text-slate-300">
+                พิมพ์คุยกับ {resolvedOwner?.name || 'เจ้าของ'} ได้เลย
+              </div>
+              <p className="text-xs text-slate-500 max-w-xs">
+                ข้อความจะเด้งเป็นฟองคำพูด 💬 บนหัวแมวสามสีทันที 3–5 วินาที และถ้าเจ้าของพิมพ์บนเกาะจะเด้งขึ้นฝั่งซ้ายให้อัตโนมัติ
+              </p>
+            </div>
+          )}
+
+          {messages.map((msg) => {
+            if (msg.sender === 'system') {
+              return (
+                <div key={msg.id} className="flex justify-center">
+                  <span className="rounded-full bg-slate-900 border border-slate-800 px-3 py-1 text-[11px] text-slate-400">
+                    {msg.text} · {msg.at}
+                  </span>
+                </div>
+              );
+            }
+
+            if (msg.sender === 'owner') {
+              return (
+                <div key={msg.id} className="flex items-end gap-2 max-w-[85%]">
+                  <div className="w-7 h-7 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-xs shrink-0">
+                    {resolvedOwner?.emoji || '🤍'}
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="rounded-2xl rounded-bl-sm bg-slate-800 border border-slate-700/80 px-3.5 py-2 text-sm text-slate-100 break-words">
+                      {msg.text}
+                    </div>
+                    <div className="text-[10px] text-slate-500 pl-1">
+                      {resolvedOwner?.name || 'เจ้าของ'} · {msg.at}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            const remainSec =
+              msg.expiresAtMs && msg.expiresAtMs > nowTick
+                ? Math.ceil((msg.expiresAtMs - nowTick) / 1000)
+                : 0;
+            const isActiveOnIsland =
+              remainSec > 0 &&
+              (!msg.speechId || catState.speechId === msg.speechId) &&
+              msg.status !== 'error';
+
+            return (
+              <div key={msg.id} className="flex justify-end">
+                <div className="max-w-[85%] flex flex-col items-end space-y-0.5">
+                  <div
+                    className={`rounded-2xl rounded-br-sm px-3.5 py-2 text-sm font-medium break-words shadow-sm ${
+                      msg.status === 'error'
+                        ? 'bg-rose-900/70 border border-rose-500/60 text-rose-100'
+                        : 'bg-gradient-to-br from-pink-500 to-amber-500 text-slate-950 font-semibold'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 text-[10px] text-slate-500 pr-1">
+                    {msg.tts && <span title="อ่านออกเสียง TTS">🔊</span>}
+                    {msg.status === 'sending' && <span>กำลังส่ง...</span>}
+                    {msg.status === 'error' && (
+                      <span className="text-rose-400">ส่งไม่สำเร็จ</span>
+                    )}
+                    {msg.status !== 'sending' && msg.status !== 'error' && (
+                      isActiveOnIsland ? (
+                        <span className="text-emerald-400 font-bold">
+                          💬 กำลังพูดบนเกาะ {remainSec} วิ
+                          {msg.ackStatus === 'owner'
+                            ? ' · ✓✓ เจ้าของเห็นแล้ว'
+                            : msg.ackStatus === 'island'
+                              ? ' · ✓ ขึ้นจอแล้ว'
+                              : ''}
+                        </span>
+                      ) : msg.ackStatus === 'owner' ? (
+                        <span className="text-emerald-400 font-bold">✓✓ เจ้าของเห็นแล้ว</span>
+                      ) : msg.ackStatus === 'island' ? (
+                        <span className="text-cyan-400 font-semibold">✓ แมวพูดบนเกาะแล้ว</span>
+                      ) : (
+                        <span className="text-slate-400">✓ ส่งแล้ว</span>
+                      )
+                    )}
+                    <span>{msg.at}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Owner Live Typing Preview from Island Speech Bubble */}
+          {ownerLiveText && (
+            <div className="flex items-end gap-2 max-w-[85%] opacity-85">
+              <div className="w-7 h-7 rounded-full bg-slate-800 border border-amber-400/50 flex items-center justify-center text-xs shrink-0">
+                {resolvedOwner?.emoji || '🤍'}
+              </div>
+              <div className="space-y-0.5">
+                <div className="rounded-2xl rounded-bl-sm bg-slate-800/80 border border-dashed border-amber-400/50 px-3.5 py-2 text-sm text-slate-200 break-words">
+                  {ownerLiveText}
+                </div>
+                <div className="text-[10px] text-amber-300/80 pl-1">กำลังพิมพ์บนเกาะ...</div>
+              </div>
+            </div>
+          )}
+
+          <div ref={chatEndRef} />
+        </section>
+
+        {/* Minimal Quick Action Strip (5 Compact Pills + Collapsible 😈 ป่วน Popover) */}
+        <div className="relative shrink-0 px-2.5 pt-2 pb-1.5 border-t border-slate-800/80 bg-slate-900/60">
+          {prankMenuOpen && (
+            <div className="mb-2 rounded-2xl border border-pink-400/50 bg-slate-900/95 p-2.5 shadow-2xl space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-black text-pink-300">
+                  😈 เลือกท่าป่วนชีวิตเจ้าของ
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPrankMenuOpen(false)}
+                  className="text-xs font-bold text-slate-400 hover:text-white cursor-pointer px-1.5"
+                  aria-label="ปิดเมนูป่วน"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {PRANK_MENU_ACTIONS.map((prank) => {
+                  const isActive =
+                    catState.forcedAction === prank.act && catState.forcedActionUntil > nowTick;
+                  return (
+                    <button
+                      key={prank.act}
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => {
+                        setPrankMenuOpen(false);
+                        void sendCommand(
+                          { forcedAction: prank.act },
+                          { systemLabel: prank.pillText }
+                        );
+                      }}
+                      className={`rounded-xl border px-2.5 py-2 text-left cursor-pointer transition-all active:scale-[0.98] disabled:opacity-50 ${
+                        isActive
+                          ? 'bg-pink-500/25 border-pink-400 text-pink-100'
+                          : 'bg-slate-950/90 hover:bg-slate-800 border-slate-800 hover:border-pink-400/50 text-slate-100'
+                      }`}
+                    >
+                      <div className="text-xs font-black flex items-center gap-1">
+                        <span>{prank.emoji}</span>
+                        <span className="truncate">{prank.label}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">{prank.sub}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {(() => {
+            const isVanishedNow =
+              catState.forcedAction === 'vanish' && catState.forcedActionUntil > nowTick;
+            const isAnyPrankActive = PRANK_MENU_ACTIONS.some(
+              (p) => catState.forcedAction === p.act && catState.forcedActionUntil > nowTick
+            );
+            return (
+              <div className="grid grid-cols-5 gap-1">
+                {QUICK_ACTIONS.map((btn) => {
+                  const isActive =
+                    catState.forcedAction === btn.act && catState.forcedActionUntil > nowTick;
+                  return (
+                    <button
+                      key={btn.act}
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() =>
+                        void sendCommand({ forcedAction: btn.act }, { systemLabel: btn.pillText })
+                      }
+                      className={`rounded-full active:scale-95 border px-1.5 py-1.5 text-[11px] font-bold flex items-center justify-center gap-0.5 cursor-pointer transition-all disabled:opacity-50 ${
+                        isActive
+                          ? 'bg-pink-500/25 border-pink-400 text-pink-200'
+                          : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700/80 text-slate-100'
+                      }`}
+                    >
+                      <span>{btn.emoji}</span>
+                      <span className="truncate">{btn.label}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() =>
+                    void sendCommand(
+                      { forcedAction: isVanishedNow ? 'return' : 'vanish' },
+                      {
+                        systemLabel: isVanishedNow
+                          ? '🐾 เรียกแมวกลับมาหาเจ้าของ'
+                          : '💨 สั่งแมวปาควันหายตัว',
+                      }
+                    )
+                  }
+                  className={`rounded-full active:scale-95 border px-1.5 py-1.5 text-[11px] font-bold flex items-center justify-center gap-0.5 cursor-pointer transition-all disabled:opacity-50 ${
+                    isVanishedNow
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                      : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700/80 text-slate-100'
+                  }`}
+                >
+                  <span>{isVanishedNow ? '🐾' : '💨'}</span>
+                  <span className="truncate">{isVanishedNow ? 'กลับมา' : 'หายตัว'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrankMenuOpen((v) => !v)}
+                  className={`rounded-full active:scale-95 border px-1.5 py-1.5 text-[11px] font-bold flex items-center justify-center gap-0.5 cursor-pointer transition-all ${
+                    prankMenuOpen || isAnyPrankActive
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                      : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700/80 text-slate-100'
+                  }`}
+                >
+                  <span>😈</span>
+                  <span className="truncate">ป่วน</span>
+                </button>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Bottom Chat Input Bar */}
+        <form
+          onSubmit={handleSpeakSubmit}
+          className="shrink-0 flex items-center gap-2 px-3 py-2.5 bg-slate-900 border-t border-slate-800"
+        >
+          <button
+            type="button"
+            onClick={() => setSpeakAloud((v) => !v)}
+            title={speakAloud ? 'ปิดเสียงอ่านภาษาไทย (TTS)' : 'เปิดเสียงอ่านภาษาไทย (TTS)'}
+            className={`w-9 h-9 rounded-full border flex items-center justify-center text-base shrink-0 cursor-pointer transition-colors ${
+              speakAloud
+                ? 'bg-pink-500/25 border-pink-400 text-pink-200'
+                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {speakAloud ? '🔊' : '🔇'}
+          </button>
+
+          <input
+            ref={inputRef}
+            type="text"
+            maxLength={140}
+            value={speechInput}
+            onChange={(e) => setSpeechInput(e.target.value)}
+            placeholder={`พิมพ์ให้แมวคุยกับ ${resolvedOwner?.name || 'เจ้าของ'}...`}
+            className="flex-1 min-w-0 rounded-full bg-slate-950 border border-slate-700 focus:border-pink-400 px-4 py-2 text-sm text-white placeholder:text-slate-500 outline-none"
+          />
+
+          <button
+            type="submit"
+            disabled={!speechInput.trim()}
+            aria-label="ส่งข้อความ"
+            className="w-9 h-9 rounded-full bg-gradient-to-br from-pink-500 to-amber-500 hover:brightness-110 text-slate-950 font-black flex items-center justify-center text-sm shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-all"
+          >
+            ➤
+          </button>
+        </form>
+      </div>
+
+      {/* Settings Drawer (Hidden Unless ⚙️ Clicked) */}
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-slate-700 p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-black text-pink-300">⚙️ ตั้งค่าแมวสามสี</h2>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* 1. Cat On / Pause */}
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5">
+              <div>
+                <div className="text-xs font-bold text-slate-100">ปล่อยแมวป่วนบนเกาะ</div>
+                <div className="text-[11px] text-slate-400">
+                  {isWindowLive ? 'กำลังแสดงตัวอยู่ตอนนี้' : 'เก็บแมวพักชั่วคราว'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() =>
+                  void sendCommand(
+                    { scheduleOverride: isWindowLive ? 'force_off' : 'force_on' },
+                    { systemLabel: isWindowLive ? '⛔ พักแมวชั่วคราว' : '🟢 ปล่อยแมวออกป่วนแล้ว' }
+                  )
+                }
+                className={`rounded-full px-3.5 py-1.5 text-xs font-black cursor-pointer transition-colors ${
+                  isWindowLive
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-700 text-slate-200'
+                }`}
+              >
+                {isWindowLive ? 'เปิดอยู่' : 'ปิดอยู่'}
+              </button>
+            </div>
+
+            {/* 2. Stealth Coin Scatter Toggle */}
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-950/80 border border-slate-800 px-3.5 py-2.5">
+              <div>
+                <div className="text-xs font-bold text-slate-100">🪙 แอบโปรยเหรียญเจ้าของ</div>
+                <div className="text-[11px] text-slate-400">
+                  เดินทีแอบโยน 1 เหรียญให้คนอื่นเก็บเนียนๆ
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() =>
+                  void sendCommand(
+                    { coinScatterEnabled: !catState.coinScatterEnabled },
+                    {
+                      systemLabel: catState.coinScatterEnabled
+                        ? '😴 ปิดโหมดแอบโปรยเหรียญ'
+                        : '🪙 เปิดโหมดแอบโปรยเหรียญ',
+                    }
+                  )
+                }
+                className={`rounded-full px-3.5 py-1.5 text-xs font-black cursor-pointer transition-colors ${
+                  catState.coinScatterEnabled
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-slate-700 text-slate-200'
+                }`}
+              >
+                {catState.coinScatterEnabled ? 'เปิดอยู่' : 'ปิดอยู่'}
+              </button>
+            </div>
+
+            {/* 3. Coin Sabotage Mode */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-bold text-slate-300">💰 ระดับการขวางหาเหรียญ</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'playful', label: '😈 แกล้ง 2 ที' },
+                    { id: 'strict', label: '🔒 ขวาง 100%' },
+                    { id: 'off', label: '😴 ปิด' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      void sendCommand(
+                        { sabotageMode: opt.id },
+                        { systemLabel: `💰 โหมดขวางเหรียญ: ${opt.label}` }
+                      )
+                    }
+                    className={`rounded-xl border px-2 py-2 text-xs font-bold cursor-pointer ${
+                      catState.sabotageMode === opt.id
+                        ? 'bg-pink-500 text-white border-pink-300'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 4. Target Owner Selector (Single Unified Dropdown) */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-300">
+                🎯 เป้าหมายที่แมวเกาะติด
+              </label>
+              <select
+                value={targetSelectValue}
+                disabled={busyAction}
+                onChange={(e) => handleTargetSelectChange(e.target.value)}
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-pink-400"
+              >
+                <option value="auto">🎯 อัตโนมัติ (ชื่อ Phat / phatze)</option>
+                <option value="rank1">👑 เกาะแชมป์อันดับ #1 เสมอ</option>
+                {participants.map((p, idx) => (
+                  <option key={p.id} value={`user:${p.id}`}>
+                    👤 #{idx + 1} {p.emoji || '🐾'} {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Utility: Clear bubble immediately */}
+            <div className="pt-1 border-t border-slate-800 flex justify-end">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => {
+                  void sendCommand({ clearSpeech: true }, { systemLabel: '🧹 ล้างฟองคำพูดบนหัวแมว' });
+                  setSettingsOpen(false);
+                }}
+                className="text-xs font-bold text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                🧹 ล้างฟองคำพูดบนหัวแมวตอนนี้
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
+
+export default function CatPuppetSecretPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-[100dvh] bg-slate-950 text-slate-300 flex items-center justify-center text-sm font-bold">
+          กำลังเข้าห้องแชทแมวสามสี... 🐱💬
+        </div>
+      }
+    >
+      <CatPuppetConsoleInner />
+    </Suspense>
+  );
+}

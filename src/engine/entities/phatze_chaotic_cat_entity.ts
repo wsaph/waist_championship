@@ -99,6 +99,11 @@ export interface PhatzeCatDebugState {
   isVisible: boolean;
   isVanished: boolean;
   isButtLocked: boolean;
+  isGiant: boolean;
+  scaleMult: number;
+  activeCloneCount: number;
+  leashVisible: boolean;
+  activePrank: SpecialCatForcedAction;
   bubbleText: string;
   isPuppetBubble: boolean;
   position: { x: number; y: number; z: number };
@@ -453,6 +458,62 @@ export function createPhatzeChaoticCatController(
   const { smokeGroup, noteGroup, smokePuffs } = createSmokeAndNoteGroup();
   rootGroup.add(smokeGroup, noteGroup);
 
+  // World-space container for Shadow Clones (lazily populated when `clone` triggers)
+  interface ShadowCloneActor {
+    group: THREE.Group;
+    yawPivot: THREE.Group;
+    posePivot: THREE.Group;
+    petParts: PetMeshParts | null;
+    smokeGroup: THREE.Group;
+    smokePuffs: THREE.Mesh[];
+    orbitOffsetRad: number;
+    yaw: number;
+    popScale: number;
+  }
+  const CLONE_COUNT = 3;
+  const clonesRoot = new THREE.Group();
+  clonesRoot.visible = false;
+  scene.add(clonesRoot);
+  const shadowClones: ShadowCloneActor[] = [];
+
+  const ensureShadowClones = () => {
+    if (shadowClones.length > 0) return;
+    for (let i = 0; i < CLONE_COUNT; i++) {
+      const cGroup = new THREE.Group();
+      const cYaw = new THREE.Group();
+      const cPose = new THREE.Group();
+      cGroup.add(cYaw);
+      cYaw.add(cPose);
+
+      const cPet = buildPetMesh('pet_gacha_calico_cat');
+      if (cPet) {
+        cPet.petGroup.scale.set(1.36, 1.32, 1.42);
+        cPet.petGroup.traverse((obj) => {
+          obj.userData.isPhatzeSpecialCat = true;
+        });
+        cPose.add(cPet.petGroup);
+      }
+
+      const cSmoke = createSmokeAndNoteGroup();
+      disposeObject3D(cSmoke.noteGroup);
+      cGroup.add(cSmoke.smokeGroup);
+      cYaw.visible = false;
+
+      clonesRoot.add(cGroup);
+      shadowClones.push({
+        group: cGroup,
+        yawPivot: cYaw,
+        posePivot: cPose,
+        petParts: cPet,
+        smokeGroup: cSmoke.smokeGroup,
+        smokePuffs: cSmoke.smokePuffs,
+        orbitOffsetRad: (i * TWO_PI) / CLONE_COUNT,
+        yaw: 0,
+        popScale: 0.05,
+      });
+    }
+  };
+
   // Floating DOM tag + speech bubble
   let tagEl: HTMLDivElement | null = null;
   let speechBubbleEl: HTMLElement | null = null;
@@ -504,6 +565,31 @@ export function createPhatzeChaoticCatController(
   let vanishReturnsAtSec = 0;
   let smokePopUntilSec = 0;
 
+  let giantUntilMs = 0;
+  let currentSizeMult = 1;
+  let cloneUntilMs = 0;
+  let wasCloneActive = false;
+  let cloneSmokeUntilSec = 0;
+  let leashPullUntilMs = 0;
+  let tripWalkUntilMs = 0;
+  let hijackCamUntilMs = 0;
+  let lastNowWallMs = 0;
+
+  // 3D Pink Leash Mesh connecting cat to owner during `leash_pull`
+  const leashGroup = new THREE.Group();
+  const leashCord = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.055, 0.055, 1, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0xf472b6,
+      emissive: 0xec4899,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+    })
+  );
+  leashGroup.add(leashCord);
+  leashGroup.visible = false;
+  scene.add(leashGroup);
+
   let nextIdleChatterAtSec = 7 + rng() * 7;
   let idleStillSec = 0;
   let coinSabotagePos: THREE.Vector3 | null = null;
@@ -524,6 +610,10 @@ export function createPhatzeChaoticCatController(
   const _camForward = new THREE.Vector3();
   const _toCat = new THREE.Vector3();
   const _desiredPos = new THREE.Vector3();
+  const _leashStart = new THREE.Vector3();
+  const _leashEnd = new THREE.Vector3();
+  const _leashDir = new THREE.Vector3();
+  const _upAxis = new THREE.Vector3(0, 1, 0);
 
   const setBubble = (text: string, nowWallMs: number, durationMs: number, puppetStyle = false) => {
     currentBubbleText = text;
@@ -535,7 +625,7 @@ export function createPhatzeChaoticCatController(
       speechBubbleEl.classList.add('hidden');
       return;
     }
-    speechBubbleEl.textContent = puppetStyle ? `🎙️ ${text}` : `💬 ${text}`;
+    speechBubbleEl.textContent = `💬 ${text}`;
     speechBubbleEl.classList.remove('hidden');
     if (puppetStyle) {
       speechBubbleEl.style.background = '#FEF08A';
@@ -557,13 +647,16 @@ export function createPhatzeChaoticCatController(
   };
 
   const applyPuppetCommand = (state: SpecialCatPuppetState, nowWallMs: number = Date.now()) => {
-    if (
+    lastNowWallMs = nowWallMs;
+    if (!state.speechText && state.speechExpiresAt === 0 && isPuppetBubble) {
+      setBubble('', nowWallMs, 0, false);
+    } else if (
       state.speechId > lastAppliedSpeechId &&
       state.speechText &&
       state.speechExpiresAt > nowWallMs
     ) {
       lastAppliedSpeechId = state.speechId;
-      const remainMs = Math.max(4000, state.speechExpiresAt - nowWallMs);
+      const remainMs = Math.max(1800, state.speechExpiresAt - nowWallMs);
       setBubble(state.speechText, nowWallMs, remainMs, true);
       puppetBounceUntilSec = lastElapsedSec + 0.7;
 
@@ -596,6 +689,10 @@ export function createPhatzeChaoticCatController(
       } else if (state.forcedAction === 'vanish') {
         vanishPhase = 'hidden';
         vanishReturnsAtSec = lastElapsedSec + 12;
+        cloneUntilMs = 0;
+        leashPullUntilMs = 0;
+        tripWalkUntilMs = 0;
+        hijackCamUntilMs = 0;
         smokePopUntilSec = lastElapsedSec + 0.9;
         if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
           setBubble(pickRandomLine(PHATZE_CAT_LINES.vanish), nowWallMs, 3500, false);
@@ -603,6 +700,11 @@ export function createPhatzeChaoticCatController(
       } else if (state.forcedAction === 'return') {
         vanishPhase = 'none';
         forcedButtUntilMs = 0;
+        giantUntilMs = 0;
+        cloneUntilMs = 0;
+        leashPullUntilMs = 0;
+        tripWalkUntilMs = 0;
+        hijackCamUntilMs = 0;
         isButtLocked = false;
         smokePopUntilSec = lastElapsedSec + 0.7;
         if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
@@ -643,6 +745,56 @@ export function createPhatzeChaoticCatController(
             setBubble(scenario.line, nowWallMs, 6000, false);
           }
         }
+      } else if (state.forcedAction === 'clone') {
+        vanishPhase = 'none';
+        cloneUntilMs = Math.max(cloneUntilMs, state.forcedActionUntil);
+        smokePopUntilSec = lastElapsedSec + 0.9;
+        cloneSmokeUntilSec = lastElapsedSec + 0.95;
+        puppetBounceUntilSec = lastElapsedSec + 0.65;
+        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+          setBubble(pickRandomLine(PHATZE_CAT_LINES.clone), nowWallMs, 4500, false);
+        }
+        playCatMeowPopSfx();
+      } else if (state.forcedAction === 'giant') {
+        vanishPhase = 'none';
+        giantUntilMs = Math.max(giantUntilMs, state.forcedActionUntil);
+        smokePopUntilSec = lastElapsedSec + 0.9;
+        puppetBounceUntilSec = lastElapsedSec + 0.75;
+        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+          setBubble(pickRandomLine(PHATZE_CAT_LINES.giant), nowWallMs, 4500, false);
+        }
+        playCatMeowPopSfx();
+      } else if (state.forcedAction === 'paw_screen') {
+        vanishPhase = 'none';
+        puppetBounceUntilSec = lastElapsedSec + 1.1;
+        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+          setBubble(pickRandomLine(PHATZE_CAT_LINES.pawScreen), nowWallMs, 4500, false);
+        }
+        playCatMeowPopSfx();
+      } else if (state.forcedAction === 'leash_pull') {
+        vanishPhase = 'none';
+        leashPullUntilMs = Math.max(leashPullUntilMs, state.forcedActionUntil);
+        puppetBounceUntilSec = lastElapsedSec + 0.7;
+        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+          setBubble(pickRandomLine(PHATZE_CAT_LINES.leashPull), nowWallMs, 4500, false);
+        }
+        playCatMeowPopSfx();
+      } else if (state.forcedAction === 'trip_walk') {
+        vanishPhase = 'none';
+        tripWalkUntilMs = Math.max(tripWalkUntilMs, state.forcedActionUntil);
+        puppetBounceUntilSec = lastElapsedSec + 0.7;
+        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+          setBubble(pickRandomLine(PHATZE_CAT_LINES.tripWalk), nowWallMs, 4500, false);
+        }
+        playCatMeowPopSfx();
+      } else if (state.forcedAction === 'hijack_cam') {
+        vanishPhase = 'none';
+        hijackCamUntilMs = Math.max(hijackCamUntilMs, state.forcedActionUntil);
+        puppetBounceUntilSec = lastElapsedSec + 1.1;
+        if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
+          setBubble(pickRandomLine(PHATZE_CAT_LINES.hijackCam), nowWallMs, 4500, false);
+        }
+        playCatMeowPopSfx();
       }
     }
   };
@@ -699,9 +851,12 @@ export function createPhatzeChaoticCatController(
     const elapsed = input.elapsed;
     const nowWallMs = input.nowWallMs;
     lastElapsedSec = elapsed;
+    lastNowWallMs = nowWallMs;
 
     if (!input.active || !input.ownerPos) {
       rootGroup.visible = false;
+      clonesRoot.visible = false;
+      leashGroup.visible = false;
       if (tagEl && input.tagLayout) {
         input.tagLayout.hideTag(tagEl);
       } else if (tagEl) {
@@ -1173,6 +1328,20 @@ export function createPhatzeChaoticCatController(
             targetYaw = provokeStyle === 'snob_butt' ? angleToTarget + Math.PI : angleToTarget;
           }
         }
+      } else if (vanishPhase !== 'hidden' && nowWallMs < tripWalkUntilMs) {
+        // Zoom tightly around owner's feet like a mischievous cat tripping their ankles!
+        const ang = elapsed * 5.6;
+        const weaveR = 1.45 + Math.sin(elapsed * 9) * 0.22;
+        const rawX = input.ownerPos.x + Math.cos(ang) * weaveR;
+        const rawZ = input.ownerPos.z + Math.sin(ang) * weaveR;
+        const safe = clampOutsideTrackRect(rawX, rawZ, trackRect, 1.55);
+        const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+        _desiredPos.set(bounded.x, 0, bounded.z);
+        isMoving = true;
+        moveSpeed = 7.2;
+      } else if (vanishPhase !== 'hidden' && nowWallMs < leashPullUntilMs) {
+        // Plant feet and face owner while tugging the 3D pink leash!
+        targetYaw = Math.atan2(-(input.ownerPos.z - catPos.z), input.ownerPos.x - catPos.x);
       } else {
         const dx = input.ownerPos.x - catPos.x;
         const dz = input.ownerPos.z - catPos.z;
@@ -1396,6 +1565,24 @@ export function createPhatzeChaoticCatController(
     posePivot.position.y += (desiredPoseY - posePivot.position.y) * poseAlpha;
     posePivot.scale.set(desiredScaleX, desiredScaleY, 1);
 
+    // =========================================================================
+    // 5. GIANT KAIJU CAT SCALING (`giant`) & 3D SHADOW CLONES (`clone`)
+    // =========================================================================
+    const isGiantActive = vanishPhase !== 'hidden' && nowWallMs < giantUntilMs;
+    const targetSizeMult = isGiantActive ? 2.75 : 1.0;
+    const sizeAlpha = 1 - Math.exp(-8.5 * dt);
+    currentSizeMult += (targetSizeMult - currentSizeMult) * sizeAlpha;
+    if (Math.abs(currentSizeMult - targetSizeMult) < 0.004) {
+      currentSizeMult = targetSizeMult;
+    }
+    const giantWobble = isGiantActive ? 1 + Math.sin(elapsed * 7.5) * 0.035 : 1;
+    yawPivot.scale.set(
+      currentSizeMult * giantWobble,
+      currentSizeMult / Math.sqrt(giantWobble),
+      currentSizeMult * giantWobble
+    );
+    propsBillboard.scale.setScalar(0.85 + currentSizeMult * 0.28);
+
     // Authentic Gacha Sakura FX (aura ring, petals, golden sparkles, spinning lucky heart!)
     if (petParts && yawPivot.visible) {
       petParts.animateFx?.(elapsed, 0);
@@ -1404,8 +1591,8 @@ export function createPhatzeChaoticCatController(
     // Ninja Smoke Puff animation
     if (elapsed < smokePopUntilSec) {
       smokeGroup.visible = true;
-      const prog = 1 - (smokePopUntilSec - elapsed) / 0.95;
-      smokeGroup.scale.setScalar(0.45 + prog * 1.15);
+      const prog = Math.max(0, Math.min(1, 1 - (smokePopUntilSec - elapsed) / 0.95));
+      smokeGroup.scale.setScalar((0.45 + prog * 1.15) * (0.65 + currentSizeMult * 0.35));
       smokeGroup.rotation.y = elapsed * 2.5;
       for (let i = 0; i < smokePuffs.length; i++) {
         smokePuffs[i].position.y = 0.45 + (i % 3) * 0.24 + prog * 0.38;
@@ -1414,11 +1601,149 @@ export function createPhatzeChaoticCatController(
       smokeGroup.visible = false;
     }
 
+    // Shadow Clone Jutsu (3 extra 3D calico cats orbiting the owner -> 4 cats total!)
+    const isCloneActive = vanishPhase !== 'hidden' && nowWallMs < cloneUntilMs;
+    if (isCloneActive && shadowClones.length === 0) {
+      ensureShadowClones();
+    }
+    if (isCloneActive && !wasCloneActive) {
+      cloneSmokeUntilSec = Math.max(cloneSmokeUntilSec, elapsed + 0.95);
+      for (let i = 0; i < shadowClones.length; i++) {
+        const clone = shadowClones[i];
+        const ang = clone.orbitOffsetRad + elapsed * 1.65;
+        const spawnRawX = catPos.x + Math.cos(ang) * 0.9;
+        const spawnRawZ = catPos.z + Math.sin(ang) * 0.9;
+        const safe = clampOutsideTrackRect(spawnRawX, spawnRawZ, trackRect, 1.55);
+        const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+        clone.group.position.set(bounded.x, groundY(bounded.x, bounded.z), bounded.z);
+        clone.popScale = 0.12;
+      }
+    } else if (!isCloneActive && wasCloneActive) {
+      cloneSmokeUntilSec = Math.max(cloneSmokeUntilSec, elapsed + 0.9);
+    }
+    wasCloneActive = isCloneActive;
+
+    if (shadowClones.length > 0 && (isCloneActive || elapsed < cloneSmokeUntilSec)) {
+      clonesRoot.visible = true;
+      const orbitRadius = 2.65 + (currentSizeMult - 1) * 0.65;
+      const cloneTargetScale = 0.95 * (0.45 + 0.55 * currentSizeMult);
+      const clonePosAlpha = 1 - Math.exp(-6.5 * dt);
+      const cloneScaleAlpha = 1 - Math.exp(-10 * dt);
+      const smokeActive = elapsed < cloneSmokeUntilSec;
+      const smokeProg = smokeActive
+        ? Math.max(0, Math.min(1, 1 - (cloneSmokeUntilSec - elapsed) / 0.95))
+        : 0;
+
+      for (let i = 0; i < shadowClones.length; i++) {
+        const clone = shadowClones[i];
+        clone.yawPivot.visible = isCloneActive;
+
+        if (isCloneActive) {
+          const ang = clone.orbitOffsetRad + elapsed * 1.65;
+          const rawX = input.ownerPos.x + Math.cos(ang) * orbitRadius;
+          const rawZ = input.ownerPos.z + Math.sin(ang) * orbitRadius;
+          const noTrack = clampOutsideTrackRect(rawX, rawZ, trackRect, 1.55);
+          const bounded = clampToIslandBounds(noTrack.x, noTrack.z, walkBounds);
+          const prevX = clone.group.position.x;
+          const prevZ = clone.group.position.z;
+          const nextX = prevX + (bounded.x - prevX) * clonePosAlpha;
+          const nextZ = prevZ + (bounded.z - prevZ) * clonePosAlpha;
+          clone.group.position.set(nextX, groundY(nextX, nextZ), nextZ);
+
+          clone.popScale += (cloneTargetScale - clone.popScale) * cloneScaleAlpha;
+          clone.yawPivot.scale.setScalar(clone.popScale);
+
+          let cTargetYaw = clone.yaw;
+          const phase = elapsed * 11 + i * 2.1;
+          if (isButtLocked) {
+            // All 4 cats turn their 3D butts toward the camera together!
+            const toCamYaw = Math.atan2(
+              -(input.camera.position.z - nextZ),
+              input.camera.position.x - nextX
+            );
+            cTargetYaw = toCamYaw + Math.PI;
+            clone.posePivot.rotation.x = Math.sin(elapsed * 16 + i) * 0.14;
+            clone.posePivot.rotation.z = -0.14 + Math.cos(elapsed * 16 + i) * 0.06;
+            clone.posePivot.position.y = 0.04;
+            if (clone.petParts) {
+              clone.petParts.tailMesh.rotation.z = 0.22 + Math.sin(elapsed * 18 + i) * 0.22;
+              clone.petParts.tailMesh.rotation.y = Math.sin(elapsed * 18 + i) * 0.65;
+            }
+          } else if (aiState === 'provoke_fight' || aiState === 'coin_sabotage') {
+            cTargetYaw = Math.atan2(-(input.ownerPos.z - nextZ), input.ownerPos.x - nextX);
+            clone.posePivot.rotation.z = 0.6 + Math.sin(elapsed * 9 + i) * 0.12;
+            clone.posePivot.rotation.x = Math.sin(elapsed * 9 + i) * 0.1;
+            clone.posePivot.position.y = 0.24 + Math.abs(Math.sin(elapsed * 9 + i)) * 0.14;
+            if (clone.petParts) {
+              clone.petParts.tailMesh.rotation.z = 0.55;
+              clone.petParts.tailMesh.rotation.y = Math.sin(elapsed * 16 + i) * 0.55;
+            }
+          } else {
+            const mvX = nextX - prevX;
+            const mvZ = nextZ - prevZ;
+            if (Math.hypot(mvX, mvZ) > 0.004) {
+              cTargetYaw = Math.atan2(-mvZ, mvX);
+            }
+            clone.posePivot.position.y = Math.abs(Math.sin(phase)) * 0.2;
+            clone.posePivot.rotation.x = Math.sin(phase) * 0.1;
+            clone.posePivot.rotation.z = Math.cos(phase) * 0.07;
+            if (clone.petParts) {
+              clone.petParts.tailMesh.rotation.z = 0.62;
+              clone.petParts.tailMesh.rotation.y = Math.sin(elapsed * 14 + i) * 0.52;
+            }
+          }
+          clone.yaw = lerpAngleRad(clone.yaw, cTargetYaw, 1 - Math.exp(-12 * dt));
+          clone.yawPivot.rotation.y = clone.yaw;
+          clone.petParts?.animateFx?.(elapsed + i * 0.7, 0);
+        }
+
+        if (smokeActive) {
+          clone.smokeGroup.visible = true;
+          clone.smokeGroup.scale.setScalar(0.4 + smokeProg * 1.05);
+          clone.smokeGroup.rotation.y = elapsed * 2.8 + i;
+          for (let j = 0; j < clone.smokePuffs.length; j++) {
+            clone.smokePuffs[j].position.y = 0.4 + (j % 3) * 0.22 + smokeProg * 0.35;
+          }
+        } else {
+          clone.smokeGroup.visible = false;
+        }
+      }
+    } else {
+      clonesRoot.visible = false;
+    }
+
+    // 3D Pink Leash connecting cat chest to owner waist during `leash_pull`
+    const isLeashActive = vanishPhase !== 'hidden' && nowWallMs < leashPullUntilMs;
+    if (isLeashActive) {
+      _leashStart.set(catPos.x, catPos.y + 0.55 * currentSizeMult, catPos.z);
+      _leashEnd.set(input.ownerPos.x, input.ownerPos.y + 0.9, input.ownerPos.z);
+      _leashDir.subVectors(_leashEnd, _leashStart);
+      const leashLen = _leashDir.length();
+      if (leashLen > 0.12) {
+        leashGroup.visible = true;
+        leashGroup.position.copy(_leashStart).addScaledVector(_leashDir, 0.5);
+        _leashDir.divideScalar(leashLen);
+        leashGroup.quaternion.setFromUnitVectors(_upAxis, _leashDir);
+        const pulse = 1 + Math.sin(elapsed * 20) * 0.2;
+        leashGroup.scale.set(pulse, leashLen, pulse);
+      } else {
+        leashGroup.visible = false;
+      }
+    } else {
+      leashGroup.visible = false;
+    }
+
+    // Extra bounce while hijacking camera so cat looks extra cheeky
+    if (vanishPhase !== 'hidden' && nowWallMs < hijackCamUntilMs) {
+      posePivot.position.y += Math.abs(Math.sin(elapsed * 12)) * 0.08;
+    }
+
     if (tagEl && input.tagLayout) {
       if (vanishPhase === 'hidden' && !currentBubbleText) {
         input.tagLayout.hideTag(tagEl);
       } else {
-        const tagHeight = poseKind === 'lounge' ? 1.45 : poseKind === 'rear_up' ? 2.15 : 1.85;
+        const baseTagHeight = poseKind === 'lounge' ? 1.45 : poseKind === 'rear_up' ? 2.15 : 1.85;
+        const tagHeight = baseTagHeight * (0.35 + 0.65 * currentSizeMult);
         if (badgePillEl) {
           badgePillEl.style.display = vanishPhase === 'hidden' ? 'none' : '';
         }
@@ -1449,6 +1774,11 @@ export function createPhatzeChaoticCatController(
     isVisible: rootGroup.visible && yawPivot.visible,
     isVanished: vanishPhase === 'hidden',
     isButtLocked,
+    isGiant: vanishPhase !== 'hidden' && lastNowWallMs < giantUntilMs,
+    scaleMult: currentSizeMult,
+    activeCloneCount: wasCloneActive ? shadowClones.length : 0,
+    leashVisible: leashGroup.visible,
+    activePrank: lastNowWallMs < puppetForcedActionUntilMs ? puppetForcedAction : '',
     bubbleText: currentBubbleText,
     isPuppetBubble,
     position: {
@@ -1460,8 +1790,15 @@ export function createPhatzeChaoticCatController(
 
   const dispose = () => {
     if (petParts) petParts.petGroup.userData.disposed = true;
+    for (const clone of shadowClones) {
+      if (clone.petParts) clone.petParts.petGroup.userData.disposed = true;
+    }
     scene.remove(rootGroup);
     disposeObject3D(rootGroup);
+    scene.remove(clonesRoot);
+    disposeObject3D(clonesRoot);
+    scene.remove(leashGroup);
+    disposeObject3D(leashGroup);
     if (tagEl) {
       tagEl.remove();
       tagEl = null;

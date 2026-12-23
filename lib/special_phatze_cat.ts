@@ -16,6 +16,7 @@ export const PHATZE_SPECIAL_CAT_DURATION_MS =
   PHATZE_SPECIAL_CAT_END_MS - PHATZE_SPECIAL_CAT_START_MS;
 
 export const PHATZE_CAT_REALTIME_EVENT = 'phatze_cat_puppet';
+export const PHATZE_CAT_SPEECH_ACK_EVENT = 'phatze_cat_speech_ack';
 export const PHATZE_CAT_COIN_DROP_EVENT = 'phatze_cat_coin_drop';
 export const PHATZE_CAT_COIN_CLAIMED_EVENT = 'phatze_cat_coin_claimed';
 
@@ -52,7 +53,68 @@ export type SpecialCatForcedAction =
   | 'refuse'
   | 'vanish'
   | 'sabotage'
-  | 'return';
+  | 'return'
+  | 'clone'
+  | 'giant'
+  | 'paw_screen'
+  | 'leash_pull'
+  | 'trip_walk'
+  | 'hijack_cam';
+
+export type SpecialCatOwnerPrankAction =
+  | 'paw_screen'
+  | 'leash_pull'
+  | 'trip_walk'
+  | 'hijack_cam';
+
+export const SPECIAL_CAT_FORCED_ACTION_LIST: readonly Exclude<SpecialCatForcedAction, ''>[] = [
+  'butt',
+  'provoke',
+  'refuse',
+  'vanish',
+  'sabotage',
+  'return',
+  'clone',
+  'giant',
+  'paw_screen',
+  'leash_pull',
+  'trip_walk',
+  'hijack_cam',
+];
+
+export function isValidSpecialCatForcedAction(
+  value: string
+): value is Exclude<SpecialCatForcedAction, ''> {
+  return (SPECIAL_CAT_FORCED_ACTION_LIST as readonly string[]).includes(value);
+}
+
+export function isOwnerPrankAction(
+  value: SpecialCatForcedAction
+): value is SpecialCatOwnerPrankAction {
+  return (
+    value === 'paw_screen' ||
+    value === 'leash_pull' ||
+    value === 'trip_walk' ||
+    value === 'hijack_cam'
+  );
+}
+
+export function getSpecialCatForcedActionDurationMs(action: SpecialCatForcedAction): number {
+  switch (action) {
+    case 'clone':
+    case 'giant':
+      return 12_000;
+    case 'paw_screen':
+      return 7_000;
+    case 'trip_walk':
+      return 6_000;
+    case 'leash_pull':
+    case 'hijack_cam':
+      return 4_500;
+    default:
+      return 9_000;
+  }
+}
 
 export interface SpecialCatPuppetState {
   speechId: number;
@@ -142,7 +204,7 @@ export const COIN_SABOTAGE_ACTIVITY_COPY: Record<
   daily_checkin: {
     title: '🌅 รับเหรียญเช้าอีกแล้วเหรอ?!',
     detail: 'เฮ้ย! จะเอาเหรียญไปทำอะไรอีก แมวสามสีอยู่นี่แล้ว!! แบ่งมาซื้อปลาทูด้วยนะทาส! 🐱💢💰',
-    pleaButton: 'รับทราบครับท่านแมว 🙏',
+    pleaButton: 'รับทราบค่ะท่านแมว 🙏',
     buttTaunt: 'ดีมาก! หันตูดให้เป็นรางวัล 🍑😜',
     escapeButton: 'ปิดหน้าต่าง',
   },
@@ -247,6 +309,32 @@ export const PHATZE_CAT_LINES = {
     'อย่ามาจับนะ เดี๋ยวหันก้นใส่เลย! 🍑💢',
     'จิ้มอยู่นั่นแหละ มีปลาทูให้กินป่าว?! 🐟🐱',
   ],
+  clone: [
+    'คาถาแยกเงาพันร่าง!! รุมทาสเลยพวกเรา!! 💨🐱',
+    'ตัวเดียวยังป่วนไม่พอ เอาไป 4 ตัวเลยทาส!! 😜🐾',
+    'ซ้ายก็แมว ขวาก็แมว หนีไม่พ้นหรอก!! 👥🐱',
+  ],
+  giant: [
+    'ร่างไคจูแมวสามสี!! พุงยักษ์ถล่มเกาะ!! 🦖🐱',
+    'ตัวใหญ่กว่าทาสแล้วนะ ยอมกราบซะดีๆ!! 😜💥',
+    'โหมดแมวยักษ์!! ระวังโดนพุงทับนะทาส!! 🌸🦖',
+  ],
+  pawScreen: [
+    'ห้ามมองจออื่น!! มองอุ้งเท้าชมพูก่อน 🐾😜',
+    'ตบหน้าจอเบาๆ สนใจเราหน่อยสิทาส!! 🐾🌸',
+  ],
+  leashPull: [
+    'จะหนีไปไหน!! กลับมาเกาพุงก่อน!! 🧲🐱',
+    'คล้องสายจูงลากกลับเลย อย่าคิดหนีนะทาส!! 🎀🐾',
+  ],
+  tripWalk: [
+    'พันแข้งพันขา!! จะรีบเดินไปไหนล่ะทาส 🌀😜',
+    'ซ้ายเป็นขวา ขวาเป็นซ้าย เดินงงเลยล่ะสิ!! 🐱🌀',
+  ],
+  hijackCam: [
+    'มองเราสิทาส จะไปมองอย่างอื่นทำไม!! 📸🐱',
+    'ซูมหน้าดาราสามสีเดี๋ยวนี้!! 🌸📸',
+  ],
 } as const;
 
 export const PHATZE_PUPPET_QUICK_PRESETS: readonly {
@@ -315,6 +403,17 @@ export function rollNextSpecialCatWalkCoinIntervalMs(rng: () => number = Math.ra
   const span = SPECIAL_CAT_COIN_WALK_MAX_INTERVAL_MS - SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS;
   const clamped = Math.max(0, Math.min(1, rng()));
   return Math.round(SPECIAL_CAT_COIN_WALK_MIN_INTERVAL_MS + clamped * span);
+}
+
+/**
+ * Computes a snappy, chat-like bubble duration (3–5 seconds) based on message length
+ * so live back-and-forth conversations feel natural without lingering on screen.
+ */
+export function computeSpecialCatChatDurationSec(text: string): number {
+  const len = String(text ?? '').trim().length;
+  if (len <= 20) return 3;
+  if (len <= 55) return 4;
+  return 5;
 }
 
 export function normalizePlayerNameForMatch(name?: string | null): string {
@@ -435,15 +534,9 @@ export function sanitizeSpecialCatPuppetState(raw: unknown): SpecialCatPuppetSta
   }
   const obj = raw as Record<string, unknown>;
   const rawAction = String(obj.forcedAction ?? '');
-  const forcedAction: SpecialCatForcedAction =
-    rawAction === 'butt' ||
-    rawAction === 'provoke' ||
-    rawAction === 'refuse' ||
-    rawAction === 'vanish' ||
-    rawAction === 'sabotage' ||
-    rawAction === 'return'
-      ? rawAction
-      : '';
+  const forcedAction: SpecialCatForcedAction = isValidSpecialCatForcedAction(rawAction)
+    ? rawAction
+    : '';
 
   const rawTargetMode = String(obj.targetMode ?? 'auto');
   const targetMode: SpecialCatTargetMode =
