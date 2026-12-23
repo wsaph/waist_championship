@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import { assertActiveUserSession } from '@/lib/session_guard';
 import {
+  SPECIAL_CAT_COIN_MAX_ACTIVE,
   isPhatzeSpecialCatWindowActive,
   resolvePhatzeSpecialCatOwner,
 } from '@/lib/special_phatze_cat';
@@ -42,6 +43,84 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: 'ข้อมูลไม่ถูกต้อง' }, { status: 400 });
     }
 
+    const action = String(body.action ?? '').trim();
+    const now = Date.now();
+
+    if (action === 'puppet_drop') {
+      const catState = await readSpecialCatState(turso);
+      if (!isPhatzeSpecialCatWindowActive(now, { scheduleOverride: catState.scheduleOverride })) {
+        return NextResponse.json(
+          { ok: false, error: 'แมวกำลังพักอยู่ กรุณาเปิดแมวก่อน' },
+          { status: 200, headers: { 'Cache-Control': 'no-store, max-age=0' } }
+        );
+      }
+
+      const usersRes = await turso.execute(
+        `SELECT id, name, last_pos_x, last_pos_z FROM users`
+      );
+      const allPlayers = usersRes.rows.map((r) => ({
+        id: Number(r.id),
+        name: String(r.name ?? ''),
+        role: 'competitor',
+        lastPosX: r.last_pos_x !== null && r.last_pos_x !== undefined ? Number(r.last_pos_x) : null,
+        lastPosZ: r.last_pos_z !== null && r.last_pos_z !== undefined ? Number(r.last_pos_z) : null,
+      }));
+      const owner = resolvePhatzeSpecialCatOwner(allPlayers, allPlayers, catState);
+      if (!owner) {
+        return NextResponse.json(
+          { ok: false, error: 'ยังไม่พบเจ้าของเป้าหมายบนเกาะ' },
+          { status: 200, headers: { 'Cache-Control': 'no-store, max-age=0' } }
+        );
+      }
+
+      const baseFromX =
+        owner.lastPosX !== null && Number.isFinite(owner.lastPosX) ? clampCoord(owner.lastPosX, 0) : 0;
+      const baseFromZ =
+        owner.lastPosZ !== null && Number.isFinite(owner.lastPosZ) ? clampCoord(owner.lastPosZ, 12) : 12;
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 3.2 + Math.random() * 2.8;
+      let landX = Math.max(-42, Math.min(42, baseFromX + Math.cos(angle) * dist));
+      let landZ = Math.max(-28, Math.min(28, baseFromZ + Math.sin(angle) * dist));
+      // Keep landed coin safely outside the red running track (-24..24, -6..6)
+      if (landX >= -25.8 && landX <= 25.8 && landZ >= -7.8 && landZ <= 7.8) {
+        landZ = landZ >= 0 ? 8.8 : -8.8;
+      }
+
+      const res = await dropSpecialCatCoinAtomic(turso, {
+        ownerUserId: owner.id,
+        ownerName: owner.name || 'Phat',
+        fromX: baseFromX,
+        fromZ: baseFromZ,
+        x: landX,
+        z: landZ,
+        nowMs: now,
+        skipCooldown: true,
+      });
+
+      if (!res.ok) {
+        const errMsg =
+          res.reason === 'out_of_coins'
+            ? 'เหรียญเจ้าของหมดแล้ว (0 💰)'
+            : res.reason === 'max_active'
+              ? `มีเหรียญค้างบนพื้นครบ ${SPECIAL_CAT_COIN_MAX_ACTIVE} เหรียญแล้ว รอคนเก็บก่อน!`
+              : 'ยังโปรยไม่ได้ในขณะนี้';
+        return NextResponse.json(
+          { ok: false, reason: res.reason, error: errMsg },
+          { status: 200, headers: { 'Cache-Control': 'no-store, max-age=0' } }
+        );
+      }
+
+      return NextResponse.json(
+        {
+          ok: true,
+          coin: res.coin,
+          ownerPoints: res.ownerPoints,
+          activeCount: res.activeCount,
+        },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
+    }
+
     const uid = Number(body.userId);
     if (!Number.isFinite(uid) || uid <= 0) {
       return NextResponse.json({ ok: false, error: 'กรุณาเข้าสู่ระบบก่อน' }, { status: 400 });
@@ -49,9 +128,6 @@ export async function POST(req: Request) {
 
     const kickResp = await assertActiveUserSession(req, uid);
     if (kickResp) return kickResp;
-
-    const action = String(body.action ?? '').trim();
-    const now = Date.now();
 
     if (action === 'drop') {
       const catState = await readSpecialCatState(turso);

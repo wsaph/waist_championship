@@ -3884,12 +3884,23 @@ export default function Arena3DPage() {
       } else if (event === PHATZE_CAT_COIN_DROP_EVENT) {
         const dropped = payload?.coin as SpecialCatDroppedCoin | undefined;
         if (dropped && typeof dropped.token === 'string') {
+          const catDbg = phatzeCatCtrlRef.current?.getDebugState();
+          const visualCoin: SpecialCatDroppedCoin =
+            catDbg && catDbg.active
+              ? { ...dropped, fromX: catDbg.position.x, fromZ: catDbg.position.z }
+              : dropped;
           specialCatCoinsDataRef.current = [
-            dropped,
-            ...specialCatCoinsDataRef.current.filter((c) => c.token !== dropped.token),
+            visualCoin,
+            ...specialCatCoinsDataRef.current.filter((c) => c.token !== visualCoin.token),
           ];
-          specialCatCoinsCtrlRef.current?.addCoin(dropped);
+          specialCatCoinsCtrlRef.current?.addCoin(visualCoin);
           phatzeCatCtrlRef.current?.triggerStealthCoinFlingVisual();
+          if (typeof payload?.ownerPoints === 'number') {
+            const nextPts = payload.ownerPoints;
+            setPlayers((prev) =>
+              prev.map((pl) => (pl.id === dropped.ownerUserId ? { ...pl, points: nextPts } : pl))
+            );
+          }
         }
       } else if (event === PHATZE_CAT_COIN_CLAIMED_EVENT) {
         const tok = String(payload?.token ?? '');

@@ -169,7 +169,7 @@ export async function listActiveSpecialCatCoins(
 }
 
 export type DropSpecialCatCoinResult =
-  | { ok: true; coin: SpecialCatDroppedCoin; ownerPoints: number }
+  | { ok: true; coin: SpecialCatDroppedCoin; ownerPoints: number; activeCount: number }
   | { ok: false; reason: 'cooldown' | 'max_active' | 'out_of_coins' };
 
 export async function dropSpecialCatCoinAtomic(
@@ -182,6 +182,7 @@ export async function dropSpecialCatCoinAtomic(
     x: number;
     z: number;
     nowMs?: number;
+    skipCooldown?: boolean;
   }
 ): Promise<DropSpecialCatCoinResult> {
   await ensureSpecialCatSchema(client);
@@ -201,7 +202,7 @@ export async function dropSpecialCatCoinAtomic(
   });
   const activeCount = Number(statsRes.rows[0]?.active_count ?? 0);
   const lastCreatedAt = Number(statsRes.rows[0]?.last_created_at ?? 0);
-  if (nowMs - lastCreatedAt < SPECIAL_CAT_COIN_COOLDOWN_MS) {
+  if (!params.skipCooldown && nowMs - lastCreatedAt < SPECIAL_CAT_COIN_COOLDOWN_MS) {
     return { ok: false, reason: 'cooldown' };
   }
   if (activeCount >= SPECIAL_CAT_COIN_MAX_ACTIVE) {
@@ -242,6 +243,7 @@ export async function dropSpecialCatCoinAtomic(
   return {
     ok: true,
     ownerPoints,
+    activeCount: activeCount + 1,
     coin: {
       token,
       ownerUserId: params.ownerUserId,

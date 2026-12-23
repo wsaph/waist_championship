@@ -5,8 +5,10 @@ import { useSearchParams } from 'next/navigation';
 import { ArenaRealtimeSync } from '@/network/realtime_sync';
 import {
   DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+  PHATZE_CAT_COIN_DROP_EVENT,
   PHATZE_CAT_REALTIME_EVENT,
   PHATZE_CAT_SPEECH_ACK_EVENT,
+  SPECIAL_CAT_COIN_MAX_ACTIVE,
   computeSpecialCatChatDurationSec,
   isPhatzeSpecialCatWindowActive,
   resolvePhatzeSpecialCatOwner,
@@ -24,6 +26,7 @@ interface SimpleParticipant {
   role?: string;
   stepCount?: number;
   progressPct?: number;
+  points?: number;
   statusText?: string;
 }
 
@@ -114,6 +117,9 @@ function CatPuppetConsoleInner() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [prankMenuOpen, setPrankMenuOpen] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [droppingCoin, setDroppingCoin] = useState<boolean>(false);
+  const [ownerCoinsLeft, setOwnerCoinsLeft] = useState<number | null>(null);
+  const [activeGroundCoins, setActiveGroundCoins] = useState<number | null>(null);
   const [realtimeReady, setRealtimeReady] = useState<boolean>(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [ownerLiveText, setOwnerLiveText] = useState<string>('');
@@ -455,6 +461,71 @@ function CatPuppetConsoleInner() {
     await sendChatText(text, speakAloud);
   };
 
+  const handleDropOneCoin = useCallback(async () => {
+    if (droppingCoin) return;
+    setDroppingCoin(true);
+    try {
+      const res = await fetch('/api/special-cat/coins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'puppet_drop' }),
+      });
+      const data = await res.json();
+      const now = Date.now();
+      if (!res.ok || !data?.ok || !data?.coin) {
+        setMessages((prev) => [
+          ...prev.slice(-79),
+          {
+            id: `sys-coin-err-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            sender: 'system',
+            text: `🪙 ${data?.error || 'โปรยเหรียญไม่สำเร็จ'}`,
+            at: formatTimeTh(now),
+            createdAtMs: now,
+          },
+        ]);
+        return;
+      }
+      if (typeof data.ownerPoints === 'number') setOwnerCoinsLeft(data.ownerPoints);
+      if (typeof data.activeCount === 'number') setActiveGroundCoins(data.activeCount);
+
+      syncRef.current?.broadcast(PHATZE_CAT_COIN_DROP_EVENT, {
+        coin: data.coin,
+        ownerPoints: data.ownerPoints,
+      });
+
+      const countTxt =
+        typeof data.activeCount === 'number'
+          ? `บนพื้น ${data.activeCount}/${SPECIAL_CAT_COIN_MAX_ACTIVE}`
+          : 'โยนลงเกาะแล้ว';
+      const balTxt =
+        typeof data.ownerPoints === 'number' ? ` · เจ้าของเหลือ ${data.ownerPoints} 💰` : '';
+      setMessages((prev) => [
+        ...prev.slice(-79),
+        {
+          id: `sys-coin-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          sender: 'system',
+          text: `🪙 โปรย 1 เหรียญ! (${countTxt}${balTxt})`,
+          at: formatTimeTh(now),
+          createdAtMs: now,
+        },
+      ]);
+    } catch {
+      const now = Date.now();
+      setMessages((prev) => [
+        ...prev.slice(-79),
+        {
+          id: `sys-coin-net-${now}`,
+          sender: 'system',
+          text: '🪙 เชื่อมต่อเซิร์ฟเวอร์โปรยเหรียญไม่สำเร็จ',
+          at: formatTimeTh(now),
+          createdAtMs: now,
+        },
+      ]);
+    } finally {
+      setDroppingCoin(false);
+    }
+  }, [droppingCoin]);
+
   const targetSelectValue =
     catState.targetMode === 'user' && catState.targetUserId
       ? `user:${catState.targetUserId}`
@@ -675,6 +746,37 @@ function CatPuppetConsoleInner() {
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={droppingCoin || !isWindowLive}
+                  onClick={() => void handleDropOneCoin()}
+                  className="col-span-2 rounded-xl border border-amber-400/70 bg-gradient-to-r from-amber-500/25 via-yellow-500/20 to-amber-500/25 hover:from-amber-500/35 hover:to-amber-500/35 px-3 py-2 text-left cursor-pointer transition-all active:scale-[0.98] disabled:opacity-45 flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="text-xs font-black text-amber-200 flex items-center gap-1.5">
+                      <span>🪙</span>
+                      <span>{droppingCoin ? 'กำลังโยนเหรียญ...' : 'โปรย 1 เหรียญ! (กดรัวได้)'}</span>
+                    </div>
+                    <div className="text-[10px] text-amber-200/75 mt-0.5">
+                      โยนออกจากกระเป๋าเจ้าของทีละ 1 เหรียญ ให้คนอื่นวิ่งแย่งเก็บ
+                    </div>
+                  </div>
+                  <div className="text-right text-[10px] font-mono text-amber-200 shrink-0">
+                    <div>
+                      💰{' '}
+                      {ownerCoinsLeft !== null
+                        ? ownerCoinsLeft
+                        : typeof resolvedOwner?.points === 'number'
+                          ? resolvedOwner.points
+                          : '—'}
+                    </div>
+                    {activeGroundCoins !== null && (
+                      <div className="text-amber-300/80">
+                        พื้น {activeGroundCoins}/{SPECIAL_CAT_COIN_MAX_ACTIVE}
+                      </div>
+                    )}
+                  </div>
+                </button>
                 {PRANK_MENU_ACTIONS.map((prank) => {
                   const isActive =
                     catState.forcedAction === prank.act && catState.forcedActionUntil > nowTick;
