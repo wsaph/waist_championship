@@ -40,6 +40,7 @@ const { createNewYearCloudNightSky } = await import('../festivals/new-year/sky3d
 const {
   buildAnimalFireworkPattern,
   createNewYearFireworksController,
+  sampleFirework360Position,
 } = await import('../festivals/new-year/fireworks3d.ts');
 const { createFirecrackersController } = await import(
   '../festivals/new-year/firecrackers3d.ts'
@@ -472,3 +473,61 @@ test('Anti-Overlap Regression: Festival held props hide permanent right-hand gea
 
   ctrl.dispose();
 });
+
+test('New Year 360° Surround Fireworks, Overhead Zenith, 3D Flash Lights & Double Burst', () => {
+  // 1. Sector sampler covers all 4 compass quadrants & Zenith overhead
+  const quadrants = new Set();
+  for (let s = 0; s < 4; s++) {
+    const p = sampleFirework360Position(() => 0.5, { sectorIndex: s, sectorCount: 4 });
+    quadrants.add(`${p.x >= 0 ? '+' : '-'}${p.z >= 0 ? '+' : '-'}`);
+    assert.equal(p.isZenith, false);
+  }
+  assert.ok(quadrants.size >= 3, `Expected multi-quadrant 360° spread, got ${[...quadrants]}`);
+
+  const zenith = sampleFirework360Position(() => 0.5, { forceZenith: true });
+  assert.equal(zenith.isZenith, true);
+  assert.ok(zenith.targetY >= 37, `Expected zenith height >= 37, got ${zenith.targetY}`);
+
+  // 2. Act 1 opening launches 360° compass ring + overhead zenith, triggers 3D flash + halos + double bursts
+  const fw = createNewYearFireworksController('high');
+  let sawFlash = false;
+  let sawHalo = false;
+  let sawSubBurst = false;
+  let sawZenithBurst = false;
+
+  for (let step = 0; step < 60; step++) {
+    const t = step * 0.05;
+    fw.update(
+      0.05,
+      {
+        phase: 'act1_opening',
+        isFireworksActive: true,
+        countdownSec: 0,
+        showElapsedSec: t,
+        showRemainingSec: 1800 - t,
+        isVirtualTest: false,
+      },
+      [],
+      false
+    );
+    const st = fw.getDebugStats();
+    if (st.peakFlashIntensity > 5) sawFlash = true;
+    if (st.activeHalos > 0) sawHalo = true;
+    if (st.pendingSubBursts > 0) sawSubBurst = true;
+    if (st.recentBurstCoords.some((c) => c.isZenith)) sawZenithBurst = true;
+  }
+
+  const finalStats = fw.getDebugStats();
+  const hasSouthOrEastOrWest = finalStats.recentBurstCoords.some((c) => c.z > 0 || Math.abs(c.x) > 25);
+  assert.equal(hasSouthOrEastOrWest, true, 'Fireworks must burst in 360° directions, not only North (-Z)');
+  assert.equal(sawFlash, true, 'Detonations must trigger pooled 3D PointLight flash illumination');
+  assert.equal(sawHalo, true, 'Detonations must spawn additive Burst Glow Halos');
+  assert.equal(sawSubBurst, true, 'Hero/Giant shells must schedule Double-Burst sub-explosions');
+  assert.equal(sawZenithBurst, true, 'Act 1 opening must fire an overhead Zenith firework');
+
+  fw.dispose();
+  assert.equal(fw.getDebugStats().activeParticles, 0);
+  assert.equal(fw.getDebugStats().activeHalos, 0);
+  assert.equal(fw.getDebugStats().peakFlashIntensity, 0);
+});
+
