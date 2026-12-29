@@ -4,6 +4,15 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { useSearchParams } from 'next/navigation';
 import { ArenaRealtimeSync } from '@/network/realtime_sync';
 import {
+  ONLINE_PEER_PROBE_INTERVAL_MS,
+  ONLINE_PRESENCE_WATCHED_EVENTS,
+  applyRealtimeEventToOnlinePeers,
+  countActiveOnlinePeers,
+  isOnlinePeerActive,
+  pruneStaleOnlinePeers,
+  type OnlinePeerInfo,
+} from '@/network/online_presence';
+import {
   DEFAULT_SPECIAL_CAT_PUPPET_STATE,
   PHATZE_CAT_COIN_DROP_EVENT,
   PHATZE_CAT_REALTIME_EVENT,
@@ -24,6 +33,7 @@ import { FESTIVAL_MODULES, computeFestivalPhase } from '@/festivals/registry';
 import {
   DEFAULT_NEW_YEAR_CONTROL_STATE,
   NEW_YEAR_API_BASE,
+  NEW_YEAR_FESTIVAL_ID,
   NY_ADMIN_CONTROL_EVENT,
   sanitizeNewYearControlState,
   type NewYearControlState,
@@ -157,6 +167,7 @@ function CatDevConsoleInner() {
   const [ownerCoinsLeft, setOwnerCoinsLeft] = useState<number | null>(null);
   const [activeGroundCoins, setActiveGroundCoins] = useState<number | null>(null);
   const [realtimeReady, setRealtimeReady] = useState<boolean>(false);
+  const [onlinePeers, setOnlinePeers] = useState<Record<number, OnlinePeerInfo>>({});
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [ownerLiveText, setOwnerLiveText] = useState<string>('');
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -179,6 +190,11 @@ function CatDevConsoleInner() {
     const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Automatically prune stale online peers whose heartbeat timed out (returns same ref if unchanged)
+  useEffect(() => {
+    setOnlinePeers((prev) => pruneStaleOnlinePeers(prev, nowTick));
+  }, [nowTick]);
 
   const resolvedOwner = useMemo(
     () => resolvePhatzeSpecialCatOwner(participants, participants, catState),
@@ -238,7 +254,7 @@ function CatDevConsoleInner() {
     ]);
   }, []);
 
-  // Connect lightweight Realtime Sync on waist-arena-live
+  // Connect lightweight Realtime Sync on waist-arena-live (reuses existing channel for zero extra WebSocket quota)
   useEffect(() => {
     const sync = new ArenaRealtimeSync({
       channelName: 'waist-arena-live',
@@ -248,9 +264,10 @@ function CatDevConsoleInner() {
         PHATZE_CAT_REALTIME_EVENT,
         PHATZE_CAT_SPEECH_ACK_EVENT,
         NY_ADMIN_CONTROL_EVENT,
-        'status',
+        ...ONLINE_PRESENCE_WATCHED_EVENTS,
       ],
       onEvent: (ev, payload) => {
+        setOnlinePeers((prev) => applyRealtimeEventToOnlinePeers(prev, ev, payload));
         if (ev === NY_ADMIN_CONTROL_EVENT && payload?.control) {
           setNyControl(sanitizeNewYearControlState(payload.control));
         } else if (ev === PHATZE_CAT_SPEECH_ACK_EVENT) {
@@ -338,11 +355,35 @@ function CatDevConsoleInner() {
     });
     syncRef.current = sync;
     sync.connect();
+
+    // Gentle periodic hello probe while console tab is visible so online list stays accurate
+    const probeTimer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        sync.requestHello();
+      }
+    }, ONLINE_PEER_PROBE_INTERVAL_MS);
+
+    const onVisibilityProbe = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        sync.requestHello();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityProbe);
+
     return () => {
+      clearInterval(probeTimer);
+      document.removeEventListener('visibilitychange', onVisibilityProbe);
       sync.dispose();
       syncRef.current = null;
     };
   }, []);
+
+  // Re-probe online players immediately when opening the Dev Control view
+  useEffect(() => {
+    if (viewMode === 'control') {
+      syncRef.current?.requestHello();
+    }
+  }, [viewMode]);
 
   const loadInitialData = useCallback(async () => {
     try {
@@ -383,6 +424,11 @@ function CatDevConsoleInner() {
 
   useEffect(() => {
     void loadInitialData();
+  }, [loadInitialData]);
+
+  const handleRefreshParticipants = useCallback(async () => {
+    syncRef.current?.requestHello();
+    await loadInitialData();
   }, [loadInitialData]);
 
   const broadcastRealtimeEvent = useCallback((event: string, payload: Record<string, unknown>) => {
@@ -608,11 +654,22 @@ function CatDevConsoleInner() {
       FESTIVAL_MODULES.map((mod) => {
         const phase = computeFestivalPhase(mod.definition.schedule, nowTick);
         const isForceOn =
-          mod.definition.id === 'new-year-2027' && nyControl.worldOverride === 'force_on';
+          mod.definition.id === NEW_YEAR_FESTIVAL_ID && nyControl.worldOverride === 'force_on';
         const isLive = isForceOn || phase === 'live' || phase === 'encore';
         return { mod, phase, isLive };
       }),
     [nowTick, nyControl.worldOverride]
+  );
+
+  const onlineCount = useMemo(
+    () => countActiveOnlinePeers(onlinePeers, nowTick),
+    [onlinePeers, nowTick]
+  );
+
+  const isResolvedOwnerOnline = useMemo(
+    () =>
+      resolvedOwner ? isOnlinePeerActive(onlinePeers[resolvedOwner.id], nowTick) : false,
+    [resolvedOwner, onlinePeers, nowTick]
   );
 
   // Track latest cat message id so only the current active bubble shows "กำลังโชว์"
@@ -654,7 +711,31 @@ function CatDevConsoleInner() {
               <div className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
                 <span>{realtimeReady ? '⚡ เรียลไทม์' : '📡 ซิงก์ DB'}</span>
                 <span>·</span>
-                <span>{isWindowLive ? '🐱 แมวเปิดอยู่' : '⛔ พักแมว'}</span>
+                <span
+                  className={
+                    onlineCount > 0 ? 'text-emerald-300 font-bold' : 'text-slate-400'
+                  }
+                >
+                  🟢 {onlineCount} ออนไลน์
+                </span>
+                {viewMode === 'chat' && resolvedOwner && (
+                  <>
+                    <span>·</span>
+                    <span
+                      className={
+                        isResolvedOwnerOnline ? 'text-emerald-300 font-bold' : 'text-slate-500'
+                      }
+                    >
+                      {isResolvedOwnerOnline ? 'เจ้าของอยู่ในเกม' : 'เจ้าของออฟไลน์'}
+                    </span>
+                  </>
+                )}
+                {viewMode === 'control' && (
+                  <>
+                    <span>·</span>
+                    <span>{isWindowLive ? '🐱 แมวเปิดอยู่' : '⛔ พักแมว'}</span>
+                  </>
+                )}
                 {nyControl.islandYoutubeId && (
                   <>
                     <span>·</span>
@@ -1153,7 +1234,10 @@ function CatDevConsoleInner() {
                   resolvedOwner={resolvedOwner}
                   onUpdateCat={(patch, logLabel) => sendCommand(patch, { systemLabel: logLabel })}
                   participants={participants}
-                  onRefreshParticipants={loadInitialData}
+                  onlinePeers={onlinePeers}
+                  nowTick={nowTick}
+                  realtimeReady={realtimeReady}
+                  onRefreshParticipants={handleRefreshParticipants}
                 />
               ) : activeFestivalTabEntry ? (
                 (() => {

@@ -1,12 +1,19 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type {
   SpecialCatPuppetState,
   SpecialCatSabotageMode,
   SpecialCatScheduleOverride,
   SpecialCatTargetMode,
 } from '@/lib/special_phatze_cat';
+import {
+  formatOnlinePeerActivityTh,
+  formatOnlineRecencyTh,
+  isOnlinePeerActive,
+  sortParticipantsWithOnlineFirst,
+  type OnlinePeerInfo,
+} from '@/network/online_presence';
 
 export interface DevConsoleParticipant {
   id: number;
@@ -45,6 +52,9 @@ export interface NormalIslandConsoleProps {
 
   // Live Players Monitor
   participants: DevConsoleParticipant[];
+  onlinePeers?: Record<number, OnlinePeerInfo>;
+  nowTick?: number;
+  realtimeReady?: boolean;
   onRefreshParticipants: () => Promise<void> | void;
 }
 
@@ -65,10 +75,31 @@ export function NormalIslandConsole({
   resolvedOwner,
   onUpdateCat,
   participants,
+  onlinePeers = {},
+  nowTick,
+  realtimeReady = false,
   onRefreshParticipants,
 }: NormalIslandConsoleProps) {
   const [djInput, setDjInput] = useState<string>(islandYoutubeId || '');
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [playerFilter, setPlayerFilter] = useState<'all' | 'online'>('all');
+
+  const effectiveNow = nowTick ?? Date.now();
+  const rankedPlayers = useMemo(
+    () => sortParticipantsWithOnlineFirst(participants, onlinePeers, effectiveNow),
+    [participants, onlinePeers, effectiveNow]
+  );
+  const onlineCount = useMemo(
+    () => rankedPlayers.filter((entry) => entry.online !== null).length,
+    [rankedPlayers]
+  );
+  const visiblePlayers = useMemo(
+    () =>
+      playerFilter === 'online'
+        ? rankedPlayers.filter((entry) => entry.online !== null)
+        : rankedPlayers,
+    [rankedPlayers, playerFilter]
+  );
 
   const targetSelectValue =
     catState.targetMode === 'user' && catState.targetUserId
@@ -305,62 +336,158 @@ export function NormalIslandConsole({
           >
             <option value="auto">🎯 อัตโนมัติ (ชื่อ Phat / phatze)</option>
             <option value="rank1">👑 เกาะแชมป์อันดับ #1 เสมอ</option>
-            {participants.map((p, idx) => (
-              <option key={p.id} value={`user:${p.id}`}>
-                👤 #{idx + 1} {p.emoji || '🐾'} {p.name}
-              </option>
-            ))}
+            {participants.map((p, idx) => {
+              const isOnline = isOnlinePeerActive(onlinePeers[p.id], effectiveNow);
+              return (
+                <option key={p.id} value={`user:${p.id}`}>
+                  {isOnline ? '🟢 ' : ''}👤 #{idx + 1} {p.emoji || '🐾'} {p.name}
+                  {isOnline ? ' (ออนไลน์)' : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
       </section>
 
       {/* Card 3: Live Players Monitor */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-black text-emerald-300">
-              👥 รายชื่อผู้เล่นสด ({participants.length})
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              ดูอันดับ ก้าวเดิน เหรียญ และกดล็อกเป็นเป้าหมายแมวได้ใน 1 คลิก
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-black text-emerald-300">
+                👥 รายชื่อผู้เล่นสด ({participants.length})
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-black ${
+                  onlineCount > 0
+                    ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                    : 'bg-slate-800/90 border-slate-700 text-slate-400'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    onlineCount > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                  }`}
+                />
+                <span>
+                  ออนไลน์ {onlineCount} / {participants.length}
+                </span>
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              เรียงคนออนไลน์อยู่บนสุดอัตโนมัติ · เช็กสถานะสดและกดล็อกเป้าหมายแมวได้ใน 1 คลิก
             </p>
           </div>
           <button
             type="button"
             disabled={refreshing}
             onClick={() => void handleRefresh()}
-            className="rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1 text-[11px] font-bold text-slate-200 cursor-pointer disabled:opacity-50"
+            title="อัปเดตข้อมูลผู้เล่นและส่งสัญญาณเช็กคนออนไลน์ทันที"
+            className="rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1 text-[11px] font-bold text-slate-200 cursor-pointer disabled:opacity-50 shrink-0"
           >
-            {refreshing ? 'กำลังโหลด...' : '🔄 รีเฟรช'}
+            {refreshing ? 'กำลังเช็ก...' : '🔄 รีเฟรช'}
           </button>
+        </div>
+
+        {/* Filter Pills + Realtime Transport Hint */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPlayerFilter('all')}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                playerFilter === 'all'
+                  ? 'bg-slate-100 text-slate-950 border-white'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              ทั้งหมด ({participants.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlayerFilter('online')}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1 ${
+                playerFilter === 'online'
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-200'
+                  : 'bg-slate-950 hover:bg-emerald-500/15 border-slate-700 text-emerald-300'
+              }`}
+            >
+              <span>🟢</span>
+              <span>ออนไลน์ตอนนี้ ({onlineCount})</span>
+            </button>
+          </div>
+          <span className="text-[10px] text-slate-500">
+            {realtimeReady ? '⚡ Realtime สด' : '🖥️ Local Tab'}
+          </span>
         </div>
 
         {participants.length === 0 ? (
           <div className="text-xs text-slate-500 text-center py-4">ยังไม่มีข้อมูลผู้เล่น</div>
+        ) : visiblePlayers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 px-3 py-5 text-center space-y-1">
+            <div className="text-xs font-bold text-slate-300">
+              ยังไม่มีผู้เล่นที่ล็อกอินเปิดหน้าเกาะอยู่ตอนนี้
+            </div>
+            <p className="text-[11px] text-slate-500">
+              เมื่อมีคนเปิดหน้าเกาะและล็อกอินตัวละคร สถานะ 🟢 ออนไลน์ จะเด้งขึ้นอัตโนมัติทันที
+            </p>
+          </div>
         ) : (
-          <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
-            {participants.map((p, idx) => {
+          <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
+            {visiblePlayers.map(({ participant: p, rank, online }) => {
               const isCurrentTarget = resolvedOwner?.id === p.id;
+              const activity = online ? formatOnlinePeerActivityTh(online) : null;
+              const recency = online ? formatOnlineRecencyTh(online.lastSeenAt, effectiveNow) : null;
               return (
                 <div
                   key={p.id}
-                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
                     isCurrentTarget
                       ? 'bg-pink-500/15 border-pink-400/60'
-                      : 'bg-slate-950/70 border-slate-800'
+                      : online
+                        ? 'bg-emerald-500/[0.07] border-emerald-400/45'
+                        : 'bg-slate-950/70 border-slate-800/90 opacity-75 hover:opacity-100'
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
-                      <span className="text-slate-500 font-mono text-[10px]">#{idx + 1}</span>
-                      <span>{p.emoji || '🐾'}</span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-100">
+                      <span className="text-slate-500 font-mono text-[10px]">#{rank}</span>
+                      <span className="relative inline-flex items-center">
+                        <span>{p.emoji || '🐾'}</span>
+                        {online && (
+                          <span
+                            className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-slate-950"
+                            title="กำลังออนไลน์อยู่"
+                          />
+                        )}
+                      </span>
                       <span className="truncate">{p.name}</span>
+                      {online ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 px-1.5 py-0.5 text-[9.5px] font-black shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          <span>ออนไลน์</span>
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-slate-800/90 text-slate-500 px-1.5 py-0.5 text-[9.5px] font-bold shrink-0">
+                          ออฟไลน์
+                        </span>
+                      )}
                       {isCurrentTarget && (
                         <span className="rounded-full bg-pink-500/30 text-pink-200 px-1.5 py-0.5 text-[9.5px] font-black shrink-0">
                           🐱 เป้าหมาย
                         </span>
                       )}
                     </div>
+
+                    {online && activity && (
+                      <div className="text-[10.5px] text-emerald-200/90 flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="font-bold">
+                          {activity.icon} {activity.label}
+                        </span>
+                        {recency && <span className="text-slate-400">· {recency}</span>}
+                      </div>
+                    )}
+
                     <div className="text-[10.5px] text-slate-400 flex items-center gap-2 mt-0.5">
                       <span>👟 {Number(p.stepCount ?? 0).toLocaleString()} ก้าว</span>
                       <span>💰 {Number(p.points ?? 0).toLocaleString()}</span>

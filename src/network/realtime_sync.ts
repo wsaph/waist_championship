@@ -338,8 +338,16 @@ export class ArenaRealtimeSync {
         if (this.destroyed || !msg?.event) return;
         const payload = (msg.payload ?? {}) as Record<string, unknown>;
         if (payload._senderInstance === this.clientInstanceId) return;
+        if (msg.event === 'hello') {
+          if (this.onHelloRequest) {
+            this.onHelloRequest((ev, pl) => this.sendLocalOnly(ev, pl));
+          }
+          return;
+        }
         this.onEvent(msg.event, payload);
       });
+      // Immediately probe same-browser tabs so local multi-tab discovery works even without Supabase
+      this.sendLocalOnly('hello', {});
     }
     this.connectRemote();
   }
@@ -435,6 +443,18 @@ export class ArenaRealtimeSync {
       event,
       payload: { ...payload, _senderInstance: this.clientInstanceId },
     });
+  }
+
+  /**
+   * Sends a lightweight `hello` discovery probe to both same-browser tabs (`BroadcastChannel`)
+   * and online Supabase peers so they reply with a single bundled `hello_reply`.
+   */
+  requestHello(): void {
+    if (this.destroyed) return;
+    this.sendLocalOnly('hello', {});
+    if (this.channel && this.subscribed) {
+      this.sendRemoteOnly('hello', {}, { omitSenderTag: true });
+    }
   }
 
   sendRemoteOnly(

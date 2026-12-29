@@ -41,6 +41,10 @@ export interface CompactIslandMoveEnvelope {
 }
 
 export interface IslandHelloReplyPacket {
+  /** Signed-in userId when player is online in Overview mode without an active walking pose tuple `m` */
+  u?: number;
+  /** Optional active world context ('island' | 'cloud') */
+  w?: 'island' | 'cloud';
   m?: CompactIslandMoveTuple;
   a?: [string, string];
   f?: ['waiting' | 'bite' | 'reeling', number, number];

@@ -12,6 +12,7 @@ import {
   encodeCompactIslandMove,
   shouldSendIslandMoveBroadcast,
 } from '@/network/realtime_sync';
+import { PEER_LEAVE_REALTIME_EVENT } from '@/network/online_presence';
 import type { IslandHelloReplyPacket } from '@/types/network_types';
 import confetti from 'canvas-confetti';
 import { Trophy, Scale, UserPlus, Menu, LogOut } from 'lucide-react';
@@ -1353,6 +1354,49 @@ export default function Arena3DPage() {
   useEffect(() => {
     currentUserIdRef.current = currentUserId;
   }, [currentUserId]);
+
+  // Announce presence immediately when signing in or switching between Walking and Overview mode
+  useEffect(() => {
+    const sync = arenaSyncRef.current;
+    if (!sync) return;
+    const myWalkId = walkingSpectatorId;
+    const myUserId = currentUserId && currentUserId > 0 ? currentUserId : null;
+    if (myWalkId === null && myUserId === null) return;
+
+    const worldTag: 'cloud' | 'island' =
+      activeFestivalSceneCtrlRef.current?.replacesIslandWorld ? 'cloud' : 'island';
+    const myMesh = myWalkId !== null ? charMeshMapRef.current.get(myWalkId) : null;
+    const reply: IslandHelloReplyPacket =
+      myWalkId !== null && myMesh
+        ? {
+            w: worldTag,
+            m: encodeCompactIslandMove({
+              userId: myWalkId,
+              x: myMesh.rootGroup.position.x,
+              z: myMesh.rootGroup.position.z,
+              vx: 0,
+              vz: 0,
+              rotY: myMesh.rootGroup.rotation.y,
+              isWalking: false,
+            }),
+            a: [String(myMesh.workoutType || 'cheer'), String(myMesh.activityLabel || '')],
+          }
+        : {
+            u: myUserId ?? myWalkId ?? undefined,
+            w: worldTag,
+          };
+    if (myBusyLabelRef.current && myUserId) {
+      reply.b = myBusyLabelRef.current;
+    }
+    if (myOnsenSeatIdRef.current) {
+      reply.o = myOnsenSeatIdRef.current;
+    }
+    const myFest = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
+    if (myFest) {
+      reply.fest = myFest;
+    }
+    sync.broadcast('hello_reply', reply as Record<string, unknown>);
+  }, [currentUserId, walkingSpectatorId]);
 
   useEffect(() => {
     playersRef.current = players;
@@ -3408,8 +3452,10 @@ export default function Arena3DPage() {
               };
             }
           }
+        } else if (typeof reply.u === 'number' && reply.u > 0) {
+          replyUid = reply.u;
         }
-        if (replyUid && replyUid !== walkingSpectatorIdRef.current) {
+        if (replyUid && replyUid !== walkingSpectatorIdRef.current && replyUid !== currentUserIdRef.current) {
           if (Array.isArray(reply.a) && typeof reply.a[0] === 'string' && typeof reply.a[1] === 'string') {
             const animType = reply.a[0];
             const label = reply.a[1];
@@ -3920,9 +3966,81 @@ export default function Arena3DPage() {
           );
           specialCatCoinsCtrlRef.current?.removeCoin(tok);
         }
+      } else if (event === PEER_LEAVE_REALTIME_EVENT) {
+        const leavingUid = Number(payload.userId || 0);
+        if (leavingUid > 0 && leavingUid !== currentUserIdRef.current) {
+          delete remoteBusyStatusRef.current[leavingUid];
+          delete remoteFishingStateRef.current[leavingUid];
+        }
       } else if (ALL_FESTIVAL_REALTIME_EVENTS.includes(event)) {
         handleFestivalRealtimeRef.current(event, payload);
       }
+    };
+
+    const buildMyHelloReplyPacket = (): IslandHelloReplyPacket | null => {
+      const myWalkId = walkingSpectatorIdRef.current;
+      const myUserId =
+        currentUserIdRef.current && currentUserIdRef.current > 0
+          ? currentUserIdRef.current
+          : null;
+      const myMesh = myWalkId !== null ? charMeshMapRef.current.get(myWalkId) : null;
+      const worldTag: 'cloud' | 'island' =
+        activeFestivalSceneCtrlRef.current?.replacesIslandWorld ? 'cloud' : 'island';
+
+      if (myWalkId !== null && myMesh) {
+        const reply: IslandHelloReplyPacket = {
+          w: worldTag,
+          m: encodeCompactIslandMove({
+            userId: myWalkId,
+            x: myMesh.rootGroup.position.x,
+            z: myMesh.rootGroup.position.z,
+            vx: 0,
+            vz: 0,
+            rotY: myMesh.rootGroup.rotation.y,
+            isWalking: false,
+          }),
+          a: [String(myMesh.workoutType || 'cheer'), String(myMesh.activityLabel || '')],
+        };
+        const fPhase = fishingPhaseRef.current;
+        if (fPhase === 'waiting' || fPhase === 'bite' || fPhase === 'reeling') {
+          reply.f = [
+            fPhase,
+            Number(oceanDirRef.current.dx.toFixed(2)),
+            Number(oceanDirRef.current.dz.toFixed(2)),
+          ];
+        }
+        if (myBusyLabelRef.current && myUserId) {
+          reply.b = myBusyLabelRef.current;
+        }
+        if (myOnsenSeatIdRef.current) {
+          reply.o = myOnsenSeatIdRef.current;
+        }
+        const myFestReply = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
+        if (myFestReply) {
+          reply.fest = myFestReply;
+        }
+        return reply;
+      }
+
+      if (myUserId !== null) {
+        const reply: IslandHelloReplyPacket = {
+          u: myUserId,
+          w: worldTag,
+        };
+        if (myBusyLabelRef.current) {
+          reply.b = myBusyLabelRef.current;
+        }
+        if (myOnsenSeatIdRef.current) {
+          reply.o = myOnsenSeatIdRef.current;
+        }
+        const myFestReply = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
+        if (myFestReply) {
+          reply.fest = myFestReply;
+        }
+        return reply;
+      }
+
+      return null;
     };
 
     // 1. Dual-layer ArenaRealtimeSync: BroadcastChannel('waist-arena-local-sync') + Singleton Supabase WebSocket ('waist-arena-live')
@@ -3930,6 +4048,7 @@ export default function Arena3DPage() {
     const IDLE_REALTIME_SLEEP_MS = 3 * 60 * 1000;
     let idleSleepTimer: ReturnType<typeof setTimeout> | null = null;
     let effectDestroyed = false;
+    let peerLeaveEmittedForUid: number | null = null;
 
     const arenaSync = new ArenaRealtimeSync({
       channelName: 'waist-arena-live',
@@ -3938,6 +4057,7 @@ export default function Arena3DPage() {
       events: [
         'move',
         'hello_reply',
+        PEER_LEAVE_REALTIME_EVENT,
         'guard_eject',
         'guard_prank',
         'status',
@@ -3973,71 +4093,16 @@ export default function Arena3DPage() {
             sessionToken: pending.sessionToken,
           });
         }
-        // Announce our own starting pose immediately so peers already on the island see us in the exact spot
-        const myId = walkingSpectatorIdRef.current;
-        const myMesh = myId !== null ? charMeshMapRef.current.get(myId) : null;
-        if (myId !== null && myMesh) {
-          const announce: IslandHelloReplyPacket = {
-            m: encodeCompactIslandMove({
-              userId: myId,
-              x: myMesh.rootGroup.position.x,
-              z: myMesh.rootGroup.position.z,
-              vx: 0,
-              vz: 0,
-              rotY: myMesh.rootGroup.rotation.y,
-              isWalking: false,
-            }),
-            a: [String(myMesh.workoutType || 'cheer'), String(myMesh.activityLabel || '')],
-          };
-          if (myBusyLabelRef.current && currentUserIdRef.current && currentUserIdRef.current > 0) {
-            announce.b = myBusyLabelRef.current;
-          }
-          if (myOnsenSeatIdRef.current) {
-            announce.o = myOnsenSeatIdRef.current;
-          }
-          const myFestHello = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
-          if (myFestHello) {
-            announce.fest = myFestHello;
-          }
+        // Announce our own starting pose or signed-in spectator presence immediately
+        const announce = buildMyHelloReplyPacket();
+        if (announce) {
           sendRemoteOnly('hello_reply', announce as Record<string, unknown>);
         }
       },
-      onHelloRequest: (sendRemoteOnly) => {
-        const myId = walkingSpectatorIdRef.current;
-        if (myId === null) return;
-        const myMesh = charMeshMapRef.current.get(myId);
-        if (!myMesh) return;
-        const reply: IslandHelloReplyPacket = {
-          m: encodeCompactIslandMove({
-            userId: myId,
-            x: myMesh.rootGroup.position.x,
-            z: myMesh.rootGroup.position.z,
-            vx: 0,
-            vz: 0,
-            rotY: myMesh.rootGroup.rotation.y,
-            isWalking: false,
-          }),
-          a: [String(myMesh.workoutType || 'cheer'), String(myMesh.activityLabel || '')],
-        };
-        const fPhase = fishingPhaseRef.current;
-        if (fPhase === 'waiting' || fPhase === 'bite' || fPhase === 'reeling') {
-          reply.f = [
-            fPhase,
-            Number(oceanDirRef.current.dx.toFixed(2)),
-            Number(oceanDirRef.current.dz.toFixed(2)),
-          ];
-        }
-        if (myBusyLabelRef.current && currentUserIdRef.current && currentUserIdRef.current > 0) {
-          reply.b = myBusyLabelRef.current;
-        }
-        if (myOnsenSeatIdRef.current) {
-          reply.o = myOnsenSeatIdRef.current;
-        }
-        const myFestReply = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
-        if (myFestReply) {
-          reply.fest = myFestReply;
-        }
-        sendRemoteOnly('hello_reply', reply as Record<string, unknown>);
+      onHelloRequest: (sendDirect) => {
+        const reply = buildMyHelloReplyPacket();
+        if (!reply) return;
+        sendDirect('hello_reply', reply as Record<string, unknown>);
       },
     });
     arenaSyncRef.current = arenaSync;
@@ -4107,8 +4172,20 @@ export default function Arena3DPage() {
         flushSavedSpectatorPositions(true, { keepalive: true, syncDb: true });
       }
     };
+    const emitPeerLeaveOnce = () => {
+      const leavingUid =
+        walkingSpectatorIdRef.current ??
+        (currentUserIdRef.current && currentUserIdRef.current > 0
+          ? currentUserIdRef.current
+          : null);
+      if (leavingUid && leavingUid > 0 && peerLeaveEmittedForUid !== leavingUid) {
+        peerLeaveEmittedForUid = leavingUid;
+        arenaSync.broadcast(PEER_LEAVE_REALTIME_EVENT, { userId: leavingUid });
+      }
+    };
     const onPageHide = () => {
       flushSavedSpectatorPositions(true, { keepalive: true, syncDb: true });
+      emitPeerLeaveOnce();
     };
     window.addEventListener('focus', onVisibilityOrFocus);
     window.addEventListener('pagehide', onPageHide);
@@ -4154,6 +4231,7 @@ export default function Arena3DPage() {
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       document.removeEventListener('visibilitychange', syncRealtimeIdleSleep);
       flushSavedSpectatorPositions();
+      emitPeerLeaveOnce();
       arenaSync.dispose();
       if (arenaSyncRef.current === arenaSync) {
         arenaSyncRef.current = null;
@@ -11665,6 +11743,12 @@ export default function Arena3DPage() {
   };
 
   const handleSignOut = () => {
+    const leavingUid =
+      walkingSpectatorIdRef.current ??
+      (currentUserIdRef.current && currentUserIdRef.current > 0 ? currentUserIdRef.current : null);
+    if (leavingUid && leavingUid > 0) {
+      broadcastRealtimeEvent(PEER_LEAVE_REALTIME_EVENT, { userId: leavingUid });
+    }
     // บันทึกพิกัดล่าสุด (รวมถึงตำแหน่ง/สถานะแช่ออนเซ็นถ้ากำลังแช่อยู่) ลง DB ก่อนล้างเซสชัน!
     flushSavedSpectatorPositions(true, { keepalive: true, syncDb: true, forceDb: true });
     clearTabSession();
