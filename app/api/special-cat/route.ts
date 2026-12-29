@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { turso } from '@/lib/turso_client';
 import {
+  SPECIAL_CAT_PINNED_SPEECH_MS,
   computeSpecialCatChatDurationSec,
   getSpecialCatForcedActionDurationMs,
   isValidSpecialCatForcedAction,
@@ -46,18 +47,25 @@ export async function POST(req: Request) {
     if (typeof body.speechText === 'string') {
       const trimmed = body.speechText.trim().slice(0, 140);
       if (trimmed.length > 0) {
-        const hasExplicitDuration =
-          body.durationSec !== undefined && body.durationSec !== null && body.durationSec !== '';
-        const requestedSec = hasExplicitDuration
-          ? Number(body.durationSec)
-          : computeSpecialCatChatDurationSec(trimmed);
-        const durationSec = Math.max(
-          2,
-          Math.min(20, Math.round(Number.isFinite(requestedSec) ? requestedSec : 4))
-        );
+        const isPinned = Boolean(body.pinSpeech);
+        let durationMs: number;
+        if (isPinned) {
+          durationMs = SPECIAL_CAT_PINNED_SPEECH_MS;
+        } else {
+          const hasExplicitDuration =
+            body.durationSec !== undefined && body.durationSec !== null && body.durationSec !== '';
+          const requestedSec = hasExplicitDuration
+            ? Number(body.durationSec)
+            : computeSpecialCatChatDurationSec(trimmed);
+          const durationSec = Math.max(
+            2,
+            Math.min(30, Math.round(Number.isFinite(requestedSec) ? requestedSec : 4))
+          );
+          durationMs = durationSec * 1000;
+        }
         nextSpeechId = Math.max(current.speechId + 1, now);
         nextSpeechText = trimmed;
-        nextSpeechExpiresAt = now + durationSec * 1000;
+        nextSpeechExpiresAt = now + durationMs;
         nextSpeakAloud = Boolean(body.speakAloud);
       } else if (body.clearSpeech) {
         nextSpeechText = '';

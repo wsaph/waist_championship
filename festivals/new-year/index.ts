@@ -14,6 +14,10 @@ const DynamicNewYearWishModal = dynamic(() => import('./NewYearWishModal'), {
   ssr: false,
 });
 
+const DynamicNewYearAdminConsole = dynamic(() => import('./NewYearAdminConsole'), {
+  ssr: false,
+});
+
 export const newYearFestivalModule: FestivalModule<
   NewYearWishItem,
   NewYearWishLaunchInput
@@ -25,6 +29,7 @@ export const newYearFestivalModule: FestivalModule<
   createSceneController: createNewYearSceneController,
   ModalComponent: DynamicNewYearWishModal,
   OverlayComponent: NewYearHudOverlay,
+  AdminConsoleComponent: DynamicNewYearAdminConsole,
 };
 
 export * from './catalog';

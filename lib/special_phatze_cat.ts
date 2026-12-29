@@ -420,6 +420,17 @@ export function computeSpecialCatChatDurationSec(text: string): number {
   return 5;
 }
 
+/** Pinned speech stays on the cat until replaced by a new chat or cleared via `clearSpeech`. */
+export const SPECIAL_CAT_PINNED_SPEECH_MS = 24 * 60 * 60 * 1000;
+export const SPECIAL_CAT_PINNED_THRESHOLD_MS = 60 * 60 * 1000;
+
+export function isSpecialCatSpeechPinned(
+  speechExpiresAt: number,
+  nowMs: number = Date.now()
+): boolean {
+  return speechExpiresAt > nowMs + SPECIAL_CAT_PINNED_THRESHOLD_MS;
+}
+
 export function normalizePlayerNameForMatch(name?: string | null): string {
   return String(name ?? '')
     .trim()

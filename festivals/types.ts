@@ -331,6 +331,15 @@ export interface FestivalOverlayProps {
   broadcastRealtimeEvent: (event: string, payload: Record<string, unknown>) => void;
 }
 
+export interface FestivalAdminConsoleProps {
+  definition: FestivalDefinition;
+  phase: FestivalPhase;
+  broadcastRealtimeEvent: (event: string, payload: Record<string, unknown>) => void;
+  onLogSystem: (label: string) => void;
+  onTriggerCatAction?: (action: string, label: string) => Promise<boolean> | void;
+  catBusy?: boolean;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface FestivalModule<TItem = any, TInput = any> {
   definition: FestivalDefinition;
@@ -341,4 +350,5 @@ export interface FestivalModule<TItem = any, TInput = any> {
   ShoreActionsComponent?: React.ComponentType<FestivalShoreActionsProps>;
   ModalComponent?: React.ComponentType<FestivalModalProps<TInput>>;
   OverlayComponent?: React.ComponentType<FestivalOverlayProps>;
+  AdminConsoleComponent?: React.ComponentType<FestivalAdminConsoleProps>;
 }

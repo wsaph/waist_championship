@@ -367,22 +367,42 @@ test('Authentic 3D Gacha Cat Controller (Option 1) & 3D Coins Controller: 360° 
   assert.equal(st.bubbleText, '');
   assert.equal(st.isPuppetBubble, false);
 
-  // clearSpeech immediately clears an active puppet bubble
+  // clearSpeech & instant replacement + pinned speech check
+  const { SPECIAL_CAT_PINNED_SPEECH_MS, isSpecialCatSpeechPinned } = await import(
+    '@/lib/special_phatze_cat'
+  );
+  assert.equal(isSpecialCatSpeechPinned(nowBase + 15_000, nowBase), false);
+  assert.equal(isSpecialCatSpeechPinned(nowBase + SPECIAL_CAT_PINNED_SPEECH_MS, nowBase), true);
+
   ctrl.applyPuppetCommand(
     {
       ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
       speechId: 778,
-      speechText: 'Phat แอบกินชานมเหรอ!!',
-      speechExpiresAt: nowBase + 16000,
+      speechText: 'ข้อความค้างไว้!',
+      speechExpiresAt: nowBase + 11200 + SPECIAL_CAT_PINNED_SPEECH_MS,
       speakAloud: false,
     },
     nowBase + 11200
   );
-  assert.equal(ctrl.getDebugState().bubbleText, 'Phat แอบกินชานมเหรอ!!');
+  assert.equal(ctrl.getDebugState().bubbleText, 'ข้อความค้างไว้!');
+
+  // Sending a new chat immediately replaces the active pinned bubble without waiting
   ctrl.applyPuppetCommand(
     {
       ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
-      speechId: 778,
+      speechId: 779,
+      speechText: 'สลับข้อความใหม่ทันที!',
+      speechExpiresAt: nowBase + 19200,
+      speakAloud: false,
+    },
+    nowBase + 11250
+  );
+  assert.equal(ctrl.getDebugState().bubbleText, 'สลับข้อความใหม่ทันที!');
+
+  ctrl.applyPuppetCommand(
+    {
+      ...DEFAULT_SPECIAL_CAT_PUPPET_STATE,
+      speechId: 779,
       speechText: '',
       speechExpiresAt: 0,
       speakAloud: false,
