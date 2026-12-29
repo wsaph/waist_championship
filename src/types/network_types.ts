@@ -47,6 +47,8 @@ export interface IslandHelloReplyPacket {
   b?: string;
   /** Active Hokkaido Onsen seatId when player is currently soaking */
   o?: string;
+  /** Optional active seasonal festival state (e.g. swing/picnic seat, held drink, aura) */
+  fest?: Record<string, unknown>;
   _senderInstance?: string;
 }
 

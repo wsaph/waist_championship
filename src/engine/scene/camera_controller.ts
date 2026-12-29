@@ -211,6 +211,8 @@ export class CameraController {
   private closeupOffsetY: number;
   private closeupOrbitYawOffset = 0;
   private closeupOrbitPitchRad = 6 * DEG2RAD;
+  private skyGazeActive = false;
+  private skyGazeBlend = 0;
 
   private readonly overviewPosition = new THREE.Vector3(0, 62, 66);
   private readonly overviewLookAt = new THREE.Vector3(0, 1.2, 0);
@@ -492,6 +494,18 @@ export class CameraController {
   }
 
   /**
+   * Tilts the follow camera upward so players can comfortably watch sky fireworks
+   * while keeping their avatar/swing/picnic mat anchored in the lower third.
+   */
+  public setSkyGazeMode(enabled: boolean): void {
+    this.skyGazeActive = enabled;
+  }
+
+  public isSkyGazeMode(): boolean {
+    return this.skyGazeActive;
+  }
+
+  /**
    * True when actively in third-person follow mode at a low street-level pitch (< 28°).
    */
   public isStreetLevelView(): boolean {
@@ -768,10 +782,16 @@ export class CameraController {
     }
 
     // 2. Mode-specific desired position, lookAt, and base FOV
+    this.skyGazeBlend = dampScalar(
+      this.skyGazeBlend,
+      this.skyGazeActive ? 1 : 0,
+      4.2,
+      dt
+    );
     let desiredFov = this.overviewFov;
 
     if (this.mode === 'follow' && this.targetMesh) {
-      desiredFov = this.followFov;
+      desiredFov = this.followFov + 9 * this.skyGazeBlend;
       this.readTargetWorldPosition(this.targetMesh, this._tmpWorldPos);
 
       if (!this.hasInitializedAnchor) {
@@ -817,11 +837,13 @@ export class CameraController {
 
       const requestedDist = Math.max(
         this.minCollisionDistance,
-        this.currentDistance - actionZoomPull
+        this.currentDistance + 3.2 * this.skyGazeBlend - actionZoomPull
       );
 
-      const cosPitch = Math.cos(this.currentPitch);
-      const sinPitch = Math.sin(this.currentPitch);
+      const effectivePitch =
+        this.currentPitch * (1 - this.skyGazeBlend) + 4 * DEG2RAD * this.skyGazeBlend;
+      const cosPitch = Math.cos(effectivePitch);
+      const sinPitch = Math.sin(effectivePitch);
       this._tmpRayDir.set(
         cosPitch * Math.sin(this.currentYaw),
         sinPitch,
@@ -844,7 +866,11 @@ export class CameraController {
         this._tmpDesiredPos.y = this.minGroundHeight;
       }
 
-      this._tmpDesiredLookAt.copy(this._tmpFocusPivot);
+      this._tmpDesiredLookAt.set(
+        this._tmpFocusPivot.x,
+        this._tmpFocusPivot.y + 11.5 * this.skyGazeBlend,
+        this._tmpFocusPivot.z
+      );
 
       const posAlpha = dampFactor(this.followPositionDamping * 1.35, dt);
       this.currentCameraPos.lerp(this._tmpDesiredPos, posAlpha);

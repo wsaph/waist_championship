@@ -322,11 +322,14 @@ import {
   FestivalHeaderBadge,
   FestivalMobileMenuItem,
   FestivalModalHost,
+  FestivalOverlayHost,
   FestivalShoreActions,
   createIslandNightSkyController,
   resolveIslandWeatherTargets,
   useActiveFestival,
+  type FestivalAvatarRef,
   type FestivalSceneController,
+  type FestivalSkyController,
 } from '@/festivals';
 import {
   ALL_GAME_REALTIME_EVENTS,
@@ -1718,6 +1721,10 @@ export default function Arena3DPage() {
 
   const handleFestivalRealtimeRef = useRef(festival.handleRealtimeEvent);
   handleFestivalRealtimeRef.current = festival.handleRealtimeEvent;
+
+  const activeFestivalSceneCtrlRef = useRef<FestivalSceneController | null>(null);
+  const festivalSkyGazeRef = useRef<boolean>(false);
+  festivalSkyGazeRef.current = festival.isSkyGaze;
 
   const rawGames = useIslandGames({
     currentUserId,
@@ -3467,6 +3474,9 @@ export default function Arena3DPage() {
               setOnsenSoakerVersion((v) => v + 1);
             }
           }
+          if (reply.fest && typeof reply.fest === 'object') {
+            activeFestivalSceneCtrlRef.current?.applyHelloReplyPayload?.(replyUid, reply.fest);
+          }
         }
       } else if (event === 'guard_eject') {
         if (typeof payload.userId !== 'number') return;
@@ -3985,6 +3995,10 @@ export default function Arena3DPage() {
           if (myOnsenSeatIdRef.current) {
             announce.o = myOnsenSeatIdRef.current;
           }
+          const myFestHello = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
+          if (myFestHello) {
+            announce.fest = myFestHello;
+          }
           sendRemoteOnly('hello_reply', announce as Record<string, unknown>);
         }
       },
@@ -4018,6 +4032,10 @@ export default function Arena3DPage() {
         }
         if (myOnsenSeatIdRef.current) {
           reply.o = myOnsenSeatIdRef.current;
+        }
+        const myFestReply = activeFestivalSceneCtrlRef.current?.getHelloReplyPayload?.();
+        if (myFestReply) {
+          reply.fest = myFestReply;
         }
         sendRemoteOnly('hello_reply', reply as Record<string, unknown>);
       },
@@ -5080,16 +5098,20 @@ export default function Arena3DPage() {
     });
     scene.add(horizonMountains.group);
 
-    // Night & Seasonal Festival Sky Controller (pluggable via @/festivals)
-    const nightSkyController = createIslandNightSkyController(festival.moduleRef.current, {
-      scene,
-      islandCenterX,
-      islandW,
-      islandD,
-      qualityTier: qCfg.tier,
-      starCount: qCfg.starCount,
-      initialVisible: initLightingTarget.showNightSky,
-    });
+    // Night & Seasonal Festival Sky Controller (pluggable via @/festivals, dynamically swappable)
+    let activeNightSkyFestivalId: string | null = festival.moduleRef.current?.definition.id ?? null;
+    let nightSkyController: FestivalSkyController = createIslandNightSkyController(
+      festival.moduleRef.current,
+      {
+        scene,
+        islandCenterX,
+        islandW,
+        islandD,
+        qualityTier: qCfg.tier,
+        starCount: qCfg.starCount,
+        initialVisible: initLightingTarget.showNightSky,
+      }
+    );
 
     const camera = new THREE.PerspectiveCamera(
       45,
@@ -5386,6 +5408,7 @@ export default function Arena3DPage() {
       pushCurbArc(-ix, -iz, Math.PI, Math.PI * 1.5, 10);
       const curbLoopCurve = new THREE.CatmullRomCurve3(curbPts, true);
       const curbLoopTube = new THREE.Mesh(new THREE.TubeGeometry(curbLoopCurve, 140, 0.24, 8, true), curbMat);
+      curbLoopTube.name = 'hokkaido-track-curb-tube';
       scene.add(curbLoopTube);
     }
 
@@ -6127,9 +6150,26 @@ export default function Arena3DPage() {
     questBoardGroup.add(contractPosterGroup);
     scene.add(questBoardGroup);
 
-    // Pluggable 3D Seasonal Festival World Controller (e.g., floating Krathongs around the island)
-    const festivalSceneController: FestivalSceneController | null =
-      festival.moduleRef.current?.createSceneController({
+    // Pluggable 3D Seasonal Festival World Controller (dynamically mounted/swapped on schedule or admin override)
+    let festivalSceneController: FestivalSceneController | null = null;
+    let activeSceneFestivalId: string | null = null;
+    let prevWorldReplaced = false;
+    let localFestivalBubbleTimer: ReturnType<typeof setTimeout> | null = null;
+    const festivalAvatarsMap = new Map<number, FestivalAvatarRef>();
+
+    const mountFestivalController = (mod: typeof festival.moduleRef.current) => {
+      if (festivalSceneController) {
+        festivalSceneController.dispose();
+        festivalSceneController = null;
+      }
+      activeFestivalSceneCtrlRef.current = null;
+      activeSceneFestivalId = mod?.definition.id ?? null;
+      if (!mod) {
+        festival.bindSceneCommandHandler(null);
+        festival.bindSceneRealtimeHandler(null);
+        return;
+      }
+      festivalSceneController = mod.createSceneController({
         scene,
         labelsContainer,
         qualityTier: qCfg.tier,
@@ -6138,7 +6178,47 @@ export default function Arena3DPage() {
         islandD,
         showToast,
         onFocusItem: festival.focusItem,
-      }) ?? null;
+        setSkyGazeMode: (enabled) => festival.setIsSkyGaze(enabled),
+        broadcastRealtimeEvent,
+        onUiStateChange: festival.setSceneUiState,
+        onPlayerTeleport: (tx, ty, tz, tRotY) => {
+          const uid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+          const m = uid !== null ? charMeshMapRef.current.get(uid) : null;
+          if (!m) return;
+          m.rootGroup.position.set(tx, ty, tz);
+          m.targetPos.set(tx, ty, tz);
+          if (typeof tRotY === 'number') m.rootGroup.rotation.y = tRotY;
+          walkTargetRef.current = null;
+        },
+        onLocalSpeechBubble: (text, durationMs = 3600) => {
+          const uid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+          if (uid === null) return;
+          const m = charMeshMapRef.current.get(uid);
+          const bubbleEl = m?.speechBubbleEl ?? null;
+          if (bubbleEl) {
+            bubbleEl.textContent = `💬 ${text}`;
+            bubbleEl.classList.remove('hidden');
+          }
+          broadcastRealtimeEvent('status', { userId: uid, statusText: text });
+          if (localFestivalBubbleTimer) clearTimeout(localFestivalBubbleTimer);
+          localFestivalBubbleTimer = setTimeout(() => {
+            if (bubbleEl && bubbleEl.textContent === `💬 ${text}`) {
+              bubbleEl.textContent = '';
+              bubbleEl.classList.add('hidden');
+            }
+          }, durationMs);
+        },
+      });
+      activeFestivalSceneCtrlRef.current = festivalSceneController;
+      festival.bindSceneCommandHandler((cmd, payload) => {
+        festivalSceneController?.handleCommand?.(cmd, payload);
+      });
+      festival.bindSceneRealtimeHandler((ev, payload) => {
+        festivalSceneController?.handleRealtimeEvent?.(ev, payload);
+      });
+    };
+
+    mountFestivalController(festival.moduleRef.current);
 
     const questBoardTagEl = document.createElement('div');
     questBoardTagEl.className = 'player-tag pointer-events-none';
@@ -7297,6 +7377,147 @@ export default function Arena3DPage() {
       vc.group,
     ];
 
+    const isFestivalWorldReplacedNow = () =>
+      Boolean(
+        festivalSceneController?.replacesIslandWorld &&
+          festival.isWorldActiveRef.current &&
+          festival.phaseRef.current !== 'ended'
+      );
+
+    const getActiveWalkBounds = () =>
+      isFestivalWorldReplacedNow() && festivalSceneController?.getWalkBounds
+        ? festivalSceneController.getWalkBounds()
+        : islandWalkBounds;
+
+    const getActiveObstacles = () =>
+      isFestivalWorldReplacedNow() && festivalSceneController?.getObstacles
+        ? festivalSceneController.getObstacles()
+        : islandObstacles;
+
+    const sampleActiveGroundY = (wx: number, wz: number) =>
+      isFestivalWorldReplacedNow() && festivalSceneController?.sampleGroundY
+        ? festivalSceneController.sampleGroundY(wx, wz)
+        : sampleIslandGroundY(wx, wz);
+
+    const syncDynamicFestivalWorld = () => {
+      const wantedMod = festival.moduleRef.current;
+      const wantedId = wantedMod?.definition.id ?? null;
+
+      if (wantedId !== activeSceneFestivalId) {
+        mountFestivalController(wantedMod);
+      }
+
+      if (wantedId !== activeNightSkyFestivalId) {
+        activeNightSkyFestivalId = wantedId;
+        scene.remove(nightSkyController.group);
+        disposeObject3D(nightSkyController.group);
+        nightSkyController = createIslandNightSkyController(wantedMod, {
+          scene,
+          islandCenterX,
+          islandW,
+          islandD,
+          qualityTier: qCfg.tier,
+          starCount: qCfg.starCount,
+          initialVisible: true,
+        });
+      }
+
+      const replaced = isFestivalWorldReplacedNow();
+      if (replaced !== prevWorldReplaced) {
+        prevWorldReplaced = replaced;
+        const showNormal = !replaced;
+        const curbObj = scene.getObjectByName('hokkaido-track-curb-tube');
+        const normalRoots: Array<THREE.Object3D | null | undefined> = [
+          island,
+          trackMesh,
+          curbObj,
+          startLine,
+          finishGroup,
+          crosswalkGroup,
+          decorGroup,
+          petCafeGroup,
+          fortuneBoothController.group,
+          ...gameZonesController.zones.map((z) => z.group),
+          questBoardGroup,
+          villageController.group,
+          winterFountainRig?.group,
+          fishingPiersGroup,
+          pathwaysGroupRef,
+          horizonMountains.group,
+          finishersPodiumGroup,
+          guardParts.rootGroup,
+        ];
+        for (const r of normalRoots) {
+          if (r) r.visible = showNormal;
+        }
+        stepChaserTokens.forEach((tk) => {
+          tk.group.visible = showNormal;
+        });
+
+        if (replaced && festivalSceneController) {
+          // Clear any active normal-island activities/proximity prompts so nothing overlaps the Cloud Platform!
+          if (myOnsenSeatIdRef.current) {
+            myOnsenSeatIdRef.current = null;
+            setMyOnsenSeatId(null);
+          }
+          if (fishingPhaseRef.current !== 'idle') {
+            cancelFishing();
+          }
+          setNearbyHouse(null);
+          nearbyHouseKeyRef.current = '';
+          setGuardPrankMenu(null);
+          setRadialMenu(null);
+          isNearGuardRef.current = false;
+          setIsNearGuard(false);
+          isNearCafeRef.current = false;
+          setIsNearCafe(false);
+          isNearFoodStallRef.current = false;
+          setIsNearFoodStall(false);
+          isNearQuestBoardRef.current = false;
+          setIsNearQuestBoard(false);
+          isNearFortuneRef.current = false;
+          setIsNearFortune(false);
+          isNearOnsenRef.current = false;
+          setIsNearOnsen(false);
+          isNearOceanRef.current = false;
+          setIsNearOcean(false);
+          for (const gz of gameZonesController.zones) {
+            setGameZoneProximityRef.current(gz.gameId, false);
+          }
+
+          cameraController.setColliders(festivalSceneController.getCameraColliders?.() ?? []);
+          const sp = festivalSceneController.getSpawnPoint?.();
+          const activeUid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+          const myMesh = activeUid !== null ? meshMap.get(activeUid) : null;
+          if (sp && myMesh) {
+            myMesh.rootGroup.position.set(sp.x, sp.y, sp.z);
+            myMesh.targetPos.set(sp.x, sp.y, sp.z);
+            myMesh.rootGroup.rotation.y = Math.PI / 2;
+            walkTargetRef.current = null;
+          }
+          // Reposition all idle peers onto the Cloud Platform so everyone is visible on the clouds!
+          if (sp) {
+            const b = getActiveWalkBounds();
+            meshes.forEach((m, i) => {
+              const p = m.rootGroup.position;
+              if (p.x < b.minX || p.x > b.maxX || p.z < b.minZ || p.z > b.maxZ) {
+                const ang = (i / Math.max(1, meshes.length)) * Math.PI * 2;
+                const rad = 5.5 + (i % 3) * 2.6;
+                const nx = sp.x + Math.cos(ang) * rad;
+                const nz = Math.min(b.maxZ - 2, sp.z - 4 + Math.sin(ang) * rad);
+                m.rootGroup.position.set(nx, sp.y, nz);
+                m.targetPos.set(nx, sp.y, nz);
+              }
+            });
+          }
+        } else {
+          cameraController.setSkyGazeMode(false);
+          cameraController.setColliders(buildCameraColliders(villageController));
+          walkTargetRef.current = null;
+        }
+      }
+    };
+
     cameraController.setColliders(buildCameraColliders(villageController));
     const initialCamTarget = resolveCameraTargetMesh();
     if (initialCamTarget) {
@@ -7807,7 +8028,11 @@ export default function Arena3DPage() {
         islandObstacles.length = 0;
         islandObstacles.push(...nextObstacles);
 
-        cameraController.setColliders(buildCameraColliders(villageController));
+        if (isFestivalWorldReplacedNow()) {
+          villageController.group.visible = false;
+        } else {
+          cameraController.setColliders(buildCameraColliders(villageController));
+        }
         if (minimapSceneRef.current) {
           minimapSceneRef.current.houses = mapVillageSlotsToMinimap(villageController);
         }
@@ -7826,11 +8051,19 @@ export default function Arena3DPage() {
         (pauseArenaRenderRef.current && fc > 30),
       onFrame: (delta, elapsed, _loopNowPerfMs, frameCounter) => {
 
+        syncDynamicFestivalWorld();
+        const isFestivalWorldReplaced = isFestivalWorldReplacedNow();
+        cameraController.setSkyGazeMode(isFestivalWorldReplaced && festivalSkyGazeRef.current);
+
         const walkerMesh =
           walkingSpectatorIdRef.current !== null
             ? meshMap.get(walkingSpectatorIdRef.current) ?? null
             : null;
         beachCoins.forEach((bc, bci) => {
+          if (isFestivalWorldReplaced) {
+            bc.group.visible = false;
+            return;
+          }
           const serverCoin = lunchCoinsRef.current.find(
             (sc) => sc.slotId === bc.index && !claimedTokensRef.current.has(sc.spawnToken)
           );
@@ -7933,7 +8166,7 @@ export default function Arena3DPage() {
         }
 
         // Live Hokkaido Snowfall & Blizzard particle physics
-        snowPoints.visible = isSnowing;
+        snowPoints.visible = !isFestivalWorldReplaced && isSnowing;
         if (isSnowing) {
           const fallSpeed = isBlizzard ? 0.31 : 0.095;
           const windPush = isBlizzard
@@ -7971,8 +8204,8 @@ export default function Arena3DPage() {
           dAttr.needsUpdate = true;
         }
 
-        rainPoints.visible = isRaining;
-        if (isRaining) {
+        rainPoints.visible = !isFestivalWorldReplaced && isRaining;
+        if (rainPoints.visible) {
           const dropSpeed = bkkW?.condition === 'storm' ? 0.65 : 0.42;
           const posAttr = rainGeo.getAttribute('position') as THREE.BufferAttribute;
           for (let i = 0; i < rainCount; i++) {
@@ -7983,12 +8216,14 @@ export default function Arena3DPage() {
           posAttr.needsUpdate = true;
         }
 
-        // Outdoor Rotenburo Onsen Rising Steam (thicker & taller when Hokkaido temperature drops <= 0°C or Milk Bath Bomb active!)
+        // Outdoor Rotenburo Onsen Rising Steam (hidden cleanly when a festival replaces the island world)
         const steamColdMult =
           bkkW && bkkW.temp <= 0 ? 1.42 : bkkW && bkkW.temp <= 8 ? 1.15 : 0.85;
         const onsenFormulaSteamBoost = onsenController.getSteamBoost();
         for (let si = 0; si < onsenSteamPuffs.length; si++) {
           const sp = onsenSteamPuffs[si];
+          sp.sprite.visible = !isFestivalWorldReplaced;
+          if (isFestivalWorldReplaced) continue;
           const mult = sp.isOnsenPoolSteam ? steamColdMult * onsenFormulaSteamBoost : steamColdMult;
           const cycle = (elapsed * sp.speed + sp.phase) % 1;
           const fade = cycle < 0.25 ? cycle / 0.25 : 1 - (cycle - 0.25) / 0.75;
@@ -8046,7 +8281,7 @@ export default function Arena3DPage() {
 
         meshes.forEach((c, idx) => {
           const hScale = c.charParts?.formHeightScale ?? 1;
-          const soakEntry = onsenSoakersRef.current.get(c.id);
+          const soakEntry = isFestivalWorldReplaced ? undefined : onsenSoakersRef.current.get(c.id);
           if (c.charParts) {
             c.glbGroup = c.charParts.glbGroup;
             c.mixer = c.charParts.mixer;
@@ -8384,10 +8619,10 @@ export default function Arena3DPage() {
               const nowAxisMs = Date.now();
               if (!wasAxisWalkingForCatCoin) {
                 wasAxisWalkingForCatCoin = true;
-                triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
+                triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, getActiveWalkBounds());
                 nextAxisWalkCatCoinAtMs = nowAxisMs + rollNextSpecialCatWalkCoinIntervalMs();
               } else if (nowAxisMs >= nextAxisWalkCatCoinAtMs) {
-                triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
+                triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, getActiveWalkBounds());
                 nextAxisWalkCatCoinAtMs = nowAxisMs + rollNextSpecialCatWalkCoinIntervalMs();
               }
               walkTargetRef.current = null;
@@ -8412,12 +8647,14 @@ export default function Arena3DPage() {
                 walkTargetRef.current.z - c.rootGroup.position.z
               );
               if (finalDist > 0.25) {
-                const steer = resolveIslandBridgeSteerTarget(
-                  c.rootGroup.position.x,
-                  c.rootGroup.position.z,
-                  walkTargetRef.current.x,
-                  walkTargetRef.current.z
-                );
+                const steer = isFestivalWorldReplaced
+                  ? walkTargetRef.current
+                  : resolveIslandBridgeSteerTarget(
+                      c.rootGroup.position.x,
+                      c.rootGroup.position.z,
+                      walkTargetRef.current.x,
+                      walkTargetRef.current.z
+                    );
                 const toTargetX = steer.x - c.rootGroup.position.x;
                 const toTargetZ = steer.z - c.rootGroup.position.z;
                 const dist = Math.hypot(toTargetX, toTargetZ);
@@ -8431,6 +8668,14 @@ export default function Arena3DPage() {
               }
             }
 
+            const isFestivalSeatLocked = Boolean(
+              festivalSceneController?.isPlayerMovementLocked?.(c.id)
+            );
+            if (isFestivalSeatLocked) {
+              isWalking = false;
+              walkTargetRef.current = null;
+            }
+
             if (isWalking) {
               const speed = isLeashPulling ? 0.2 : isSprintHeld ? 0.23 : 0.16;
               const walkStep = resolveWalkStep({
@@ -8439,11 +8684,11 @@ export default function Arena3DPage() {
                 deltaX: dx * speed,
                 deltaZ: dz * speed,
                 actorRadius: 0.62,
-                bounds: islandWalkBounds,
-                obstacles: islandObstacles,
+                bounds: getActiveWalkBounds(),
+                obstacles: getActiveObstacles(),
               });
               c.rootGroup.position.x = walkStep.x;
-              c.rootGroup.position.y = sampleIslandGroundY(walkStep.x, walkStep.z);
+              c.rootGroup.position.y = sampleActiveGroundY(walkStep.x, walkStep.z);
               c.rootGroup.position.z = walkStep.z;
               c.targetPos.copy(c.rootGroup.position);
               c.rootGroup.rotation.y = Math.atan2(-dz, dx);
@@ -8483,13 +8728,33 @@ export default function Arena3DPage() {
                   flushSavedSpectatorPositions();
                 }, 2500);
               }
-              if (c.charParts?.groundPropGroup) {
-                c.charParts.groundPropGroup.visible = true;
+              const suppressFestivalIdle = Boolean(
+                isFestivalSeatLocked || festivalSceneController?.shouldSuppressIdleActivity?.(c.id)
+              );
+              if (suppressFestivalIdle) {
+                if (c.charParts?.groundPropGroup) {
+                  c.charParts.groundPropGroup.visible = false;
+                }
+                if (!isFestivalSeatLocked) {
+                  c.bounceGroup.position.set(0, Math.sin(elapsed * 2.6 + idx) * 0.03, 0);
+                  c.bounceGroup.rotation.set(0, 0, 0);
+                  if (!c.isChibiAnimalGlb && c.rpgBones) {
+                    c.rpgBones.torsoBone?.rotation.set(0, 0, 0);
+                    c.rpgBones.headBone?.rotation.set(0, Math.sin(elapsed * 0.9 + idx) * 0.08, 0);
+                    c.rpgBones.legLeftBone?.rotation.set(0, 0, 0);
+                    c.rpgBones.legRightBone?.rotation.set(0, 0, 0);
+                    c.rpgBones.armLeftBone?.rotation.set(0.08, 0, 0.14);
+                  }
+                }
+              } else {
+                if (c.charParts?.groundPropGroup) {
+                  c.charParts.groundPropGroup.visible = true;
+                }
+                if (c.charParts?.playClip && c.charParts.mixer) {
+                  c.charParts.playClip(resolveRpgAnimPatterns('spectator', c.workoutType));
+                }
+                animateCharacterMotion(c, elapsed, idx, c.currentBellyScale);
               }
-              if (c.charParts?.playClip && c.charParts.mixer) {
-                c.charParts.playClip(resolveRpgAnimPatterns('spectator', c.workoutType));
-              }
-              animateCharacterMotion(c, elapsed, idx, c.currentBellyScale);
             }
 
             if (
@@ -8528,7 +8793,7 @@ export default function Arena3DPage() {
             }
 
             const distToGuard = c.rootGroup.position.distanceTo(guardParts.rootGroup.position);
-            const nearGuardNow = distToGuard < 5.2;
+            const nearGuardNow = !isFestivalWorldReplaced && distToGuard < 5.2;
             if (nearGuardNow !== isNearGuardRef.current) {
               isNearGuardRef.current = nearGuardNow;
               setIsNearGuard(nearGuardNow);
@@ -8539,7 +8804,7 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - cafePos.x,
               c.rootGroup.position.z - cafePos.z
             );
-            const nearCafeNow = distToCafe < 8.2;
+            const nearCafeNow = !isFestivalWorldReplaced && distToCafe < 8.2;
             if (nearCafeNow !== isNearCafeRef.current) {
               isNearCafeRef.current = nearCafeNow;
               setIsNearCafe(nearCafeNow);
@@ -8549,7 +8814,8 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - (foodZoneCenter.x + activeMarketMeta.proximityCenterOffset.x),
               c.rootGroup.position.z - (foodZoneCenter.z + activeMarketMeta.proximityCenterOffset.z)
             );
-            const nearFoodStallNow = distToFoodStall < activeMarketMeta.proximityRadiusRingRoad;
+            const nearFoodStallNow =
+              !isFestivalWorldReplaced && distToFoodStall < activeMarketMeta.proximityRadiusRingRoad;
             if (nearFoodStallNow !== isNearFoodStallRef.current) {
               isNearFoodStallRef.current = nearFoodStallNow;
               setIsNearFoodStall(nearFoodStallNow);
@@ -8559,7 +8825,7 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - questBoardPos.x,
               c.rootGroup.position.z - questBoardPos.z
             );
-            const nearBoardNow = distToBoard < 6.8;
+            const nearBoardNow = !isFestivalWorldReplaced && distToBoard < 6.8;
             if (nearBoardNow !== isNearQuestBoardRef.current) {
               isNearQuestBoardRef.current = nearBoardNow;
               setIsNearQuestBoard(nearBoardNow);
@@ -8569,7 +8835,7 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - fortunePos.x,
               c.rootGroup.position.z - fortunePos.z
             );
-            const nearFortuneNow = distToFortune < 7.8;
+            const nearFortuneNow = !isFestivalWorldReplaced && distToFortune < 7.8;
             if (nearFortuneNow !== isNearFortuneRef.current) {
               isNearFortuneRef.current = nearFortuneNow;
               setIsNearFortune(nearFortuneNow);
@@ -8579,7 +8845,7 @@ export default function Arena3DPage() {
               c.rootGroup.position.x - onsenCenter.x,
               c.rootGroup.position.z - onsenCenter.z
             );
-            const nearOnsenNow = distToOnsen < 15.0;
+            const nearOnsenNow = !isFestivalWorldReplaced && distToOnsen < 15.0;
             if (nearOnsenNow !== isNearOnsenRef.current) {
               isNearOnsenRef.current = nearOnsenNow;
               setIsNearOnsen(nearOnsenNow);
@@ -8593,7 +8859,7 @@ export default function Arena3DPage() {
               ISLAND_PIER_WALK_SPECS,
               3.8
             );
-            const nearOceanNow = shoreHit.nearOcean;
+            const nearOceanNow = !isFestivalWorldReplaced && shoreHit.nearOcean;
             if (nearOceanNow) {
               oceanDirRef.current = { dx: shoreHit.normalX, dz: shoreHit.normalZ };
             }
@@ -8690,6 +8956,7 @@ export default function Arena3DPage() {
           } else if (!soakEntry) {
             const remoteFish = remoteFishingStateRef.current[c.id];
             const isRemoteFishing =
+              !isFestivalWorldReplaced &&
               Boolean(remoteFish) &&
               remoteFish.phase !== 'idle' &&
               now - remoteFish.updatedAt < 45000;
@@ -8766,19 +9033,28 @@ export default function Arena3DPage() {
               }
             }
 
-            const remotePose = c.isSpectator
-              ? islandInterpolatorRef.current.samplePose(
-                  c.id,
-                  c.rootGroup.position.x,
-                  c.rootGroup.position.y,
-                  c.rootGroup.position.z,
-                  c.rootGroup.rotation.y,
-                  now,
-                  delta
-                )
-              : null;
-            if (remotePose) {
-              const groundY = sampleIslandGroundY(remotePose.x, remotePose.z);
+            const isRemoteFestivalSeated = Boolean(
+              festivalSceneController?.isPlayerMovementLocked?.(c.id)
+            );
+            const remotePose =
+              !isRemoteFestivalSeated && c.isSpectator
+                ? islandInterpolatorRef.current.samplePose(
+                    c.id,
+                    c.rootGroup.position.x,
+                    c.rootGroup.position.y,
+                    c.rootGroup.position.z,
+                    c.rootGroup.rotation.y,
+                    now,
+                    delta
+                  )
+                : null;
+            if (isRemoteFestivalSeated) {
+              // Seated pose & coordinates are driven directly by festivalSceneController
+              if (c.charParts?.groundPropGroup) {
+                c.charParts.groundPropGroup.visible = false;
+              }
+            } else if (remotePose) {
+              const groundY = sampleActiveGroundY(remotePose.x, remotePose.z);
               c.targetPos.set(remotePose.x, groundY, remotePose.z);
               c.rootGroup.position.set(remotePose.x, groundY, remotePose.z);
               c.rootGroup.rotation.y = remotePose.rotY;
@@ -8792,6 +9068,7 @@ export default function Arena3DPage() {
             setCharacterExpression(c, isRubbed ? (c.isCloseToFinish ? 'angry' : 'happy') : 'normal');
             const remoteSample = remotePose ? islandInterpolatorRef.current.getSample(c.id) : undefined;
             const isRemoteWalking =
+              !isRemoteFestivalSeated &&
               Boolean(remotePose) &&
               (remotePose!.isWalking ||
                 (Boolean(remoteSample) &&
@@ -8799,7 +9076,9 @@ export default function Arena3DPage() {
                     c.rootGroup.position.x - remoteSample!.x,
                     c.rootGroup.position.z - remoteSample!.z
                   ) > 0.12));
-            if (isRemoteWalking) {
+            if (isRemoteFestivalSeated) {
+              // Keep seated pose clean without running standing/lying idle animations
+            } else if (isRemoteWalking) {
               if (c.charParts?.groundPropGroup) {
                 c.charParts.groundPropGroup.visible = false;
               }
@@ -8816,6 +9095,19 @@ export default function Arena3DPage() {
                 c.armR.position.x = -Math.sin(elapsed * 10) * 0.25;
               }
               syncCharacterMountPose(c, elapsed, idx, true, false);
+            } else if (festivalSceneController?.shouldSuppressIdleActivity?.(c.id)) {
+              if (c.charParts?.groundPropGroup) {
+                c.charParts.groundPropGroup.visible = false;
+              }
+              c.bounceGroup.position.set(0, Math.sin(elapsed * 2.6 + idx) * 0.03, 0);
+              c.bounceGroup.rotation.set(0, 0, 0);
+              if (!c.isChibiAnimalGlb && c.rpgBones) {
+                c.rpgBones.torsoBone?.rotation.set(0, 0, 0);
+                c.rpgBones.headBone?.rotation.set(0, Math.sin(elapsed * 0.9 + idx) * 0.08, 0);
+                c.rpgBones.legLeftBone?.rotation.set(0, 0, 0);
+                c.rpgBones.legRightBone?.rotation.set(0, 0, 0);
+                c.rpgBones.armLeftBone?.rotation.set(0.08, 0, 0.14);
+              }
             } else {
               if (c.charParts?.groundPropGroup) {
                 c.charParts.groundPropGroup.visible = true;
@@ -8896,23 +9188,27 @@ export default function Arena3DPage() {
             isClicked,
             isCurrentUser: isMe,
           });
-          tagLayout.submit({
-            el: c.tagEl,
-            worldX: c.rootGroup.position.x,
-            worldY: c.rootGroup.position.y + riderLift + 3.15 * hScale * rScale,
-            worldZ: c.rootGroup.position.z,
-            category: isMe || isClicked ? 'me' : 'player',
-            fullWidth: 162,
-            compactWidth: 92,
-            height: showFullTag ? 38 : 24,
-            nearWalkerRadius: 12,
-            forceExpanded: showFullTag,
-            neverCull: isMe || isClicked,
-          });
+          if (!festivalSceneController?.isPlayerMovementLocked?.(c.id)) {
+            tagLayout.submit({
+              el: c.tagEl,
+              worldX: c.rootGroup.position.x,
+              worldY: c.rootGroup.position.y + riderLift + 3.15 * hScale * rScale,
+              worldZ: c.rootGroup.position.z,
+              category: isMe || isClicked ? 'me' : 'player',
+              fullWidth: 162,
+              compactWidth: 92,
+              height: showFullTag ? 38 : 24,
+              nearWalkerRadius: 12,
+              forceExpanded: showFullTag,
+              neverCull: isMe || isClicked,
+            });
+          }
         });
 
         if (!foundCurrentUserMesh) plumbobMesh.visible = false;
-        onsenController.update(delta, elapsed, soakingRipplesFrame);
+        if (!isFestivalWorldReplaced) {
+          onsenController.update(delta, elapsed, soakingRipplesFrame);
+        }
 
         const delivery = pendingDeliveryRef.current;
         if (delivery) {
@@ -9070,11 +9366,13 @@ export default function Arena3DPage() {
           }
         };
 
-        const trespassers = meshes
-          .filter((m) => m.isSpectator)
-          .map((m) => ({ mesh: m, info: getNearestTrackInfo(m.rootGroup.position) }))
-          .filter((item) => item.info.onTrack && !item.info.onCrosswalk)
-          .sort((a, b) => a.mesh.id - b.mesh.id);
+        const trespassers = isFestivalWorldReplaced
+          ? []
+          : meshes
+              .filter((m) => m.isSpectator)
+              .map((m) => ({ mesh: m, info: getNearestTrackInfo(m.rootGroup.position) }))
+              .filter((item) => item.info.onTrack && !item.info.onCrosswalk)
+              .sort((a, b) => a.mesh.id - b.mesh.id);
 
         const gPos = guardParts.rootGroup.position;
         if (walkingSpectatorIdRef.current === null) {
@@ -9082,7 +9380,10 @@ export default function Arena3DPage() {
         }
 
         // เอฟเฟกต์ 3D ฉลองตกปลาตามระดับความแรร์ (Common / Uncommon / Rare / Legendary)
-        const activeFishFx = fishingFxRef.current;
+        const activeFishFx = isFestivalWorldReplaced ? null : fishingFxRef.current;
+        if (isFestivalWorldReplaced) {
+          fishingFxGroup.visible = false;
+        }
         if (activeFishFx) {
           const fxAge = now - activeFishFx.startedAt;
           const p = Math.min(1, fxAge / activeFishFx.durationMs);
@@ -9415,6 +9716,21 @@ export default function Arena3DPage() {
           });
         });
 
+        if (isFestivalWorldReplaced) {
+          stepChaserTokens.forEach((tk) => {
+            tk.group.visible = false;
+            tagLayout.hideTag(tk.tagEl);
+          });
+          tagLayout.hideTag(finishersPodiumTagEl);
+          tagLayout.hideTag(guardTagEl);
+          tagLayout.hideTag(cafeTagEl);
+          if (foodMarketTagEl) tagLayout.hideTag(foodMarketTagEl);
+          if (onsenTagEl) tagLayout.hideTag(onsenTagEl);
+          if (lighthouseTagEl) tagLayout.hideTag(lighthouseTagEl);
+          if (fountainTagEl) tagLayout.hideTag(fountainTagEl);
+          tagLayout.hideTag(stepTrackBannerTagEl);
+          tagLayout.hideTag(questBoardTagEl);
+        } else {
         stepChaserTokens.forEach((tk, tkIdx) => {
           tk.ringMat.opacity = 0.6 + Math.sin(elapsed * 3.8 + tkIdx) * 0.24;
           if (tk.petParts) {
@@ -9622,6 +9938,7 @@ export default function Arena3DPage() {
           height: 26,
           nearWalkerRadius: 14,
         });
+        }
 
         // Update Phat's 24-Hour Special Chaotic Chonky Calico Cat (2.5D animated cutout + 60 FPS AI)
         {
@@ -9648,16 +9965,20 @@ export default function Arena3DPage() {
             nowWallMs: Date.now(),
             active: Boolean(ownerMesh),
             ownerPos,
-            ownerIsSoakingOnsen: Boolean(ownerMesh && onsenSoakersRef.current.has(ownerMesh.id)),
-            ownerIsOnTrack: Boolean(ownerTrackInfo?.onTrack),
+            ownerIsSoakingOnsen: Boolean(
+              !isFestivalWorldReplaced && ownerMesh && onsenSoakersRef.current.has(ownerMesh.id)
+            ),
+            ownerIsOnTrack: isFestivalWorldReplaced ? false : Boolean(ownerTrackInfo?.onTrack),
             peers: catPeers,
-            guardPos: guardParts.rootGroup.position,
-            lunchCoins: lunchCoinsRef.current,
+            guardPos: isFestivalWorldReplaced ? null : guardParts.rootGroup.position,
+            lunchCoins: isFestivalWorldReplaced ? [] : lunchCoinsRef.current,
             sabotageEnabled: specialCatStateRef.current.sabotageMode !== 'off',
             camera,
             cameraMode: cameraController.getMode(),
             tagLayout,
-            sampleGroundY: sampleIslandGroundY,
+            sampleGroundY: sampleActiveGroundY,
+            walkBoundsOverride: isFestivalWorldReplaced ? getActiveWalkBounds() : null,
+            ignoreTrackRect: isFestivalWorldReplaced,
             onGuardProvokeHit: () => {
               triggerFreeCatGuardPrankRef.current();
             },
@@ -9670,16 +9991,44 @@ export default function Arena3DPage() {
           );
         }
 
-        // Apply 3-Tier Distance LOD, Viewport Clamping, and Full Cross-Category 2D Anti-Overlap!
-        tagLayout.resolveAndApply();
-
         if (festivalSceneController) {
+          festivalAvatarsMap.clear();
+          for (let mi = 0; mi < meshes.length; mi++) {
+            const m = meshes[mi];
+            festivalAvatarsMap.set(m.id, {
+              id: m.id,
+              name: m.player.name,
+              emoji: m.player.emoji,
+              rootGroup: m.rootGroup,
+              targetPos: m.targetPos,
+              bounceGroup: m.bounceGroup,
+              armR: m.armR,
+              groundPropGroup: m.charParts?.groundPropGroup ?? null,
+              isChibiAnimalGlb: m.isChibiAnimalGlb,
+              rpgBones: m.rpgBones,
+            });
+          }
+          const localUid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+          const localAv = localUid !== null ? meshMap.get(localUid) : null;
           festivalSceneController.update({
             elapsed,
+            delta,
             nowPerfMs: now,
             nowWallMs: Date.now(),
+            serverNowMs: festival.getServerNowMs(),
             isVisible: festival.isWorldActiveRef.current && festival.phaseRef.current !== 'ended',
             viewerUserId: currentUserIdRef.current,
+            localUserId: localUid,
+            localPlayerPos: localAv
+              ? {
+                  x: localAv.rootGroup.position.x,
+                  y: localAv.rootGroup.position.y,
+                  z: localAv.rootGroup.position.z,
+                }
+              : null,
+            avatars: festivalAvatarsMap,
+            adminControl: festival.adminControlRef.current,
+            isSkyGaze: festivalSkyGazeRef.current,
             items: festival.itemsRef.current,
             itemsSig: festival.itemsSigRef.current,
             focusedItemId: festival.focusedItemIdRef.current,
@@ -9689,7 +10038,67 @@ export default function Arena3DPage() {
             viewportHeight: cachedVh,
             minVisibleY: minTagY,
           });
+
+          // Re-sync Plumbob, Crown, Loser Flames & Player Name Tags for seated festival avatars
+          // (e.g., 6-seat swinging Cloud Swing) so attachments have ZERO 1-frame lag!
+          for (let mi = 0; mi < meshes.length; mi++) {
+            const c = meshes[mi];
+            if (!festivalSceneController.isPlayerMovementLocked?.(c.id)) continue;
+            const hSc = c.charParts?.formHeightScale ?? 1;
+            const rSc = c.rankScale ?? 1;
+            const rLift = (c.charParts?.riderGroup?.position.y ?? 0) * hSc * rSc;
+            if (c.id === liveCurrentUserId) {
+              plumbobMesh.position.set(
+                c.rootGroup.position.x,
+                c.rootGroup.position.y + rLift + 3.55 * hSc * rSc + Math.sin(elapsed * 3.5) * 0.14,
+                c.rootGroup.position.z
+              );
+            }
+            if (c.id === leaderIdRef.current) {
+              crownMesh.position.set(
+                c.rootGroup.position.x + 0.05,
+                c.rootGroup.position.y + rLift + 2.85 * hSc * rSc + Math.sin(elapsed * 4) * 0.08,
+                c.rootGroup.position.z
+              );
+            }
+            if (c.id === loserIdRef.current && meshes.length > 1) {
+              flameParticles.forEach((fp, fIdx) => {
+                const t = (elapsed * fp.speed + fp.offset) % 1;
+                fp.mesh.position.set(
+                  c.rootGroup.position.x - 0.7 - t * 1.4,
+                  c.rootGroup.position.y + 0.6 + t * 1.1,
+                  c.rootGroup.position.z + Math.sin(elapsed * 8 + fIdx) * 0.28
+                );
+              });
+            }
+            const isClicked =
+              clickedPlayerIdRef.current === c.id || actionTargetPlayerIdRef.current === c.id;
+            const isMe = c.id === currentUserIdRef.current;
+            const camDist = camera.position.distanceTo(c.rootGroup.position);
+            const showFullTag = shouldShowFullPlayerTag({
+              isOverviewMode,
+              cameraDistance: camDist,
+              isClicked,
+              isCurrentUser: isMe,
+            });
+            tagLayout.submit({
+              el: c.tagEl,
+              worldX: c.rootGroup.position.x,
+              worldY: c.rootGroup.position.y + rLift + 3.15 * hSc * rSc,
+              worldZ: c.rootGroup.position.z,
+              category: isMe || isClicked ? 'me' : 'player',
+              fullWidth: 162,
+              compactWidth: 92,
+              height: showFullTag ? 38 : 24,
+              nearWalkerRadius: 12,
+              forceExpanded: showFullTag,
+              neverCull: isMe || isClicked,
+            });
+          }
         }
+
+        // Apply 3-Tier Distance LOD, Viewport Clamping, and Full Cross-Category 2D Anti-Overlap!
+        tagLayout.resolveAndApply();
 
         const activeCamPrank = activeOwnerPrankRef.current;
         const isHijackCamLive =
@@ -10043,13 +10452,20 @@ export default function Arena3DPage() {
       clickedPlayerIdRef.current = null;
 
       if (walkingSpectatorIdRef.current !== null) {
+        if (festivalSceneController?.isPlayerMovementLocked?.(walkingSpectatorIdRef.current)) {
+          return;
+        }
+        const replacedNow = isFestivalWorldReplacedNow();
         const snowballZone = gameZonesController.getZone('snowball');
-        const walkableGroundTargets: THREE.Object3D[] = [
-          island,
-          ...(fishingPiersGroup ? [fishingPiersGroup] : []),
-          ...(pathwaysGroupRef ? [pathwaysGroupRef] : []),
-          ...(snowballZone ? [snowballZone.group] : []),
-        ];
+        const walkableGroundTargets: THREE.Object3D[] =
+          replacedNow && festivalSceneController?.getWalkableTargets
+            ? festivalSceneController.getWalkableTargets()
+            : [
+                island,
+                ...(fishingPiersGroup ? [fishingPiersGroup] : []),
+                ...(pathwaysGroupRef ? [pathwaysGroupRef] : []),
+                ...(snowballZone ? [snowballZone.group] : []),
+              ];
         const rawGroundHits = raycaster.intersectObjects(walkableGroundTargets, true);
         const isNonWalkableHit = (obj: THREE.Object3D | null): boolean => {
           let cur: THREE.Object3D | null = obj;
@@ -10062,19 +10478,20 @@ export default function Arena3DPage() {
         const groundHit = rawGroundHits.find((h) => !isNonWalkableHit(h.object));
         if (groundHit) {
           const pHit = groundHit.point;
+          const activeBoundsNow = getActiveWalkBounds();
           const safeDest = projectWalkTargetOutsideObstacles(
             pHit.x,
             pHit.z,
             0.62,
-            islandWalkBounds,
-            islandObstacles
+            activeBoundsNow,
+            getActiveObstacles()
           );
           walkTargetRef.current = new THREE.Vector3(
             safeDest.x,
-            sampleIslandGroundY(safeDest.x, safeDest.z),
+            sampleActiveGroundY(safeDest.x, safeDest.z),
             safeDest.z
           );
-          triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, islandWalkBounds);
+          triggerStealthSpecialCatCoinDropRef.current(specialCatTrackRect, activeBoundsNow);
         }
       }
     };
@@ -10164,6 +10581,13 @@ export default function Arena3DPage() {
       });
       villageController.dispose();
       gameZonesController.disposeAll();
+      if (localFestivalBubbleTimer) {
+        clearTimeout(localFestivalBubbleTimer);
+        localFestivalBubbleTimer = null;
+      }
+      festival.bindSceneCommandHandler(null);
+      festival.bindSceneRealtimeHandler(null);
+      activeFestivalSceneCtrlRef.current = null;
       festivalSceneController?.dispose();
       if (contextRecoveryTimer) {
         clearTimeout(contextRecoveryTimer);
@@ -14012,6 +14436,28 @@ export default function Arena3DPage() {
         })()}
         isMusicOn={isMusicOn}
         onToggleMusic={toggleMusic}
+      />
+
+      <FestivalOverlayHost
+        festival={festival}
+        player={(() => {
+          const activeId = walkingSpectatorId ?? currentUserId;
+          const me = players.find((pl) => pl.id === activeId);
+          return {
+            id: me?.id ?? currentUserId,
+            name: me?.name || 'นักเดินทางริมหาด',
+            emoji: me?.emoji || '🎆',
+            colorHex: me?.colorHex || '#F472B6',
+            bandColor: me?.bandColor || '#FFE600',
+            species: me?.species || 'bunny',
+          };
+        })()}
+        currentUserId={currentUserId}
+        isWalking={walkingSpectatorId !== null}
+        isMusicOn={isMusicOn}
+        onToggleMusic={toggleMusic}
+        showToast={showToast}
+        broadcastRealtimeEvent={broadcastRealtimeEvent}
       />
 
       {isContractBoardOpen && (

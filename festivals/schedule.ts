@@ -5,6 +5,7 @@ import type {
   FestivalPhase,
   FestivalSchedule,
   FestivalWeatherLightingOverride,
+  FestivalWorldOverrideMode,
   ResolvedWeatherTargets,
 } from './types';
 
@@ -34,6 +35,7 @@ export function computeFestivalPhase(
 export interface FestivalResolutionOptions {
   forceFestivalId?: string;
   forcePhase?: ActiveFestivalPhase;
+  overrideByFestivalId?: Record<string, FestivalWorldOverrideMode>;
 }
 
 /**
@@ -64,7 +66,12 @@ export function selectActiveFestivalDefinition<T extends { definition: FestivalD
   let bestEncorePriority = -Infinity;
 
   for (const candidate of candidates) {
-    const phase = computeFestivalPhase(candidate.definition.schedule, nowMs);
+    const override = options?.overrideByFestivalId?.[candidate.definition.id] ?? 'auto';
+    if (override === 'force_off') continue;
+    const phase: FestivalPhase =
+      override === 'force_on'
+        ? 'live'
+        : computeFestivalPhase(candidate.definition.schedule, nowMs);
     const prio = candidate.definition.priority ?? 0;
     if (phase === 'live' && prio > bestLivePriority) {
       bestLive = candidate;

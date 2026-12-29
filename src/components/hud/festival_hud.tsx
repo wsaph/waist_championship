@@ -6,7 +6,9 @@ import type { ActiveFestivalController } from '@/festivals/useActiveFestival';
 
 export function FestivalHeaderBadge({ festival }: { festival: ActiveFestivalController }) {
   const { definition, phase, isWorldActive, toggleFestivalMode } = festival;
-  if (!definition || (phase !== 'live' && phase !== 'encore')) return null;
+  if (!definition || definition.hideHudToggle || (phase !== 'live' && phase !== 'encore')) {
+    return null;
+  }
 
   const { hud } = definition;
 
@@ -53,7 +55,9 @@ export function FestivalMobileMenuItem({
   onAfterToggle?: () => void;
 }) {
   const { definition, phase, isWorldActive, toggleFestivalMode } = festival;
-  if (!definition || (phase !== 'live' && phase !== 'encore')) return null;
+  if (!definition || definition.hideHudToggle || (phase !== 'live' && phase !== 'encore')) {
+    return null;
+  }
 
   const { hud } = definition;
   const icon = isWorldActive
@@ -132,6 +136,60 @@ export function FestivalModalHost({
       isMusicOn={isMusicOn}
       onToggleMusic={onToggleMusic}
       onLaunch={festival.submitAction}
+    />
+  );
+}
+
+export function FestivalOverlayHost({
+  festival,
+  player,
+  currentUserId,
+  isWalking,
+  isMusicOn,
+  onToggleMusic,
+  showToast,
+  broadcastRealtimeEvent,
+}: {
+  festival: ActiveFestivalController;
+  player: FestivalPlayerIdentity;
+  currentUserId: number | null;
+  isWalking: boolean;
+  isMusicOn: boolean;
+  onToggleMusic: () => void;
+  showToast: (emoji: string, title: string, text: string) => void;
+  broadcastRealtimeEvent: (event: string, payload: Record<string, unknown>) => void;
+}) {
+  const OverlayComp = festival.module?.OverlayComponent;
+  if (
+    !OverlayComp ||
+    !festival.definition ||
+    !festival.isWorldActive ||
+    festival.phase === 'ended'
+  ) {
+    return null;
+  }
+
+  return (
+    <OverlayComp
+      festivalId={festival.definition.id}
+      phase={festival.phase}
+      isWorldActive={festival.isWorldActive}
+      player={player}
+      currentUserId={currentUserId}
+      isWalking={isWalking}
+      isSkyGaze={festival.isSkyGaze}
+      onToggleSkyGaze={festival.toggleSkyGaze}
+      isMusicOn={isMusicOn}
+      onToggleMusic={onToggleMusic}
+      getServerNowMs={festival.getServerNowMs}
+      adminControl={festival.adminControl}
+      sceneUiState={festival.sceneUiState}
+      items={festival.items}
+      onOpenModal={festival.openModal}
+      onSceneCommand={festival.sendSceneCommand}
+      onSubmitAction={festival.submitAction}
+      showToast={showToast}
+      broadcastRealtimeEvent={broadcastRealtimeEvent}
     />
   );
 }

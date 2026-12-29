@@ -18,6 +18,15 @@ import {
   type SpecialCatScheduleOverride,
   type SpecialCatTargetMode,
 } from '@/lib/special_phatze_cat';
+import {
+  DEFAULT_NEW_YEAR_CONTROL_STATE,
+  NEW_YEAR_API_BASE,
+  NY_ADMIN_CONTROL_EVENT,
+  sanitizeNewYearControlState,
+  type NewYearControlState,
+  type NewYearShowOverrideMode,
+} from '@/festivals/new-year/catalog';
+import type { FestivalWorldOverrideMode } from '@/festivals/types';
 
 interface SimpleParticipant {
   id: number;
@@ -61,6 +70,13 @@ const PRANK_MENU_ACTIONS: ReadonlyArray<{
   sub: string;
   pillText: string;
 }> = [
+  {
+    act: 'firework_rocket',
+    emoji: '🎆',
+    label: 'พุ่งเป็นพลุแมวสามสี!',
+    sub: 'ชาร์จพลังพุ่งขึ้นฟ้า ระเบิดรูปแมวสามสี!',
+    pillText: '🎆🚀 แปลงร่างเป็นพลุแมวสามสีพุ่งขึ้นฟ้า!!',
+  },
   {
     act: 'paw_screen',
     emoji: '🐾',
@@ -115,6 +131,14 @@ function CatPuppetConsoleInner() {
   const [speakAloud, setSpeakAloud] = useState<boolean>(false);
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [djDrawerOpen, setDjDrawerOpen] = useState<boolean>(false);
+  const [nyAdminOpen, setNyAdminOpen] = useState<boolean>(false);
+  const [nyControl, setNyControl] = useState<NewYearControlState>(DEFAULT_NEW_YEAR_CONTROL_STATE);
+  const [islandDjInput, setIslandDjInput] = useState<string>('');
+  const [djInput, setDjInput] = useState<string>('');
+  const [midnightDjInput, setMidnightDjInput] = useState<string>('');
+  const [nyBusy, setNyBusy] = useState<boolean>(false);
+  const [nyError, setNyError] = useState<string>('');
   const [prankMenuOpen, setPrankMenuOpen] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [droppingCoin, setDroppingCoin] = useState<boolean>(false);
@@ -193,9 +217,20 @@ function CatPuppetConsoleInner() {
       channelName: 'waist-arena-live',
       localChannelName: 'waist-arena-local-sync',
       clientInstanceId: clientIdRef.current,
-      events: [PHATZE_CAT_REALTIME_EVENT, PHATZE_CAT_SPEECH_ACK_EVENT, 'status'],
+      events: [
+        PHATZE_CAT_REALTIME_EVENT,
+        PHATZE_CAT_SPEECH_ACK_EVENT,
+        NY_ADMIN_CONTROL_EVENT,
+        'status',
+      ],
       onEvent: (ev, payload) => {
-        if (ev === PHATZE_CAT_SPEECH_ACK_EVENT) {
+        if (ev === NY_ADMIN_CONTROL_EVENT && payload?.control) {
+          const nextNy = sanitizeNewYearControlState(payload.control);
+          setNyControl(nextNy);
+          setIslandDjInput(nextNy.islandYoutubeId || '');
+          setDjInput(nextNy.concertYoutubeId || '');
+          setMidnightDjInput(nextNy.midnightYoutubeId || '');
+        } else if (ev === PHATZE_CAT_SPEECH_ACK_EVENT) {
           const sid = Number(payload.speechId ?? 0);
           if (!sid) return;
           const level: 'island' | 'owner' = payload.viewerIsOwner ? 'owner' : 'island';
@@ -288,10 +323,21 @@ function CatPuppetConsoleInner() {
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [catRes, weightsRes] = await Promise.all([
+      const [catRes, weightsRes, nyRes] = await Promise.all([
         fetch('/api/special-cat', { cache: 'no-store' }),
         fetch('/api/weights', { cache: 'no-store' }),
+        fetch(NEW_YEAR_API_BASE, { cache: 'no-store' }),
       ]);
+      if (nyRes.ok) {
+        const nyData = await nyRes.json();
+        if (nyData?.control) {
+          const cleanNy = sanitizeNewYearControlState(nyData.control);
+          setNyControl(cleanNy);
+          setIslandDjInput(cleanNy.islandYoutubeId || '');
+          setDjInput(cleanNy.concertYoutubeId || '');
+          setMidnightDjInput(cleanNy.midnightYoutubeId || '');
+        }
+      }
       if (catRes.ok) {
         const d = await catRes.json();
         if (d?.state) {
@@ -452,6 +498,61 @@ function CatPuppetConsoleInner() {
     scheduleOverride: catState.scheduleOverride,
   });
 
+  const sendNewYearAdminCommand = useCallback(
+    async (
+      patch: {
+        worldOverride?: FestivalWorldOverrideMode;
+        showOverride?: NewYearShowOverrideMode;
+        islandYoutubeId?: string;
+        concertYoutubeId?: string;
+        midnightYoutubeId?: string;
+      },
+      systemLabel: string
+    ) => {
+      setNyBusy(true);
+      setNyError('');
+      try {
+        const res = await fetch(NEW_YEAR_API_BASE, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'admin_control', ...patch }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok || !data?.control) {
+          setNyError(data?.error || 'ส่งคำสั่งควบคุมไม่สำเร็จ');
+          return false;
+        }
+        const saved = sanitizeNewYearControlState(data.control);
+        setNyControl(saved);
+        setIslandDjInput(saved.islandYoutubeId || '');
+        setDjInput(saved.concertYoutubeId || '');
+        setMidnightDjInput(saved.midnightYoutubeId || '');
+        syncRef.current?.broadcast(NY_ADMIN_CONTROL_EVENT, {
+          control: saved,
+          serverNowMs: data.serverNowMs ?? Date.now(),
+        });
+        const now = Date.now();
+        setMessages((prev) => [
+          ...prev.slice(-79),
+          {
+            id: `ny-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            sender: 'system',
+            text: systemLabel,
+            at: formatTimeTh(now),
+            createdAtMs: now,
+          },
+        ]);
+        return true;
+      } catch {
+        setNyError('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ');
+        return false;
+      } finally {
+        setNyBusy(false);
+      }
+    },
+    []
+  );
+
   const handleSpeakSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = speechInput.trim();
@@ -602,6 +703,36 @@ function CatPuppetConsoleInner() {
               }`}
             >
               {isWindowLive ? '🟢 เปิดอยู่' : '⛔ ปิดแมว'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDjDrawerOpen(true)}
+              aria-label="ดีเจเปิดเพลง YouTube ทั้งเกาะ"
+              title="เปิด/เปลี่ยนเพลง YouTube บนเกาะได้ตลอดทั้งปี (ไม่ต้องแก้โค้ด)"
+              className={`h-9 rounded-full border px-2.5 flex items-center justify-center gap-1 text-xs font-black cursor-pointer transition-colors ${
+                nyControl.islandYoutubeId
+                  ? 'bg-sky-500/25 border-sky-300 text-sky-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+              }`}
+            >
+              <span>🎵</span>
+              <span className="hidden sm:inline">ดีเจ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNyAdminOpen(true)}
+              aria-label="ควบคุมเทศกาลปีใหม่ 2027"
+              title="ควบคุมลานก้อนเมฆปีใหม่ / โชว์พลุ / พลุแมวสามสี"
+              className={`h-9 rounded-full border px-2.5 flex items-center justify-center gap-1 text-xs font-black cursor-pointer transition-colors ${
+                nyControl.worldOverride === 'force_on'
+                  ? 'bg-amber-400/25 border-amber-300 text-amber-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-300'
+              }`}
+            >
+              <span>🎆</span>
+              <span className="hidden sm:inline">ปีใหม่</span>
             </button>
 
             <button
@@ -917,6 +1048,456 @@ function CatPuppetConsoleInner() {
           </button>
         </form>
       </div>
+
+      {/* Year-Round Island & Festival YouTube DJ Drawer (🎵) */}
+      {djDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setDjDrawerOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-sky-400/60 p-5 space-y-4 shadow-2xl max-h-[88dvh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-black text-sky-300">
+                  🎵 ดีเจเปิดเพลง YouTube ทั้งเกาะ
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  วางลิงก์ YouTube เล่นสดทั้งเกาะได้ตลอดทั้งปี ไม่ต้องแก้โค้ด!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDjDrawerOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {nyError && (
+              <div className="rounded-xl bg-rose-500/20 border border-rose-400/60 px-3 py-2 text-xs font-bold text-rose-200">
+                ❌ {nyError}
+              </div>
+            )}
+
+            {/* Slot 0: Year-Round Normal Island BGM */}
+            <div className="rounded-2xl bg-slate-950/90 border border-sky-500/35 p-3.5 space-y-2">
+              <label className="block text-xs font-black text-sky-200">
+                🏝️ เพลงเกาะปกติ (ใช้ได้ตลอดทั้งปี!)
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={islandDjInput}
+                  onChange={(e) => setIslandDjInput(e.target.value)}
+                  placeholder="วางลิงก์ YouTube หรือ Video ID 11 ตัว..."
+                  className="flex-1 min-w-0 rounded-xl bg-slate-900 border border-slate-700 focus:border-sky-400 px-3 py-2 text-xs text-white outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={nyBusy || !islandDjInput.trim()}
+                  onClick={() =>
+                    void sendNewYearAdminCommand(
+                      { islandYoutubeId: islandDjInput.trim() },
+                      `🏝️ เปลี่ยนเพลงเกาะปกติทั้งเกาะ (${islandDjInput.trim()})`
+                    )
+                  }
+                  className="rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-black px-3.5 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
+                >
+                  เปิดเลย
+                </button>
+              </div>
+              {/* Quick Presets */}
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[
+                  { label: '🎄 Christmas Piano', id: '0GJRdRBfGyA' },
+                  { label: '❄️ Winter Sonata', id: 'v6qtCmCNbbM' },
+                  { label: '💃 ปาร์ตี้ปีใหม่', id: 'WYqY4xiDvUY' },
+                ].map((pr) => (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    disabled={nyBusy}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { islandYoutubeId: pr.id },
+                        `🏝️ เปิดเพลงเกาะ: ${pr.label} (${pr.id})`
+                      )
+                    }
+                    className="rounded-full bg-slate-800 hover:bg-sky-500/25 border border-slate-700 hover:border-sky-400 px-2.5 py-1 text-[10.5px] font-bold text-slate-200 cursor-pointer"
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+              {nyControl.islandYoutubeId && (
+                <div className="flex items-center justify-between text-[11px] text-sky-200 pt-1">
+                  <span>กำลังเปิด: {nyControl.islandYoutubeId}</span>
+                  <button
+                    type="button"
+                    disabled={nyBusy}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { islandYoutubeId: '' },
+                        '↩️ รีเซ็ตเพลงเกาะปกติกลับค่าเริ่มต้น'
+                      )
+                    }
+                    className="underline text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    รีเซ็ตค่าเริ่มต้น
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Slot 1: NYE Pre-Midnight Concert (18:00-23:59) */}
+            <div className="space-y-1.5 pt-1 border-t border-slate-800">
+              <label className="block text-[11px] font-bold text-amber-200">
+                🕕 เพลงงานปีใหม่ช่วงก่อนเที่ยงคืน (18:00–23:59 น.)
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={djInput}
+                  onChange={(e) => setDjInput(e.target.value)}
+                  placeholder="วางลิงก์ YouTube สำหรับช่วงรอเคาท์ดาวน์..."
+                  className="flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 px-3 py-2 text-xs text-white outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={nyBusy || !djInput.trim()}
+                  onClick={() =>
+                    void sendNewYearAdminCommand(
+                      { concertYoutubeId: djInput.trim() },
+                      `🎵 ตั้งเพลงคอนเสิร์ต (18:00–23:59): ${djInput.trim()}`
+                    )
+                  }
+                  className="rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black px-3 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
+                >
+                  เล่นเลย
+                </button>
+              </div>
+              {nyControl.concertYoutubeId && (
+                <div className="flex items-center justify-between text-[11px] text-amber-200">
+                  <span>กำลังใช้: {nyControl.concertYoutubeId}</span>
+                  <button
+                    type="button"
+                    disabled={nyBusy}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { concertYoutubeId: '' },
+                        '↩️ รีเซ็ตเพลงช่วงก่อนเที่ยงคืนเป็นค่าเริ่มต้น'
+                      )
+                    }
+                    className="underline text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    รีเซ็ต
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Slot 2: NYE Midnight 00:00+ */}
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-bold text-pink-200">
+                🎆 เพลงช่วงขึ้นปีใหม่ 00:00+ (ค่าเริ่มต้น: WYqY4xiDvUY สายปาร์ตี้!)
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={midnightDjInput}
+                  onChange={(e) => setMidnightDjInput(e.target.value)}
+                  placeholder="ค่าเริ่มต้น WYqY4xiDvUY (หรือวางลิงก์อื่นแทน)"
+                  className="flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-pink-400 px-3 py-2 text-xs text-white outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={nyBusy || !midnightDjInput.trim()}
+                  onClick={() =>
+                    void sendNewYearAdminCommand(
+                      { midnightYoutubeId: midnightDjInput.trim() },
+                      `🎆 ตั้งเพลงช่วงขึ้นปีใหม่ 00:00+: ${midnightDjInput.trim()}`
+                    )
+                  }
+                  className="rounded-xl bg-pink-400 hover:bg-pink-300 text-slate-950 font-black px-3 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
+                >
+                  บันทึก
+                </button>
+              </div>
+              {nyControl.midnightYoutubeId && (
+                <div className="flex items-center justify-between text-[11px] text-pink-200">
+                  <span>กำลังใช้: {nyControl.midnightYoutubeId}</span>
+                  <button
+                    type="button"
+                    disabled={nyBusy}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { midnightYoutubeId: '' },
+                        '↩️ กลับไปใช้เพลงปีใหม่หลัก (WYqY4xiDvUY)'
+                      )
+                    }
+                    className="underline text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    กลับไปใช้ WYqY4xiDvUY
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Year 2027 Festival & Concert DJ Admin Drawer */}
+      {nyAdminOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setNyAdminOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-amber-400/60 p-5 space-y-4 shadow-2xl max-h-[88dvh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-black text-amber-300">
+                  🎆 ควบคุมเทศกาลปีใหม่ 2027
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  ซิงค์เรียลไทม์ทั้งเกาะทันที ไม่ต้องรีเฟรชหน้าเว็บ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNyAdminOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {nyError && (
+              <div className="rounded-xl bg-rose-500/20 border border-rose-400/60 px-3 py-2 text-xs font-bold text-rose-200">
+                ❌ {nyError}
+              </div>
+            )}
+
+            {/* Quick Calico Cat Firework Rocket Launch */}
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => {
+                void sendCommand(
+                  { forcedAction: 'firework_rocket' },
+                  { systemLabel: '🎆🚀 ยิงพลุแมวสามสีขึ้นฟ้า! (Broadcast ทุกคนเห็น)' }
+                );
+                setNyAdminOpen(false);
+              }}
+              className="w-full rounded-2xl bg-gradient-to-r from-pink-500 via-amber-400 to-pink-400 hover:brightness-105 text-slate-950 font-black py-3 text-sm shadow-lg cursor-pointer active:scale-98 disabled:opacity-50"
+            >
+              🐱🚀 ยิงพลุแมวสามสีขึ้นฟ้าเดี๋ยวนี้!
+            </button>
+
+            {/* 1. Cloud Platform World Override */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-bold text-slate-300">
+                ☁️ โหมดพื้นที่ลานก้อนเมฆ (Auto = 31 ธ.ค. 18:00 – 1 ม.ค. 07:00)
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', label: '🕒 Auto' },
+                    { id: 'force_on', label: '☁️ เปิดปีใหม่เลย' },
+                    { id: 'force_off', label: '🏔️ เกาะปกติ' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={nyBusy}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { worldOverride: opt.id },
+                        `☁️ ตั้งค่าโหมดงานปีใหม่: ${opt.label}`
+                      )
+                    }
+                    className={`rounded-xl border px-2 py-2 text-xs font-black cursor-pointer ${
+                      nyControl.worldOverride === opt.id
+                        ? 'bg-amber-400 text-slate-950 border-white'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 2. Countdown & Fireworks Show Override */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-bold text-slate-300">
+                🎇 ทดสอบ Countdown 00:00 และโชว์พลุ 30 นาที
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={nyBusy}
+                  onClick={() =>
+                    void sendNewYearAdminCommand(
+                      { showOverride: 'countdown_10s', worldOverride: nyControl.worldOverride === 'force_off' ? 'force_on' : nyControl.worldOverride },
+                      '⏱️ เริ่มนับถอยหลังทดสอบ 10 วินาที → โชว์พลุปีใหม่ 2027!'
+                    )
+                  }
+                  className={`rounded-xl border px-2 py-2 text-xs font-black cursor-pointer ${
+                    nyControl.showOverride === 'countdown_10s'
+                      ? 'bg-rose-500 text-white border-rose-200'
+                      : 'bg-slate-950 text-rose-200 border-slate-800 hover:border-rose-400'
+                  }`}
+                >
+                  ⏱️ นับถอยหลัง 10 วิ
+                </button>
+                <button
+                  type="button"
+                  disabled={nyBusy}
+                  onClick={() =>
+                    void sendNewYearAdminCommand(
+                      { showOverride: 'fireworks_now', worldOverride: nyControl.worldOverride === 'force_off' ? 'force_on' : nyControl.worldOverride },
+                      '🎆 เปิดโชว์พลุปีใหม่ทันที!'
+                    )
+                  }
+                  className={`rounded-xl border px-2 py-2 text-xs font-black cursor-pointer ${
+                    nyControl.showOverride === 'fireworks_now'
+                      ? 'bg-purple-500 text-white border-purple-200'
+                      : 'bg-slate-950 text-purple-200 border-slate-800 hover:border-purple-400'
+                  }`}
+                >
+                  🎆 ยิงพลุทันที
+                </button>
+                <button
+                  type="button"
+                  disabled={nyBusy}
+                  onClick={() =>
+                    void sendNewYearAdminCommand(
+                      { showOverride: 'auto' },
+                      '🔄 กลับไปใช้เวลานับถอยหลังจริง (+07:00)'
+                    )
+                  }
+                  className={`rounded-xl border px-2 py-2 text-xs font-black cursor-pointer ${
+                    nyControl.showOverride === 'auto'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-200'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  🔄 เวลาจริง
+                </button>
+              </div>
+            </div>
+
+            {/* 3. Live Concert Stage YouTube DJ (Dual Slots: 18:00-23:59 + 00:00+ New Year!) */}
+            <div className="space-y-3 pt-2 border-t border-slate-800">
+              <div className="text-xs font-black text-amber-300">
+                🎤 ดีเจเวทีคอนเสิร์ต (วางลิงก์ YouTube เล่นสดทั้งห้อง ไม่ต้องแก้โค้ด!)
+              </div>
+
+              {/* Slot 1: Pre-Midnight Concert (18:00 - 23:59) */}
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-300">
+                  🕕 เพลงช่วงเริ่มงาน / ก่อนเที่ยงคืน (18:00–23:59 น.)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={djInput}
+                    onChange={(e) => setDjInput(e.target.value)}
+                    placeholder="วางลิงก์ YouTube หรือ Video ID 11 ตัว..."
+                    className="flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 px-3 py-2 text-xs text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={nyBusy || !djInput.trim()}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { concertYoutubeId: djInput.trim() },
+                        `🎵 ตั้งเพลงคอนเสิร์ต (18:00–23:59): ${djInput.trim()}`
+                      )
+                    }
+                    className="rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black px-3 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    เล่นเลย
+                  </button>
+                </div>
+                {nyControl.concertYoutubeId && (
+                  <div className="flex items-center justify-between text-[11px] text-amber-200">
+                    <span>กำลังใช้: {nyControl.concertYoutubeId}</span>
+                    <button
+                      type="button"
+                      disabled={nyBusy}
+                      onClick={() =>
+                        void sendNewYearAdminCommand(
+                          { concertYoutubeId: '' },
+                          '↩️ รีเซ็ตเพลงช่วงก่อนเที่ยงคืนเป็นค่าเริ่มต้น'
+                        )
+                      }
+                      className="underline text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      รีเซ็ตค่าเริ่มต้น
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Slot 2: Midnight New Year Track (00:00+ — Default WYqY4xiDvUY!) */}
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-pink-200">
+                  🎆 เพลงช่วงขึ้นปีใหม่ 00:00 เป็นต้นไป (ค่าเริ่มต้น: WYqY4xiDvUY สายปาร์ตี้!)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={midnightDjInput}
+                    onChange={(e) => setMidnightDjInput(e.target.value)}
+                    placeholder="ค่าเริ่มต้น WYqY4xiDvUY (หรือวางลิงก์อื่นแทน)"
+                    className="flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-pink-400 px-3 py-2 text-xs text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={nyBusy || !midnightDjInput.trim()}
+                    onClick={() =>
+                      void sendNewYearAdminCommand(
+                        { midnightYoutubeId: midnightDjInput.trim() },
+                        `🎆 ตั้งเพลงช่วงขึ้นปีใหม่ 00:00+: ${midnightDjInput.trim()}`
+                      )
+                    }
+                    className="rounded-xl bg-pink-400 hover:bg-pink-300 text-slate-950 font-black px-3 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
+                  >
+                    บันทึก
+                  </button>
+                </div>
+                {nyControl.midnightYoutubeId && (
+                  <div className="flex items-center justify-between text-[11px] text-pink-200">
+                    <span>กำลังใช้: {nyControl.midnightYoutubeId}</span>
+                    <button
+                      type="button"
+                      disabled={nyBusy}
+                      onClick={() =>
+                        void sendNewYearAdminCommand(
+                          { midnightYoutubeId: '' },
+                          '↩️ กลับไปใช้เพลงปีใหม่หลัก (WYqY4xiDvUY)'
+                        )
+                      }
+                      className="underline text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      กลับไปใช้ WYqY4xiDvUY
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Settings Drawer (Hidden Unless ⚙️ Clicked) */}
       {settingsOpen && (

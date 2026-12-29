@@ -10,6 +10,7 @@ import {
 } from './schedule';
 import type { ActiveFestivalPhase, FestivalModule } from './types';
 import { loyKrathongFestivalModule } from './loy-krathong';
+import { newYearFestivalModule } from './new-year';
 
 /**
  * Master list of seasonal island festivals.
@@ -19,6 +20,7 @@ import { loyKrathongFestivalModule } from './loy-krathong';
  */
 export const FESTIVAL_MODULES: readonly FestivalModule[] = [
   loyKrathongFestivalModule,
+  newYearFestivalModule,
 ];
 
 export const ALL_FESTIVAL_REALTIME_EVENTS: readonly string[] = Array.from(

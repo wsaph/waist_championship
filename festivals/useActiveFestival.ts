@@ -2,13 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHRISTMAS_IS_YOU_YT_ID,
   DEFAULT_ISLAND_BGM_TRACK,
   preloadBgm,
   startBgm,
   stopBgm,
+  updateFestivalBgmYoutubeId,
 } from '@/engine/core/audio_manager';
-import { ensureFestivalBgmsRegistered, resolveActiveFestival } from './registry';
+import {
+  FESTIVAL_MODULES,
+  ensureFestivalBgmsRegistered,
+  resolveActiveFestival,
+} from './registry';
 import type {
+  FestivalAdminControlState,
   FestivalCameraFocusTarget,
   FestivalDefinition,
   FestivalLaunchOrigin,
@@ -16,6 +23,7 @@ import type {
   FestivalPhase,
   FestivalPlayerIdentity,
   FestivalWeatherLightingOverride,
+  FestivalWorldOverrideMode,
 } from './types';
 
 export interface UseActiveFestivalOptions {
@@ -58,6 +66,21 @@ export interface ActiveFestivalController {
   toggleFestivalMode: () => void;
   submitAction: (input: unknown) => Promise<void>;
   handleRealtimeEvent: (event: string, payload: Record<string, unknown>) => void;
+  getServerNowMs: () => number;
+  adminControl: FestivalAdminControlState | null;
+  adminControlRef: React.MutableRefObject<FestivalAdminControlState | null>;
+  isSkyGaze: boolean;
+  setIsSkyGaze: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleSkyGaze: () => void;
+  sceneUiState: Record<string, unknown>;
+  setSceneUiState: (next: Record<string, unknown>) => void;
+  sendSceneCommand: (command: string, payload?: Record<string, unknown>) => void;
+  bindSceneCommandHandler: (
+    handler: ((command: string, payload?: Record<string, unknown>) => void) | null
+  ) => void;
+  bindSceneRealtimeHandler: (
+    handler: ((event: string, payload: Record<string, unknown>) => void) | null
+  ) => void;
 }
 
 function buildItemsSig(
@@ -103,12 +126,61 @@ export function useActiveFestival(
   );
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [isSkyGaze, setIsSkyGaze] = useState(false);
+  const [sceneUiState, setSceneUiStateState] = useState<Record<string, unknown>>({});
+  const [adminControlsByFestival, setAdminControlsByFestival] = useState<
+    Record<string, FestivalAdminControlState>
+  >({});
   const [items, setItemsState] = useState<unknown[]>(
     () => initialResolved?.module.clientAdapter.initialItems ?? []
   );
 
   const activeModule = activeState.module;
   const phase = activeState.phase;
+
+  const clockOffsetMsRef = useRef<number>(0);
+  const adminControlsRef = useRef<Record<string, FestivalAdminControlState>>(
+    adminControlsByFestival
+  );
+  adminControlsRef.current = adminControlsByFestival;
+
+  const sceneCommandHandlerRef = useRef<
+    ((command: string, payload?: Record<string, unknown>) => void) | null
+  >(null);
+  const sceneRealtimeHandlerRef = useRef<
+    ((event: string, payload: Record<string, unknown>) => void) | null
+  >(null);
+
+  const getServerNowMs = useCallback(() => Date.now() + clockOffsetMsRef.current, []);
+
+  const setSceneUiState = useCallback((next: Record<string, unknown>) => {
+    setSceneUiStateState(next);
+  }, []);
+
+  const toggleSkyGaze = useCallback(() => {
+    setIsSkyGaze((prev) => !prev);
+  }, []);
+
+  const sendSceneCommand = useCallback(
+    (command: string, payload?: Record<string, unknown>) => {
+      sceneCommandHandlerRef.current?.(command, payload);
+    },
+    []
+  );
+
+  const bindSceneCommandHandler = useCallback(
+    (handler: ((command: string, payload?: Record<string, unknown>) => void) | null) => {
+      sceneCommandHandlerRef.current = handler;
+    },
+    []
+  );
+
+  const bindSceneRealtimeHandler = useCallback(
+    (handler: ((event: string, payload: Record<string, unknown>) => void) | null) => {
+      sceneRealtimeHandlerRef.current = handler;
+    },
+    []
+  );
 
   const activeModuleRef = useRef<FestivalModule | null>(activeModule);
   activeModuleRef.current = activeModule;
@@ -191,7 +263,13 @@ export function useActiveFestival(
     module: FestivalModule | null;
     phase: FestivalPhase;
   } => {
-    const resolved = resolveActiveFestival();
+    const overrideByFestivalId: Record<string, FestivalWorldOverrideMode> = {};
+    for (const [fid, ctrl] of Object.entries(adminControlsRef.current)) {
+      if (ctrl?.worldOverride) {
+        overrideByFestivalId[fid] = ctrl.worldOverride;
+      }
+    }
+    const resolved = resolveActiveFestival(getServerNowMs(), { overrideByFestivalId });
     const nextMod = resolved?.module ?? null;
     const nextPhase: FestivalPhase = resolved?.phase ?? 'ended';
 
@@ -218,6 +296,8 @@ export function useActiveFestival(
       itemsSigRef.current = buildItemsSig(nextMod, seedItems, itemsRevisionRef.current);
       setItemsState(seedItems);
       setIsModalOpen(false);
+      setIsSkyGaze(false);
+      setSceneUiStateState({});
 
       const nextWorld = nextPhase === 'live';
       isWorldActiveRef.current = nextWorld;
@@ -236,6 +316,7 @@ export function useActiveFestival(
       isWorldActiveRef.current = false;
       setIsWorldActive(false);
       setIsModalOpen(false);
+      setIsSkyGaze(false);
       if (
         prevPhase === 'encore' &&
         nextPhase === 'ended' &&
@@ -249,13 +330,73 @@ export function useActiveFestival(
     }
 
     return { module: nextMod, phase: nextPhase };
-  }, [setIsMusicOn]);
+  }, [getServerNowMs, setIsMusicOn]);
 
-  // Automatic lifecycle cutoff check every 30s (e.g., 07:00 AM morning cutoff: 'live' -> 'encore' -> 'ended')
+  // Automatic lifecycle cutoff check every 15s + Admin Control & Server Clock Offset sync
   useEffect(() => {
+    let cancelled = false;
+    const syncAdminControls = async () => {
+      const controllableMods = FESTIVAL_MODULES.filter((m) =>
+        Boolean(m.clientAdapter.fetchAdminControl)
+      );
+      if (controllableMods.length === 0) return;
+
+      const tReq = Date.now();
+      const results = await Promise.all(
+        controllableMods.map(async (mod) => {
+          try {
+            const res = await mod.clientAdapter.fetchAdminControl?.();
+            return { festivalId: mod.definition.id, res };
+          } catch {
+            return { festivalId: mod.definition.id, res: null };
+          }
+        })
+      );
+      if (cancelled) return;
+      const tRes = Date.now();
+
+      let changed = false;
+      const nextMap: Record<string, FestivalAdminControlState> = {
+        ...adminControlsRef.current,
+      };
+      for (const { festivalId, res } of results) {
+        if (!res) continue;
+        if (typeof res.serverNowMs === 'number' && Number.isFinite(res.serverNowMs)) {
+          const midClientMs = (tReq + tRes) * 0.5;
+          clockOffsetMsRef.current = Math.round(res.serverNowMs - midClientMs);
+        }
+        const prev = nextMap[festivalId];
+        const nextCtrl = res.control;
+        if (
+          !prev ||
+          prev.worldOverride !== nextCtrl.worldOverride ||
+          prev.showOverride !== nextCtrl.showOverride ||
+          prev.showOverrideAnchorMs !== nextCtrl.showOverrideAnchorMs ||
+          prev.islandYoutubeId !== nextCtrl.islandYoutubeId ||
+          prev.concertYoutubeId !== nextCtrl.concertYoutubeId ||
+          prev.midnightYoutubeId !== nextCtrl.midnightYoutubeId ||
+          prev.updatedAt !== nextCtrl.updatedAt
+        ) {
+          nextMap[festivalId] = nextCtrl;
+          changed = true;
+        }
+      }
+      if (changed) {
+        adminControlsRef.current = nextMap;
+        setAdminControlsByFestival(nextMap);
+      }
+      applyResolvedLifecycle();
+    };
+
     applyResolvedLifecycle();
-    const iv = setInterval(applyResolvedLifecycle, 30_000);
-    return () => clearInterval(iv);
+    void syncAdminControls();
+    const lifecycleIv = setInterval(applyResolvedLifecycle, 15_000);
+    const controlIv = setInterval(() => void syncAdminControls(), 20_000);
+    return () => {
+      cancelled = true;
+      clearInterval(lifecycleIv);
+      clearInterval(controlIv);
+    };
   }, [applyResolvedLifecycle]);
 
   const fetchFestivalItems = useCallback(async () => {
@@ -320,6 +461,38 @@ export function useActiveFestival(
       : null;
   const activeBgmTrackRef = useRef<string | null>(activeBgmTrackId);
   activeBgmTrackRef.current = activeBgmTrackId;
+
+  // Apply year-round normal island YouTube DJ override from /cat (works even when NO festival is active!)
+  const globalIslandYoutubeId = useMemo(() => {
+    for (const ctrl of Object.values(adminControlsByFestival)) {
+      if (ctrl?.islandYoutubeId?.trim()) return ctrl.islandYoutubeId.trim();
+    }
+    return '';
+  }, [adminControlsByFestival]);
+
+  useEffect(() => {
+    updateFestivalBgmYoutubeId(
+      DEFAULT_ISLAND_BGM_TRACK,
+      globalIslandYoutubeId || CHRISTMAS_IS_YOU_YT_ID
+    );
+  }, [globalIslandYoutubeId]);
+
+  // Apply live YouTube DJ override from festival admin control (e.g. /cat Concert Stage DJ)
+  const currentAdminControl = activeFestivalId
+    ? (adminControlsByFestival[activeFestivalId] ?? null)
+    : null;
+  const adminControlRef = useRef<FestivalAdminControlState | null>(currentAdminControl);
+  adminControlRef.current = currentAdminControl;
+
+  useEffect(() => {
+    if (!activeModule) return;
+    const defaultYtId = activeModule.definition.bgm.youtubeVideoId;
+    const customYtId = currentAdminControl?.concertYoutubeId?.trim();
+    updateFestivalBgmYoutubeId(
+      activeModule.definition.bgm.trackId,
+      customYtId || defaultYtId
+    );
+  }, [activeModule, currentAdminControl?.concertYoutubeId]);
 
   useEffect(() => {
     if (!isMusicOn) return;
@@ -410,10 +583,29 @@ export function useActiveFestival(
 
   const handleRealtimeEvent = useCallback(
     (event: string, payload: Record<string, unknown>) => {
+      // Check admin control realtime events across all registered festivals (even if dormant!)
+      for (const candidate of FESTIVAL_MODULES) {
+        if (candidate.clientAdapter.adminControlRealtimeEvent === event) {
+          const ctrl = payload?.control as FestivalAdminControlState | undefined;
+          if (ctrl && typeof ctrl === 'object' && ctrl.worldOverride) {
+            if (typeof payload.serverNowMs === 'number' && Number.isFinite(payload.serverNowMs)) {
+              clockOffsetMsRef.current = Math.round(payload.serverNowMs - Date.now());
+            }
+            const nextMap = {
+              ...adminControlsRef.current,
+              [candidate.definition.id]: ctrl,
+            };
+            adminControlsRef.current = nextMap;
+            setAdminControlsByFestival(nextMap);
+            applyResolvedLifecycle();
+          }
+        }
+      }
+
       const mod = activeModuleRef.current;
-      if (!mod || !mod.clientAdapter.onRealtimeEvent) return;
+      if (!mod) return;
       if (!mod.definition.realtimeEvents.includes(event)) return;
-      mod.clientAdapter.onRealtimeEvent(event, payload, {
+      mod.clientAdapter.onRealtimeEvent?.(event, payload, {
         items: itemsRef.current,
         setItems,
         isWorldActive: isWorldActiveRef.current,
@@ -421,8 +613,9 @@ export function useActiveFestival(
         focusItem,
         showToast: callbacksRef.current.showToast,
       });
+      sceneRealtimeHandlerRef.current?.(event, payload);
     },
-    [focusItem, setItems]
+    [applyResolvedLifecycle, focusItem, setItems]
   );
 
   const definition = activeModule?.definition ?? null;
@@ -463,5 +656,16 @@ export function useActiveFestival(
     toggleFestivalMode,
     submitAction,
     handleRealtimeEvent,
+    getServerNowMs,
+    adminControl: currentAdminControl,
+    adminControlRef,
+    isSkyGaze,
+    setIsSkyGaze,
+    toggleSkyGaze,
+    sceneUiState,
+    setSceneUiState,
+    sendSceneCommand,
+    bindSceneCommandHandler,
+    bindSceneRealtimeHandler,
   };
 }

@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import { buildPetMesh, type PetMeshParts } from '@/engine/entities/character_entity';
+import { createCalicoFireworkFx } from '@/engine/entities/calico_firework_fx';
 import { disposeObject3D } from '@/engine/scene/scene_manager';
 import type { IslandTagLayoutManager } from '@/engine/scene/tag_layout_manager';
 import {
@@ -86,6 +87,8 @@ export interface PhatzeCatUpdateInput {
   cameraMode: 'overview' | 'follow' | 'closeup';
   tagLayout?: IslandTagLayoutManager | null;
   sampleGroundY?: (x: number, z: number) => number;
+  walkBoundsOverride?: PhatzeCatWalkBounds | null;
+  ignoreTrackRect?: boolean;
   onGuardProvokeHit?: (info: { guardPos: THREE.Vector3; nowWallMs: number }) => void;
 }
 
@@ -590,6 +593,8 @@ export function createPhatzeChaoticCatController(
   leashGroup.visible = false;
   scene.add(leashGroup);
 
+  const fireworkFx = createCalicoFireworkFx(scene);
+
   let nextIdleChatterAtSec = 7 + rng() * 7;
   let idleStillSec = 0;
   let coinSabotagePos: THREE.Vector3 | null = null;
@@ -795,6 +800,17 @@ export function createPhatzeChaoticCatController(
           setBubble(pickRandomLine(PHATZE_CAT_LINES.hijackCam), nowWallMs, 4500, false);
         }
         playCatMeowPopSfx();
+      } else if (state.forcedAction === 'firework_rocket') {
+        vanishPhase = 'none';
+        forcedButtUntilMs = 0;
+        isButtLocked = false;
+        fireworkFx.trigger({
+          x: rootGroup.position.x,
+          y: rootGroup.position.y,
+          z: rootGroup.position.z,
+        });
+        setBubble('เตรียมตัวดูพลุแมวสามสีระดับตำนาน!! 🐱🚀🎆', nowWallMs, 3600, true);
+        playCatMeowPopSfx();
       }
     }
   };
@@ -867,15 +883,18 @@ export function createPhatzeChaoticCatController(
 
     rootGroup.visible = true;
     const groundY = input.sampleGroundY ?? (() => 0.2);
+    const activeBounds = input.walkBoundsOverride ?? walkBounds;
 
     if (!hasInitializedPos) {
-      const initSafe = clampOutsideTrackRect(
-        input.ownerPos.x + 1.85,
-        input.ownerPos.z + 1.25,
-        trackRect,
-        1.65
-      );
-      const initClamped = clampToIslandBounds(initSafe.x, initSafe.z, walkBounds);
+      const initSafe = input.ignoreTrackRect
+        ? { x: input.ownerPos.x + 1.85, z: input.ownerPos.z + 1.25 }
+        : clampOutsideTrackRect(
+            input.ownerPos.x + 1.85,
+            input.ownerPos.z + 1.25,
+            trackRect,
+            1.65
+          );
+      const initClamped = clampToIslandBounds(initSafe.x, initSafe.z, activeBounds);
       rootGroup.position.set(
         initClamped.x,
         groundY(initClamped.x, initClamped.z),
@@ -891,10 +910,65 @@ export function createPhatzeChaoticCatController(
       puppetForcedAction = '';
     }
 
+    const catPos = rootGroup.position;
+
+    // 0. HIGHEST OVERRIDE: Special Calico Cat Firework Rocket Transformation!
+    if (fireworkFx.isActive()) {
+      const boundedLand = clampToIslandBounds(
+        input.ownerPos.x + 1.8,
+        input.ownerPos.z + 1.2,
+        activeBounds
+      );
+      const landY = groundY(boundedLand.x, boundedLand.z);
+      const fw = fireworkFx.update(dt, input.camera, {
+        x: boundedLand.x,
+        y: landY,
+        z: boundedLand.z,
+      });
+
+      catPos.set(fw.x, fw.y, fw.z);
+      currentYaw += fw.spinYawDelta;
+      yawPivot.rotation.y = currentYaw;
+      yawPivot.visible = fw.catVisible;
+      propsBillboard.visible = false;
+      noteGroup.visible = false;
+      noPhotoSign.visible = false;
+      angerVein.visible = false;
+      posePivot.rotation.set(0, 0, fw.pitchTilt);
+      posePivot.position.y = 0;
+      posePivot.scale.set(fw.scaleX, fw.scaleY, 1);
+
+      if (fw.landedThisFrame) {
+        smokePopUntilSec = elapsed + 0.7;
+        setBubble('อลังการป่ะล่ะทาส!! เหมียว~ 🎆🌸🐱', nowWallMs, 4500, true);
+        playCatMeowPopSfx();
+      }
+
+      if (tagEl && input.tagLayout) {
+        if (!fw.catVisible) {
+          input.tagLayout.hideTag(tagEl);
+        } else {
+          input.tagLayout.submit({
+            el: tagEl,
+            worldX: catPos.x,
+            worldY: catPos.y + 2.1,
+            worldZ: catPos.z,
+            category: 'player',
+            fullWidth: 230,
+            compactWidth: 130,
+            height: currentBubbleText ? 56 : 26,
+            nearWalkerRadius: 28,
+            forceExpanded: Boolean(currentBubbleText),
+            neverCull: true,
+          });
+        }
+      }
+      return;
+    }
+
     // =========================================================================
     // 1. HIGHEST PRIORITY: ANTI-SCREENSHOT TRUE 360° 3D BUTT TURN
     // =========================================================================
-    const catPos = rootGroup.position;
     const distToCam = input.camera.position.distanceTo(catPos);
     input.camera.getWorldDirection(_camForward);
     _toCat.set(
@@ -1348,13 +1422,15 @@ export function createPhatzeChaoticCatController(
         const ownerDist = Math.hypot(dx, dz);
 
         if (ownerDist > 24.0) {
-          const warpSafe = clampOutsideTrackRect(
-            input.ownerPos.x + 2.0,
-            input.ownerPos.z + 1.5,
-            trackRect,
-            1.7
-          );
-          const warpBound = clampToIslandBounds(warpSafe.x, warpSafe.z, walkBounds);
+          const warpSafe = input.ignoreTrackRect
+            ? { x: input.ownerPos.x + 2.0, z: input.ownerPos.z + 1.5 }
+            : clampOutsideTrackRect(
+                input.ownerPos.x + 2.0,
+                input.ownerPos.z + 1.5,
+                trackRect,
+                1.7
+              );
+          const warpBound = clampToIslandBounds(warpSafe.x, warpSafe.z, activeBounds);
           catPos.set(warpBound.x, groundY(warpBound.x, warpBound.z), warpBound.z);
           smokePopUntilSec = elapsed + 0.85;
           if (!isPuppetBubble || nowWallMs >= bubbleExpiresAtMs) {
@@ -1362,13 +1438,12 @@ export function createPhatzeChaoticCatController(
           }
           idleStillSec = 0;
         } else if (ownerDist > 2.65) {
-          const safe = clampOutsideTrackRect(
-            input.ownerPos.x - (dx / Math.max(0.01, ownerDist)) * 1.75,
-            input.ownerPos.z - (dz / Math.max(0.01, ownerDist)) * 1.75,
-            trackRect,
-            1.65
-          );
-          const bounded = clampToIslandBounds(safe.x, safe.z, walkBounds);
+          const rawFx = input.ownerPos.x - (dx / Math.max(0.01, ownerDist)) * 1.75;
+          const rawFz = input.ownerPos.z - (dz / Math.max(0.01, ownerDist)) * 1.75;
+          const safe = input.ignoreTrackRect
+            ? { x: rawFx, z: rawFz }
+            : clampOutsideTrackRect(rawFx, rawFz, trackRect, 1.65);
+          const bounded = clampToIslandBounds(safe.x, safe.z, activeBounds);
           _desiredPos.set(bounded.x, 0, bounded.z);
           isMoving = true;
           moveSpeed = ownerDist > 10.0 ? 5.6 : 3.25;
@@ -1799,6 +1874,7 @@ export function createPhatzeChaoticCatController(
     disposeObject3D(clonesRoot);
     scene.remove(leashGroup);
     disposeObject3D(leashGroup);
+    fireworkFx.dispose();
     if (tagEl) {
       tagEl.remove();
       tagEl = null;

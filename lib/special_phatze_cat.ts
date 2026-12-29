@@ -59,7 +59,8 @@ export type SpecialCatForcedAction =
   | 'paw_screen'
   | 'leash_pull'
   | 'trip_walk'
-  | 'hijack_cam';
+  | 'hijack_cam'
+  | 'firework_rocket';
 
 export type SpecialCatOwnerPrankAction =
   | 'paw_screen'
@@ -80,6 +81,7 @@ export const SPECIAL_CAT_FORCED_ACTION_LIST: readonly Exclude<SpecialCatForcedAc
   'leash_pull',
   'trip_walk',
   'hijack_cam',
+  'firework_rocket',
 ];
 
 export function isValidSpecialCatForcedAction(
@@ -111,6 +113,8 @@ export function getSpecialCatForcedActionDurationMs(action: SpecialCatForcedActi
     case 'leash_pull':
     case 'hijack_cam':
       return 4_500;
+    case 'firework_rocket':
+      return 9_000;
     default:
       return 9_000;
   }

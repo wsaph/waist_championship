@@ -1,5 +1,6 @@
 import { assertActiveUserSession } from '@/lib/session_guard';
 import { loyKrathongServerHandler } from './loy-krathong/server';
+import { newYearServerHandler } from './new-year/server';
 export { ensureFestivalSchemas, FESTIVAL_SCHEMA_INITIALIZERS } from './schema';
 
 export interface FestivalServerHandler {
@@ -21,6 +22,7 @@ export interface FestivalPostDispatchOptions {
  */
 export const FESTIVAL_SERVER_HANDLERS: readonly FestivalServerHandler[] = [
   loyKrathongServerHandler,
+  newYearServerHandler,
 ];
 
 function findServerHandler(festivalId: string): FestivalServerHandler | undefined {

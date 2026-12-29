@@ -1,5 +1,6 @@
 import type { Client } from '@libsql/client';
 import { ensureLoyKrathongSchema } from './loy-krathong/schema';
+import { ensureNewYearSchema } from './new-year/schema';
 
 export type FestivalSchemaInitializer = (
   client: Client,
@@ -12,6 +13,7 @@ export type FestivalSchemaInitializer = (
  */
 export const FESTIVAL_SCHEMA_INITIALIZERS: readonly FestivalSchemaInitializer[] = [
   ensureLoyKrathongSchema,
+  ensureNewYearSchema,
 ];
 
 export async function ensureFestivalSchemas(

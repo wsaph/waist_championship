@@ -164,6 +164,27 @@ export function registerFestivalBgmTrack(spec: FestivalBgmTrackSpec): void {
   festivalTracks.set(spec.trackId, spec);
 }
 
+export function updateFestivalBgmYoutubeId(
+  trackId: string,
+  youtubeVideoId: string | undefined
+): void {
+  const existing = resolveTrackSpec(trackId);
+  if (!existing) return;
+  const normalized = (youtubeVideoId ?? '').trim() || undefined;
+  if (existing.youtubeVideoId === normalized) return;
+  festivalTracks.set(trackId, {
+    ...existing,
+    youtubeVideoId: normalized,
+  });
+  // Allow retrying YouTube playback when DJ switches away from a previously blocked video ID
+  if (ytPlayer && ytReady && normalized) {
+    ytFailed = false;
+  }
+  if (wantPlaying && currentTrack === trackId) {
+    startBgm(trackId);
+  }
+}
+
 export function getRegisteredFestivalBgmTrack(trackId: string): FestivalBgmTrackSpec | undefined {
   return resolveTrackSpec(trackId);
 }
@@ -329,7 +350,6 @@ function ensureYoutubePlayerBootstrapped(videoId: string): void {
           },
           onError: () => {
             ytFailed = true;
-            ytReady = false;
             const activeSpec = resolveTrackSpec(currentTrack);
             if (wantPlaying && activeSpec) {
               startFestivalSynthFallback(activeSpec);
