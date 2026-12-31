@@ -1225,7 +1225,7 @@ export function createIslandVillageController(
       return nearest;
     },
     onPointerTap: (raycaster) => {
-      if (entries.length === 0) return false;
+      if (!group.visible || entries.length === 0) return false;
       const hits = raycaster.intersectObject(group, true);
       if (hits.length === 0) return false;
       const plotIdx = hits[0].object.userData.villagePlotIndex;

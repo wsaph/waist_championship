@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { getSharedSfxAudioContext } from '@/engine/core/audio_manager';
 import {
+  clampPointToRoundedBounds,
   resolveWalkStep,
   type IslandObstacle,
   type WalkBounds,
@@ -117,6 +118,7 @@ export interface RoadRageVehicleDebugState {
   isVisible: boolean;
   isVanished: boolean;
   isLeaningOut: boolean;
+  leanSide: 1 | -1;
   highBeamsOn: boolean;
   yawRad: number;
   speedUnits: number;
@@ -366,9 +368,18 @@ export function createRoadRageVehicleController(
     speechEl = document.createElement('div');
     speechEl.setAttribute('data-road-rage-speech', '1');
     speechEl.className = 'player-tag-speech hidden';
+    speechEl.style.maxWidth = '270px';
+    speechEl.style.whiteSpace = 'normal';
+    speechEl.style.wordBreak = 'break-word';
+    speechEl.style.overflow = 'visible';
+    speechEl.style.textOverflow = 'clip';
+    speechEl.style.textAlign = 'center';
+    speechEl.style.lineHeight = '1.3';
+    speechEl.style.padding = '4px 10px';
     pillEl = document.createElement('div');
     pillEl.setAttribute('data-road-rage-pill', '1');
     pillEl.className = 'player-tag-pill';
+    pillEl.style.maxWidth = '240px';
     tagEl.appendChild(speechEl);
     tagEl.appendChild(pillEl);
     labelsContainer.appendChild(tagEl);
@@ -380,6 +391,8 @@ export function createRoadRageVehicleController(
 
   let vehiclePos = new THREE.Vector3(initialPos?.x ?? 26, 0.2, initialPos?.z ?? 18);
   let initializedPos = Boolean(initialPos);
+  let lastOwnerUserId: number | null = null;
+  let vanishSignNeedsSync = false;
   let currentYaw = 0;
   let visualSlipYaw = 0;
   let currentSpeed = 0;
@@ -400,6 +413,8 @@ export function createRoadRageVehicleController(
   let rageUntilMs = 0;
   let rageLookWorldPos: { x: number; z: number } | null = null;
   let leanFactor = 0;
+  let activeLeanSide: 1 | -1 = 1;
+  let currentDriverLookYaw = 0;
   let highBeamsOn = false;
   let isVanished = false;
   let vanishUntilMs = 0;
@@ -522,6 +537,7 @@ export function createRoadRageVehicleController(
       } else if (act === 'nitro_vanish') {
         isVanished = true;
         vanishUntilMs = puppetState.forcedActionUntil;
+        vanishSignNeedsSync = !initializedPos;
         vanishSignGroup.position.set(vehiclePos.x, vehiclePos.y, vehiclePos.z);
         vanishSignGroup.visible = true;
         setAutoBubble(pickRandomRoadRageLine(ROAD_RAGE_ACTION_LINES.nitro_vanish), nowWallMs, 4200);
@@ -596,16 +612,24 @@ export function createRoadRageVehicleController(
     }
 
     if (input.tagLayout) {
+      // Anchor vehicle speech bubble & nameplate directly above เฮียซิ่ง's driver seat
+      // so it stays cleanly separated from the target passenger's own nameplate!
+      const tagYaw = currentYaw + visualSlipYaw;
+      const cosT = Math.cos(tagYaw);
+      const sinT = Math.sin(tagYaw);
+      const drv = vehicleParts.driverSeatLocal;
+      const driverWorldX = vehiclePos.x + drv.x * cosT + drv.z * sinT;
+      const driverWorldZ = vehiclePos.z - drv.x * sinT + drv.z * cosT;
       input.tagLayout.submit({
         el: tagEl,
-        worldX: vehiclePos.x,
+        worldX: driverWorldX,
         worldY: vehiclePos.y + vehicleParts.tagHeight,
-        worldZ: vehiclePos.z,
+        worldZ: driverWorldZ,
         category: 'player',
-        fullWidth: isPuppetBubble ? 245 : 210,
-        compactWidth: 135,
-        height: bubbleText ? 58 : 26,
-        nearWalkerRadius: 26,
+        fullWidth: 270,
+        compactWidth: 150,
+        height: bubbleText ? 76 : 28,
+        nearWalkerRadius: 28,
         forceExpanded: Boolean(bubbleText || leanFactor > 0.35),
         neverCull: true,
       });
@@ -630,12 +654,38 @@ export function createRoadRageVehicleController(
       return;
     }
 
-    // Initialize position next to owner on first active frame
-    if (!initializedPos && input.ownerPos) {
-      vehiclePos.set(input.ownerPos.x, sampleY(input.ownerPos.x, input.ownerPos.z), input.ownerPos.z);
-      currentYaw = input.ownerRotY ?? 0;
+    // Initialize position next to owner on first active frame, OR relocate vehicle to new
+    // target player when /cat switches targets (instead of teleporting the new player across the map!)
+    const switchedToNewOwner =
+      input.ownerUserId !== null &&
+      input.ownerUserId !== lastOwnerUserId &&
+      Boolean(input.ownerPos);
+
+    if ((!initializedPos && input.ownerPos) || switchedToNewOwner) {
+      const targetPos = input.ownerPos!;
+      const clampedInit = clampPointToRoundedBounds(targetPos.x, targetPos.z, input.walkBounds);
+      vehiclePos.set(clampedInit.x, sampleY(clampedInit.x, clampedInit.z), clampedInit.z);
+      currentYaw = input.ownerRotY ?? currentYaw;
+      currentSpeed = 0;
       initializedPos = true;
+      if (switchedToNewOwner && lastOwnerUserId !== null) {
+        spawnExhaustFromPipes(true);
+      }
+      if (vanishSignNeedsSync) {
+        vanishSignNeedsSync = false;
+        vanishSignGroup.position.copy(vehiclePos);
+      }
     }
+    lastOwnerUserId = input.ownerUserId;
+
+    // Always keep vehiclePos inside the live walkBounds (handles switching into smaller
+    // festival worlds like the New Year Cloud Platform even while parked!)
+    const boundsClamped = clampPointToRoundedBounds(vehiclePos.x, vehiclePos.z, input.walkBounds);
+    if (boundsClamped.clamped) {
+      vehiclePos.x = boundsClamped.x;
+      vehiclePos.z = boundsClamped.z;
+    }
+    vehiclePos.y = sampleY(vehiclePos.x, vehiclePos.z);
 
     // Check nitro vanish expiry
     if (isVanished && vanishUntilMs > 0 && nowMs >= vanishUntilMs) {
@@ -852,6 +902,8 @@ export function createRoadRageVehicleController(
       activeForcedAction === 'lean_rage' ||
       (nowMs < rageUntilMs && !hasLocalSteer)
     ) {
+      // Keep the vehicle's heading steady (ZERO weird in-place tank spinning!)
+      // เฮียซิ่ง leans out on whichever side the victim is on and turns his head toward them instead.
       aiState =
         nowMs - lastCatRivalAtMs < 3200
           ? 'cat_rival'
@@ -860,15 +912,6 @@ export function createRoadRageVehicleController(
             : 'brake_lean_rage';
       highBeamsOn = true;
       targetSpeed = 0;
-      if (rageLookWorldPos) {
-        // Angle slightly so driver side faces victim while yelling!
-        const toVicYaw = Math.atan2(
-          -(rageLookWorldPos.z - vehiclePos.z),
-          rageLookWorldPos.x - vehiclePos.x
-        );
-        const sideAimYaw = toVicYaw - vehicleParts.leanSideSign * 1.15;
-        currentYaw += wrapAngleDiff(sideAimYaw, currentYaw) * Math.min(1, dt * 4.5);
-      }
       smokeEmitTimer += dt;
       if (smokeEmitTimer >= 0.22) {
         smokeEmitTimer = 0;
@@ -1049,18 +1092,39 @@ export function createRoadRageVehicleController(
       activeForcedAction === 'horn_highbeam' ||
       hasPuppetBubble;
 
-    // Smoothly lean เฮียซิ่ง OUT of the side of the vehicle when raging/yelling!
+    // Smoothly lean เฮียซิ่ง OUT on whichever side the victim is on (left -Z or right +Z)
+    // and rotate his head toward them without ever spinning the vehicle in place!
     const targetLean = isRagingNow ? 1 : 0;
     leanFactor += (targetLean - leanFactor) * Math.min(1, dt * 9.0);
 
-    const side = vehicleParts.leanSideSign;
+    let desiredLeanSide: 1 | -1 = vehicleParts.leanSideSign;
+    let targetDriverLookYaw = 0;
+    if (isRagingNow && rageLookWorldPos) {
+      const toVicYaw = Math.atan2(
+        -(rageLookWorldPos.z - vehiclePos.z),
+        rageLookWorldPos.x - vehiclePos.x
+      );
+      const relYaw = wrapAngleDiff(toVicYaw, currentYaw + visualSlipYaw);
+      // Local +X is forward, local +Z is right (negative yaw), local -Z is left (positive yaw)
+      desiredLeanSide = relYaw > 0.12 ? -1 : 1;
+      targetDriverLookYaw = Math.max(-1.35, Math.min(1.35, relYaw));
+    }
+    if (isRagingNow) {
+      activeLeanSide = desiredLeanSide;
+    } else if (leanFactor < 0.08) {
+      activeLeanSide = vehicleParts.leanSideSign;
+    }
+    currentDriverLookYaw += (targetDriverLookYaw - currentDriverLookYaw) * Math.min(1, dt * 10);
+
+    const side = activeLeanSide;
     driverRig.leanPivot.position.set(
       leanFactor * 0.16,
       leanFactor * 0.14,
       side * leanFactor * 0.52
     );
     driverRig.leanPivot.rotation.x = side * leanFactor * 0.42;
-    driverRig.leanPivot.rotation.y = -side * leanFactor * 0.65;
+    driverRig.leanPivot.rotation.y = currentDriverLookYaw * 0.48;
+    driverRig.headGroup.rotation.y = currentDriverLookYaw * 0.52;
 
     // Angry shaking fist + yelling mouth + fluttering red headband + pulsing anger vein
     if (isRagingNow) {
@@ -1152,6 +1216,7 @@ export function createRoadRageVehicleController(
       isVisible: rootGroup.visible,
       isVanished,
       isLeaningOut: leanFactor > 0.25,
+      leanSide: activeLeanSide,
       highBeamsOn,
       yawRad: currentYaw,
       speedUnits: currentSpeed,

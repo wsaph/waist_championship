@@ -443,3 +443,235 @@ test('Road-Rage 3D Controller: 5 open-air vehicle swaps, mount-style walk bounds
   ctrl.dispose();
   assert.equal(scene.children.includes(ctrl.rootGroup), false);
 });
+
+test('Road-Rage Bugfix Regressions: no in-place spin while yelling, dynamic left/right lean, target-switch car relocation, parked bounds clamp & TagLayout dedup', async () => {
+  const { DEFAULT_ROAD_RAGE_VEHICLE_STATE } = await import('@/lib/road_rage_vehicle');
+  const { createRoadRageVehicleController } = await import(
+    '@/engine/entities/road_rage_vehicle_entity'
+  );
+  const { createIslandTagLayoutManager } = await import('@/engine/scene/tag_layout_manager');
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, 1.5, 0.1, 200);
+  camera.position.set(0, 20, 30);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+
+  const walkBounds = { minX: -60, maxX: 60, minZ: -45, maxZ: 45, cornerRadius: 12 };
+  const ctrl = createRoadRageVehicleController({
+    scene,
+    initialPos: { x: 0, z: 0 },
+  });
+
+  let nowWall = 5_000_000;
+  let elapsed = 0;
+
+  // Initialize facing +X (yaw = 0) with owner 10 parked
+  ctrl.applyPuppetCommand(
+    { ...DEFAULT_ROAD_RAGE_VEHICLE_STATE, driveStyle: 'park_ambush' },
+    nowWall
+  );
+  ctrl.update({
+    delta: 0.04,
+    elapsed,
+    nowWallMs: nowWall,
+    active: true,
+    ownerUserId: 10,
+    ownerName: 'เอ',
+    ownerPos: new THREE.Vector3(0, 0.2, 0),
+    ownerRotY: 0,
+    isLocalOwnerClient: true,
+    isRemoteOwnerOnline: false,
+    peers: [],
+    walkBounds,
+    obstacles: [],
+    camera,
+  });
+  const initialYaw = ctrl.getDebugState().yawRad;
+
+  // Bug #1a: Victim stands on the LEFT side (z = -4, +X forward -> -Z is left -> leanSide = -1)
+  for (let i = 0; i < 10; i++) {
+    elapsed += 0.04;
+    nowWall += 40;
+    ctrl.update({
+      delta: 0.04,
+      elapsed,
+      nowWallMs: nowWall,
+      active: true,
+      ownerUserId: 10,
+      ownerName: 'เอ',
+      ownerPos: new THREE.Vector3(0, 0.2, 0),
+      isLocalOwnerClient: true,
+      isRemoteOwnerOnline: false,
+      peers: [{ id: 88, name: 'ซ้าย', position: new THREE.Vector3(0.5, 0.2, -4) }],
+      walkBounds,
+      obstacles: [],
+      camera,
+    });
+  }
+  assert.ok(
+    Math.abs(ctrl.getDebugState().yawRad - initialYaw) < 1e-6,
+    `Vehicle MUST NOT spin in place when yelling (expected yaw=${initialYaw}, got ${ctrl.getDebugState().yawRad})`
+  );
+  assert.equal(ctrl.getDebugState().isLeaningOut, true);
+  assert.equal(ctrl.getDebugState().leanSide, -1, 'Driver should lean left (-1) toward victim on -Z');
+
+  // Bug #1b: Victim stands on the RIGHT side (z = +4 -> leanSide = 1), yaw still unchanged
+  nowWall += 5000;
+  for (let i = 0; i < 10; i++) {
+    elapsed += 0.04;
+    nowWall += 40;
+    ctrl.update({
+      delta: 0.04,
+      elapsed,
+      nowWallMs: nowWall,
+      active: true,
+      ownerUserId: 10,
+      ownerName: 'เอ',
+      ownerPos: new THREE.Vector3(0, 0.2, 0),
+      isLocalOwnerClient: true,
+      isRemoteOwnerOnline: false,
+      peers: [{ id: 89, name: 'ขวา', position: new THREE.Vector3(0.5, 0.2, 4) }],
+      walkBounds,
+      obstacles: [],
+      camera,
+    });
+  }
+  assert.ok(
+    Math.abs(ctrl.getDebugState().yawRad - initialYaw) < 1e-6,
+    'Vehicle heading must remain steady when yelling to the right too'
+  );
+  assert.equal(ctrl.getDebugState().leanSide, 1, 'Driver should lean right (+1) toward victim on +Z');
+
+  // Bug #2: Switching target to user 20 at (-30, -20) relocates the vehicle to (-30, -20)
+  nowWall += 1000;
+  ctrl.update({
+    delta: 0.04,
+    elapsed,
+    nowWallMs: nowWall,
+    active: true,
+    ownerUserId: 20,
+    ownerName: 'บี',
+    ownerPos: new THREE.Vector3(-30, 0.2, -20),
+    ownerRotY: 0.5,
+    isLocalOwnerClient: true,
+    isRemoteOwnerOnline: false,
+    peers: [],
+    walkBounds,
+    obstacles: [],
+    camera,
+  });
+  const relocatedPos = ctrl.getWorldPosition();
+  assert.ok(
+    Math.hypot(relocatedPos.x - -30, relocatedPos.z - -20) < 0.1,
+    `Expected car to relocate to new owner (-30,-20), got (${relocatedPos.x}, ${relocatedPos.z})`
+  );
+
+  // Bug #4: Shrinking walkBounds (e.g. entering New Year Cloud Platform) clamps parked car inside bounds
+  const smallFestivalBounds = { minX: -18, maxX: 18, minZ: -14, maxZ: 14, cornerRadius: 4 };
+  ctrl.update({
+    delta: 0.04,
+    elapsed: elapsed + 0.04,
+    nowWallMs: nowWall + 40,
+    active: true,
+    ownerUserId: 20,
+    ownerName: 'บี',
+    ownerPos: new THREE.Vector3(-30, 0.2, -20),
+    isLocalOwnerClient: true,
+    isRemoteOwnerOnline: false,
+    peers: [],
+    walkBounds: smallFestivalBounds,
+    obstacles: [],
+    camera,
+  });
+  const clampedPos = ctrl.getWorldPosition();
+  assert.ok(
+    clampedPos.x >= -18.01 && clampedPos.x <= 18.01 && clampedPos.z >= -14.01 && clampedPos.z <= 14.01,
+    `Expected parked car clamped inside festival bounds, got (${clampedPos.x}, ${clampedPos.z})`
+  );
+
+  ctrl.dispose();
+
+  // Bug #3: TagLayout deduplicates duplicate submissions of the same DOM element in a single frame
+  const makeMockEl = () => {
+    const vars = new Map();
+    const classes = new Set();
+    return {
+      style: {
+        opacity: '',
+        zIndex: '',
+        pointerEvents: '',
+        setProperty: (k, v) => vars.set(k, v),
+        getProperty: (k) => vars.get(k),
+      },
+      classList: {
+        toggle: (cls, force) => {
+          if (force) classes.add(cls);
+          else classes.delete(cls);
+        },
+      },
+    };
+  };
+
+  const tagLayout = createIslandTagLayoutManager();
+  const singleEl = makeMockEl();
+  const refEl = makeMockEl();
+
+  // Baseline: submit once
+  tagLayout.beginFrame({
+    camera,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    headerBottom: 64,
+    cameraMode: 'overview',
+    walkerPos: new THREE.Vector3(0, 0, 0),
+  });
+  tagLayout.submit({
+    el: refEl,
+    worldX: 0,
+    worldY: 3,
+    worldZ: 0,
+    category: 'player',
+    fullWidth: 140,
+    height: 36,
+    forceExpanded: true,
+  });
+  tagLayout.resolveAndApply();
+  const baselineY = refEl.style.getProperty('--tag-y');
+
+  // Now submit singleEl TWICE in the same frame -> must produce identical Y (no self-overlap lift!)
+  tagLayout.beginFrame({
+    camera,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    headerBottom: 64,
+    cameraMode: 'overview',
+    walkerPos: new THREE.Vector3(0, 0, 0),
+  });
+  tagLayout.submit({
+    el: singleEl,
+    worldX: 0,
+    worldY: 2.5,
+    worldZ: 0,
+    category: 'player',
+    fullWidth: 140,
+    height: 36,
+    forceExpanded: true,
+  });
+  tagLayout.submit({
+    el: singleEl,
+    worldX: 0,
+    worldY: 3,
+    worldZ: 0,
+    category: 'player',
+    fullWidth: 140,
+    height: 36,
+    forceExpanded: true,
+  });
+  tagLayout.resolveAndApply();
+  assert.equal(
+    singleEl.style.getProperty('--tag-y'),
+    baselineY,
+    'Duplicate tagLayout.submit for same element must deduplicate instead of self-overlapping'
+  );
+});

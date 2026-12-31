@@ -33,7 +33,7 @@ export async function readNewYearControlState(
 ): Promise<NewYearControlState> {
   await ensureReady(db);
   const res = await db.execute(
-    `SELECT world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, updated_at
+    `SELECT world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, live_youtube_id, live_youtube_title, updated_at
      FROM ny_festival_control WHERE id = 1 LIMIT 1`
   );
   if (res.rows.length === 0) {
@@ -47,6 +47,8 @@ export async function readNewYearControlState(
     islandYoutubeId: r.island_youtube_id,
     concertYoutubeId: r.concert_youtube_id,
     midnightYoutubeId: r.midnight_youtube_id,
+    liveYoutubeId: r.live_youtube_id,
+    liveYoutubeTitle: r.live_youtube_title,
     updatedAt: r.updated_at,
   });
 }
@@ -60,8 +62,8 @@ export async function writeNewYearControlState(
   await db.execute({
     sql: `
       INSERT INTO ny_festival_control (
-        id, world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+        id, world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, live_youtube_id, live_youtube_title, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         world_override = excluded.world_override,
         show_override = excluded.show_override,
@@ -69,6 +71,8 @@ export async function writeNewYearControlState(
         island_youtube_id = excluded.island_youtube_id,
         concert_youtube_id = excluded.concert_youtube_id,
         midnight_youtube_id = excluded.midnight_youtube_id,
+        live_youtube_id = excluded.live_youtube_id,
+        live_youtube_title = excluded.live_youtube_title,
         updated_at = excluded.updated_at
     `,
     args: [
@@ -78,6 +82,8 @@ export async function writeNewYearControlState(
       clean.islandYoutubeId,
       clean.concertYoutubeId,
       clean.midnightYoutubeId,
+      clean.liveYoutubeId,
+      clean.liveYoutubeTitle,
       clean.updatedAt,
     ],
   });
@@ -271,6 +277,31 @@ export async function handlePostNewYear(
         }
       }
 
+      let nextLiveYoutubeId = current.liveYoutubeId;
+      if ('liveYoutubeId' in obj) {
+        const rawLiveYt = String(obj.liveYoutubeId ?? '').trim();
+        if (!rawLiveYt) {
+          nextLiveYoutubeId = '';
+        } else {
+          const parsedLive = parseYoutubeVideoId(rawLiveYt);
+          if (!parsedLive) {
+            return Response.json(
+              { ok: false, error: 'ลิงก์หรือ YouTube Live ID ไม่ถูกต้อง (รองรับ youtube.com/live/..., watch?v=..., youtu.be/...)' },
+              { status: 400 }
+            );
+          }
+          nextLiveYoutubeId = parsedLive;
+        }
+      }
+
+      let nextLiveYoutubeTitle = current.liveYoutubeTitle;
+      if ('liveYoutubeTitle' in obj) {
+        nextLiveYoutubeTitle = String(obj.liveYoutubeTitle ?? '')
+          .replace(/[<>]/g, '')
+          .trim()
+          .slice(0, 60);
+      }
+
       const saved = await writeNewYearControlState(
         {
           worldOverride: nextWorld,
@@ -279,6 +310,8 @@ export async function handlePostNewYear(
           islandYoutubeId: nextIslandYoutubeId,
           concertYoutubeId: nextYoutubeId,
           midnightYoutubeId: nextMidnightYoutubeId,
+          liveYoutubeId: nextLiveYoutubeId,
+          liveYoutubeTitle: nextLiveYoutubeTitle,
           updatedAt: now,
         },
         db

@@ -242,9 +242,9 @@ export default function NewYearHudOverlay({
         </div>
       </div>
 
-      {/* 2. Bottom Context-Sensitive Cloud Platform Action Bar */}
+      {/* 2. Bottom Context-Sensitive Cloud Platform Action Bar (stacked cleanly above island bottom dock) */}
       {isWalking && (
-        <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-2 max-w-[96vw]">
+        <div className="fixed bottom-[96px] sm:bottom-[80px] left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-2 max-w-[96vw]">
           {/* Expandable Drawers */}
           {openDrawer === 'firecrackers' && (
             <div className="pointer-events-auto rounded-2xl border border-amber-400/60 bg-slate-950/92 backdrop-blur-md p-2.5 shadow-2xl w-[330px] max-w-[92vw] space-y-2">
@@ -497,6 +497,16 @@ export default function NewYearHudOverlay({
                   🧺 นั่งเสื่อปิกนิกชมพลุ
                 </button>
               )}
+
+            {ui.nearZone === 'live_screen' && ctrl.liveYoutubeId && (
+              <button
+                type="button"
+                onClick={() => onSceneCommand('toggle_live_pip')}
+                className="rounded-full bg-gradient-to-r from-red-500 to-orange-400 text-white font-black px-3.5 py-1.5 text-xs shadow-lg cursor-pointer"
+              >
+                📺 พกจอไลฟ์ติดมุมจอ (PiP)
+              </button>
+            )}
 
             {ui.nearZone === 'concert_stage' && (
               <button

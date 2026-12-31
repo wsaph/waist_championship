@@ -40,7 +40,7 @@ export function RoadRageCounterHud({
   const remainSec = Math.max(1, Math.ceil((prompt.expiresAtMs - nowMs) / 1000));
 
   return (
-    <div className="fixed bottom-24 sm:bottom-20 left-1/2 -translate-x-1/2 z-[84] px-3 w-full max-w-md pointer-events-none">
+    <div className="fixed bottom-36 sm:bottom-[128px] left-1/2 -translate-x-1/2 z-[84] px-3 w-full max-w-md pointer-events-none">
       <div className="pointer-events-auto rounded-2xl border-2 border-orange-400/90 bg-slate-950/92 backdrop-blur-md shadow-[0_12px_30px_rgba(0,0,0,0.55)] p-2.5 sm:p-3 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -51,7 +51,7 @@ export function RoadRageCounterHud({
                 {remainSec}s
               </span>
             </div>
-            <div className="text-[11px] text-amber-100/90 truncate mt-0.5">
+            <div className="text-[11.5px] leading-snug text-amber-100/95 break-words mt-0.5">
               “{prompt.insultLine}”
             </div>
           </div>

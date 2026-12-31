@@ -123,6 +123,8 @@ export interface NewYearControlState extends FestivalAdminControlState {
   islandYoutubeId: string;
   concertYoutubeId: string;
   midnightYoutubeId: string;
+  liveYoutubeId: string;
+  liveYoutubeTitle: string;
   updatedAt: number;
 }
 
@@ -133,6 +135,8 @@ export const DEFAULT_NEW_YEAR_CONTROL_STATE: NewYearControlState = {
   islandYoutubeId: '',
   concertYoutubeId: '',
   midnightYoutubeId: '',
+  liveYoutubeId: '',
+  liveYoutubeTitle: '',
   updatedAt: 0,
 };
 
@@ -508,6 +512,7 @@ export const CLOUD_PLATFORM_RADIUS = 34;
 export const CLOUD_GROUND_Y = 0.2;
 export const CLOUD_SPAWN_POINT = { x: 0, y: CLOUD_GROUND_Y, z: 10.5 };
 export const CLOUD_STAGE_POS = { x: 0, z: -17.5 };
+export const CLOUD_LIVE_SCREEN_POS = { x: 12.2, z: -14.8 };
 export const CLOUD_DANCE_PLAZA_POS = { x: 0, z: -7.5 };
 export const CLOUD_SWING_POS = { x: 0, z: 19.2 };
 export const CLOUD_BAR_POS = { x: -18.5, z: -7.5 };
@@ -700,6 +705,11 @@ export function sanitizeNewYearControlState(raw: unknown): NewYearControlState {
   const islandYoutubeId = parseYoutubeVideoId(obj.islandYoutubeId);
   const concertYoutubeId = parseYoutubeVideoId(obj.concertYoutubeId);
   const midnightYoutubeId = parseYoutubeVideoId(obj.midnightYoutubeId);
+  const liveYoutubeId = parseYoutubeVideoId(obj.liveYoutubeId);
+  const liveYoutubeTitle = String(obj.liveYoutubeTitle ?? '')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, 60);
   const updatedAtRaw = Number(obj.updatedAt ?? 0);
   const updatedAt =
     Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
@@ -711,6 +721,8 @@ export function sanitizeNewYearControlState(raw: unknown): NewYearControlState {
     islandYoutubeId,
     concertYoutubeId,
     midnightYoutubeId,
+    liveYoutubeId,
+    liveYoutubeTitle,
     updatedAt,
   };
 }

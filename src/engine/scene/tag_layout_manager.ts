@@ -137,6 +137,8 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
   const projVec = new THREE.Vector3();
   const pending: PendingTagItem[] = [];
   const domCache = new WeakMap<HTMLElement, CachedDomTagState>();
+  let prevActiveEls = new Set<HTMLElement>();
+  let curFrameEls = new Set<HTMLElement>();
 
   let curCamera: THREE.Camera | null = null;
   let curCamX = 0;
@@ -206,6 +208,8 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
 
     // Behind camera or clipped far past frustum
     if (projVec.z >= 1 || projVec.z < -1) {
+      const staleIdx = pending.findIndex((item) => item.el === el);
+      if (staleIdx >= 0) pending.splice(staleIdx, 1);
       applyHidden(el);
       return;
     }
@@ -215,6 +219,8 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
 
     // Cull genuinely off-screen tags so they don't pile onto screen borders
     if (rawX < -56 || rawX > curVw + 56 || rawY < -44 || rawY > curVh + 56) {
+      const staleIdx = pending.findIndex((item) => item.el === el);
+      if (staleIdx >= 0) pending.splice(staleIdx, 1);
       applyHidden(el);
       return;
     }
@@ -304,7 +310,7 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
     const maxY = curVh - 14;
     const clampedY = Math.max(minY, Math.min(maxY, rawY));
 
-    pending.push({
+    const nextItem: PendingTagItem = {
       el,
       x: clampedX,
       y: clampedY,
@@ -321,10 +327,31 @@ export function createIslandTagLayoutManager(): IslandTagLayoutManager {
       neverCull,
       zIndexBase: CATEGORY_Z_BASE[category],
       culled: false,
-    });
+    };
+    const existingIdx = pending.findIndex((item) => item.el === el);
+    if (existingIdx >= 0) {
+      pending[existingIdx] = nextItem;
+    } else {
+      pending.push(nextItem);
+    }
   };
 
   const resolveAndApply = () => {
+    curFrameEls.clear();
+    for (let i = 0; i < pending.length; i++) {
+      curFrameEls.add(pending[i].el);
+    }
+    // Auto-hide any tag that was visible last frame but omitted this frame
+    // (e.g. normal-island Fortune Booth / Houses / Sports Zones when switching into a Festival world!)
+    for (const prevEl of prevActiveEls) {
+      if (!curFrameEls.has(prevEl)) {
+        applyHidden(prevEl);
+      }
+    }
+    const swap = prevActiveEls;
+    prevActiveEls = curFrameEls;
+    curFrameEls = swap;
+
     if (pending.length === 0) return;
 
     // Closer & higher-priority tags claim screen space first

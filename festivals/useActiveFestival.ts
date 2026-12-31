@@ -69,6 +69,8 @@ export interface ActiveFestivalController {
   getServerNowMs: () => number;
   adminControl: FestivalAdminControlState | null;
   adminControlRef: React.MutableRefObject<FestivalAdminControlState | null>;
+  /** Global YouTube Live Countdown state accessible across BOTH Festival Cloud Platform & Normal Island */
+  globalLiveYoutube: { videoId: string; title: string };
   isSkyGaze: boolean;
   setIsSkyGaze: React.Dispatch<React.SetStateAction<boolean>>;
   toggleSkyGaze: () => void;
@@ -470,6 +472,20 @@ export function useActiveFestival(
     return '';
   }, [adminControlsByFestival]);
 
+  // Global Stage-Side / Hybrid PiP YouTube Live Countdown stream (persists even if player returns to Normal Island!)
+  const globalLiveYoutube = useMemo(() => {
+    for (const ctrl of Object.values(adminControlsByFestival)) {
+      const vid = ctrl?.liveYoutubeId?.trim();
+      if (vid) {
+        return {
+          videoId: vid,
+          title: ctrl?.liveYoutubeTitle?.trim() || '',
+        };
+      }
+    }
+    return { videoId: '', title: '' };
+  }, [adminControlsByFestival]);
+
   useEffect(() => {
     updateFestivalBgmYoutubeId(
       DEFAULT_ISLAND_BGM_TRACK,
@@ -659,6 +675,7 @@ export function useActiveFestival(
     getServerNowMs,
     adminControl: currentAdminControl,
     adminControlRef,
+    globalLiveYoutube,
     isSkyGaze,
     setIsSkyGaze,
     toggleSkyGaze,

@@ -588,9 +588,9 @@ export function buildRoadRageVehicleModel(
 
     driverSeatLocal = new THREE.Vector3(0.56, 0.72, 0);
     leanSideSign = 1;
-    passengerSeatLocal = new THREE.Vector3(-0.62, 0.68, 0);
+    passengerSeatLocal = new THREE.Vector3(-0.62, 0.7, 0);
     passengerYawOffset = 0;
-    tagHeight = 3.35;
+    tagHeight = 3.45;
   } else if (modelId === 'saleng_turbo') {
     // 🛵 ซาเล้งแต่งซิ่ง พ่วงข้างของเต็มคัน (Motorcycle + Sidecar with gas tank & crates!)
     const bikeRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.3, metalness: 0.35 });
@@ -672,9 +672,9 @@ export function buildRoadRageVehicleModel(
 
     driverSeatLocal = new THREE.Vector3(0.06, 0.82, 0.58);
     leanSideSign = 1;
-    passengerSeatLocal = new THREE.Vector3(0.24, 0.6, -0.68);
+    passengerSeatLocal = new THREE.Vector3(0.24, 0.64, -0.68);
     passengerYawOffset = 0;
-    tagHeight = 3.25;
+    tagHeight = 3.35;
   } else if (modelId === 'bus_8') {
     // 🚌 รถเมล์สาย 8 ในตำนาน (Open-roof convertible Bangkok Bus #8!)
     const busPink = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.36 });
@@ -779,27 +779,27 @@ export function buildRoadRageVehicleModel(
       roughness: 0.22,
     });
 
-    const lowChassis = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.36, 1.88), ferrariRed);
+    const lowChassis = new THREE.Mesh(new THREE.BoxGeometry(3.52, 0.36, 2.16), ferrariRed);
     lowChassis.position.set(0, 0.44, 0);
     lowChassis.castShadow = true;
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.28, 1.76), ferrariRed);
+    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.28, 2.04), ferrariRed);
     nose.position.set(1.22, 0.64, 0);
     nose.rotation.z = -0.14;
-    const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.05, 0.34), goldAccent);
+    const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.05, 0.36), goldAccent);
     hoodStripe.position.set(1.22, 0.8, 0);
     hoodStripe.rotation.z = -0.14;
-    const rearDeck = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.4, 1.82), ferrariRed);
+    const rearDeck = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.4, 2.1), ferrariRed);
     rearDeck.position.set(-1.18, 0.72, 0);
-    const sideSkirtL = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.26, 0.14), ferrariRed);
-    sideSkirtL.position.set(0, 0.68, -0.88);
-    const sideSkirtR = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.26, 0.14), ferrariRed);
-    sideSkirtR.position.set(0, 0.68, 0.88);
-    const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.54, 1.66), glassMat);
+    const sideSkirtL = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.26, 0.14), ferrariRed);
+    sideSkirtL.position.set(0, 0.68, -1.02);
+    const sideSkirtR = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.26, 0.14), ferrariRed);
+    sideSkirtR.position.set(0, 0.68, 1.02);
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.54, 1.92), glassMat);
     windshield.position.set(0.76, 1.02, 0);
     windshield.rotation.z = 0.52;
     const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.03, 8, 14), goldAccent);
     steeringWheel.rotation.y = Math.PI / 2;
-    steeringWheel.position.set(0.56, 0.92, 0.44);
+    steeringWheel.position.set(0.58, 0.94, 0.56);
     bodyBounceGroup.add(
       lowChassis,
       nose,
@@ -848,10 +848,10 @@ export function buildRoadRageVehicleModel(
     bodyBounceGroup.add(tailBar);
 
     [
-      [1.06, -0.96],
-      [1.06, 0.96],
-      [-1.08, -0.96],
-      [-1.08, 0.96],
+      [1.06, -1.1],
+      [1.06, 1.1],
+      [-1.08, -1.1],
+      [-1.08, 1.1],
     ].forEach(([wx, wz]) => {
       const w = makeTireWithRim(0.38, 0.28, 0xfacc15, tireMat);
       w.position.set(wx, 0.38, wz);
@@ -859,11 +859,11 @@ export function buildRoadRageVehicleModel(
       wheels.push(w);
     });
 
-    driverSeatLocal = new THREE.Vector3(0.08, 0.54, 0.44);
+    driverSeatLocal = new THREE.Vector3(0.12, 0.56, 0.56);
     leanSideSign = 1;
-    passengerSeatLocal = new THREE.Vector3(-0.04, 0.46, -0.46);
+    passengerSeatLocal = new THREE.Vector3(-0.06, 0.58, -0.56);
     passengerYawOffset = 0;
-    tagHeight = 3.15;
+    tagHeight = 3.35;
   }
 
   tagVehicleSubtree(vehicleGroup);

@@ -400,6 +400,7 @@ export function createFortuneBoothController(opts: {
       }
     },
     onPointerTap: (raycaster: THREE.Raycaster) => {
+      if (!boothGroup.visible) return false;
       const hits = raycaster.intersectObject(boothGroup, true);
       if (hits.length > 0) {
         onSelectBooth();

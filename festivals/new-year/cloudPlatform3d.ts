@@ -7,6 +7,7 @@ import {
   CLOUD_FIRECRACKER_POS,
   CLOUD_GRAPE_TABLE_POS,
   CLOUD_GROUND_Y,
+  CLOUD_LIVE_SCREEN_POS,
   CLOUD_PICNIC_MATS,
   CLOUD_PLATFORM_RADIUS,
   CLOUD_STAGE_POS,
@@ -25,7 +26,12 @@ export interface CloudPlatformRig {
   /** Live animated swing angle (rad) & helper to compute each seat's world coords */
   getSwingSeatWorldPos: (seatIndex: number) => { x: number; y: number; z: number; pitch: number };
   boostSwing: (power?: number) => void;
-  update: (delta: number, elapsed: number, showState: NewYearShowState) => void;
+  update: (
+    delta: number,
+    elapsed: number,
+    showState: NewYearShowState,
+    liveMeta?: { liveYoutubeId?: string; liveYoutubeTitle?: string }
+  ) => void;
   dispose: () => void;
 }
 
@@ -368,6 +374,89 @@ export function buildCloudPlatform3D(qualityTier: ResolvedQualityTier): CloudPla
 
   group.add(stageGroup);
   cameraColliders.push(stageDeck);
+
+  // =========================================================================
+  // 2B. FLOATING STAGE-SIDE YOUTUBE LIVE COUNTDOWN LED SCREEN (CLICKABLE!)
+  // =========================================================================
+  const liveScreenGroup = new THREE.Group();
+  liveScreenGroup.name = 'ny-live-countdown-screen';
+  liveScreenGroup.position.set(
+    CLOUD_LIVE_SCREEN_POS.x,
+    CLOUD_GROUND_Y + 4.2,
+    CLOUD_LIVE_SCREEN_POS.z
+  );
+  liveScreenGroup.rotation.y = -0.38;
+  liveScreenGroup.userData.nyZone = 'live_screen';
+
+  const liveFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    metalness: 0.72,
+    roughness: 0.25,
+  });
+  const liveFrame = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.3, 0.32), liveFrameMat);
+  liveFrame.userData.nyZone = 'live_screen';
+  const liveNeonRimMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  const liveRimTop = new THREE.Mesh(new THREE.BoxGeometry(7.36, 0.14, 0.38), liveNeonRimMat);
+  liveRimTop.position.y = 2.18;
+  const liveRimBot = new THREE.Mesh(new THREE.BoxGeometry(7.36, 0.14, 0.38), liveNeonRimMat);
+  liveRimBot.position.y = -2.18;
+  const liveRimL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 4.44, 0.38), liveNeonRimMat);
+  liveRimL.position.x = -3.62;
+  const liveRimR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 4.44, 0.38), liveNeonRimMat);
+  liveRimR.position.x = 3.62;
+
+  // Pulsing red LIVE beacon orb at top-left corner
+  const liveBeaconMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  const liveBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), liveBeaconMat);
+  liveBeacon.position.set(-3.15, 2.52, 0.18);
+  liveBeacon.visible = false;
+
+  // Anti-gravity holographic ring hovering under the floating screen
+  const liveHoloRing = new THREE.Mesh(
+    new THREE.RingGeometry(1.5, 2.05, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    })
+  );
+  liveHoloRing.rotation.x = -Math.PI / 2;
+  liveHoloRing.position.set(0, -3.95, 0);
+
+  let liveCanvas: HTMLCanvasElement | null = null;
+  let liveCtx: CanvasRenderingContext2D | null = null;
+  let liveTex: THREE.Texture;
+  if (typeof document !== 'undefined') {
+    liveCanvas = document.createElement('canvas');
+    liveCanvas.width = 512;
+    liveCanvas.height = 288;
+    liveCtx = liveCanvas.getContext('2d');
+    liveTex = new THREE.CanvasTexture(liveCanvas);
+  } else {
+    liveTex = new THREE.DataTexture(new Uint8Array([15, 23, 42, 255]), 1, 1);
+    liveTex.needsUpdate = true;
+  }
+  disposableTextures.push(liveTex);
+
+  const liveScreenFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.7, 3.78),
+    new THREE.MeshBasicMaterial({ map: liveTex })
+  );
+  liveScreenFace.position.z = 0.18;
+  liveScreenFace.userData.nyZone = 'live_screen';
+
+  liveScreenGroup.add(
+    liveFrame,
+    liveRimTop,
+    liveRimBot,
+    liveRimL,
+    liveRimR,
+    liveBeacon,
+    liveHoloRing,
+    liveScreenFace
+  );
+  group.add(liveScreenGroup);
 
   // =========================================================================
   // 3. LONG 6-SEAT CLOUD SWING (SOUTH-CENTER, FACING NORTH TOWARD FIREWORKS!)
@@ -737,6 +826,70 @@ export function buildCloudPlatform3D(qualityTier: ResolvedQualityTier): CloudPla
   let swingBoostAmp = 0;
   let currentSwingAngle = 0;
   let lastLedSig = '';
+  let lastLiveScreenSig = '';
+
+  const redrawLiveScreen = (
+    showState: NewYearShowState,
+    liveYoutubeId: string,
+    liveYoutubeTitle: string
+  ) => {
+    if (!liveCtx || !liveCanvas) return;
+    const hms = formatCountdownHms(showState.msToMidnight);
+    const hasLive = Boolean(liveYoutubeId);
+    const sig = `${hasLive ? liveYoutubeId : 'off'}|${liveYoutubeTitle}|${hms}`;
+    if (sig === lastLiveScreenSig) return;
+    lastLiveScreenSig = sig;
+
+    const w = liveCanvas.width;
+    const h = liveCanvas.height;
+    const grad = liveCtx.createLinearGradient(0, 0, w, h);
+    if (hasLive) {
+      grad.addColorStop(0, '#450a0a');
+      grad.addColorStop(0.5, '#1e1b4b');
+      grad.addColorStop(1, '#09090b');
+    } else {
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(1, '#1e293b');
+    }
+    liveCtx.fillStyle = grad;
+    liveCtx.fillRect(0, 0, w, h);
+
+    liveCtx.strokeStyle = hasLive ? '#ef4444' : '#38bdf8';
+    liveCtx.lineWidth = 8;
+    liveCtx.strokeRect(8, 8, w - 16, h - 16);
+
+    liveCtx.textAlign = 'center';
+    liveCtx.textBaseline = 'middle';
+
+    if (hasLive) {
+      // Red LIVE pill badge
+      liveCtx.fillStyle = '#dc2626';
+      liveCtx.fillRect(w / 2 - 92, 24, 184, 38);
+      liveCtx.fillStyle = '#ffffff';
+      liveCtx.font = '900 22px "Kanit", sans-serif';
+      liveCtx.fillText('🔴 LIVE ON AIR', w / 2, 44);
+
+      liveCtx.fillStyle = '#fef08a';
+      liveCtx.font = '900 30px "Kanit", sans-serif';
+      liveCtx.fillText(liveYoutubeTitle || 'YOUTUBE LIVE COUNTDOWN', w / 2, 118, w - 48);
+
+      liveCtx.fillStyle = '#ffffff';
+      liveCtx.font = '900 54px "Kanit", monospace';
+      liveCtx.fillText(hms, w / 2, 180);
+
+      liveCtx.fillStyle = '#fca5a5';
+      liveCtx.font = '800 21px "Prompt", sans-serif';
+      liveCtx.fillText('👆 คลิกที่จอนี้เพื่อเปิด / ขยายดูไลฟ์สด!', w / 2, 244, w - 36);
+    } else {
+      liveCtx.fillStyle = '#38bdf8';
+      liveCtx.font = '900 28px "Kanit", sans-serif';
+      liveCtx.fillText('📺 จอลอย YouTube Live ข้างเวที', w / 2, 108);
+      liveCtx.fillStyle = '#cbd5e1';
+      liveCtx.font = '700 20px "Prompt", sans-serif';
+      liveCtx.fillText('วางลิงก์ไลฟ์ใน /cat เพื่อฉายสดให้ทั้งเกาะดูพร้อมกัน', w / 2, 166, w - 44);
+    }
+    liveTex.needsUpdate = true;
+  };
 
   const redrawLedScreen = (showState: NewYearShowState, elapsed: number) => {
     if (!ledCtx || !ledCanvas) return;
@@ -822,12 +975,25 @@ export function buildCloudPlatform3D(qualityTier: ResolvedQualityTier): CloudPla
     boostSwing(power = 0.26) {
       swingBoostAmp = Math.min(0.42, swingBoostAmp + power);
     },
-    update(delta, elapsed, showState) {
+    update(delta, elapsed, showState, liveMeta) {
       const dt = Math.min(0.05, Math.max(0.001, delta));
       swingBoostAmp = Math.max(0, swingBoostAmp - dt * 0.055);
       const totalAmp = 0.14 + swingBoostAmp;
       currentSwingAngle = Math.sin(elapsed * 1.65) * totalAmp;
       swingPivot.rotation.x = currentSwingAngle;
+
+      // Gently float the stage-side YouTube Live Countdown LED screen & pulse LIVE beacon
+      const activeLiveId = String(liveMeta?.liveYoutubeId ?? '').trim();
+      const activeLiveTitle = String(liveMeta?.liveYoutubeTitle ?? '').trim();
+      liveScreenGroup.position.y = CLOUD_GROUND_Y + 4.2 + Math.sin(elapsed * 1.85) * 0.16;
+      liveHoloRing.rotation.z = elapsed * 0.7;
+      liveNeonRimMat.color.setHex(activeLiveId ? 0xef4444 : 0x38bdf8);
+      liveBeacon.visible = Boolean(activeLiveId);
+      if (activeLiveId) {
+        const pulse = 0.75 + Math.abs(Math.sin(elapsed * 6.0)) * 0.55;
+        liveBeacon.scale.setScalar(pulse);
+      }
+      redrawLiveScreen(showState, activeLiveId, activeLiveTitle);
 
       // Rotate floating wish crystal orb
       wishOrb.rotation.y = elapsed * 1.1;

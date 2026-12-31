@@ -19,6 +19,7 @@ import {
   CLOUD_FIRECRACKER_POS,
   CLOUD_GRAPE_TABLE_POS,
   CLOUD_GROUND_Y,
+  CLOUD_LIVE_SCREEN_POS,
   CLOUD_PICNIC_MATS,
   CLOUD_SEATS,
   CLOUD_SPAWN_POINT,
@@ -72,6 +73,7 @@ export interface NewYearSceneUiSnapshot {
     | 'picnic_1'
     | 'picnic_2'
     | 'concert_stage'
+    | 'live_screen'
     | 'drink_bar'
     | 'superstitions'
     | 'firecrackers'
@@ -86,6 +88,7 @@ export interface NewYearSceneUiSnapshot {
   canCheersWithUserId: number | null;
   showPhase: string;
   isFireworksActive: boolean;
+  liveScreenTapNonce: number;
 }
 
 export function createNewYearSceneController(
@@ -108,6 +111,7 @@ export function createNewYearSceneController(
   // Floating 3D Landmark HTML Tags
   const landmarkDefs = [
     { label: '🎤 เวทีคอนเสิร์ตพี่ยาม', x: 0, y: 7.4, z: -17.5 },
+    { label: '📺 จอไลฟ์สดข้างเวที', x: CLOUD_LIVE_SCREEN_POS.x, y: 7.4, z: CLOUD_LIVE_SCREEN_POS.z },
     { label: '🎢 ชิงช้ายาว 6 ที่นั่ง', x: CLOUD_SWING_POS.x, y: 5.4, z: CLOUD_SWING_POS.z },
     { label: '🍺 บูธเครื่องดื่มก้อนเมฆ', x: CLOUD_BAR_POS.x, y: 4.1, z: CLOUD_BAR_POS.z },
     { label: '🍇 ซุ้มความเชื่อปีใหม่', x: CLOUD_GRAPE_TABLE_POS.x + 1.4, y: 3.4, z: CLOUD_GRAPE_TABLE_POS.z - 1.2 },
@@ -133,6 +137,7 @@ export function createNewYearSceneController(
   let lastElapsed = 0;
   let lastLocalPos = { x: CLOUD_SPAWN_POINT.x, y: CLOUD_GROUND_Y, z: CLOUD_SPAWN_POINT.z };
   let lastAvatars = new Map<number, FestivalAvatarRef>();
+  let liveScreenTapNonce = 0;
   let lastUiSig = '';
   let lastAppliedConcertYt = '';
   let lastAppliedMidnightYt = '';
@@ -218,6 +223,10 @@ export function createNewYearSceneController(
   };
 
   const handleCommand = (command: string, payload?: Record<string, unknown>) => {
+    if (command === 'toggle_live_pip') {
+      liveScreenTapNonce++;
+      return;
+    }
     if (!localUserId) return;
     const uid = localUserId;
 
@@ -574,6 +583,10 @@ export function createNewYearSceneController(
             sitLocalOnGroup(z);
             return true;
           }
+          if (z === 'live_screen') {
+            liveScreenTapNonce++;
+            return true;
+          }
           cur = cur.parent;
         }
       }
@@ -623,7 +636,10 @@ export function createNewYearSceneController(
         }
       }
 
-      platform.update(dt, frame.elapsed, showState);
+      platform.update(dt, frame.elapsed, showState, {
+        liveYoutubeId: ctrl.liveYoutubeId,
+        liveYoutubeTitle: ctrl.liveYoutubeTitle,
+      });
       fireworks.update(dt, showState, frame.items ?? [], true);
       firecrackers.update(dt, (popX, popZ) => {
         // Playful pop-snap startle bounce for any avatar standing near the crack!
@@ -734,6 +750,8 @@ export function createNewYearSceneController(
           nearZone = 'firecrackers';
         } else if (dist(CLOUD_WISH_BOX_POS.x, CLOUD_WISH_BOX_POS.z) < 4.5) {
           nearZone = 'wish_box';
+        } else if (dist(CLOUD_LIVE_SCREEN_POS.x, CLOUD_LIVE_SCREEN_POS.z) < 6.4) {
+          nearZone = 'live_screen';
         } else if (dist(CLOUD_DANCE_PLAZA_POS.x, CLOUD_DANCE_PLAZA_POS.z) < 7.5) {
           nearZone = 'concert_stage';
         } else {
@@ -789,6 +807,7 @@ export function createNewYearSceneController(
         canCheersWithUserId,
         showPhase: showState.phase,
         isFireworksActive: showState.isFireworksActive,
+        liveScreenTapNonce,
       };
       const uiSig = JSON.stringify(nextUi);
       if (uiSig !== lastUiSig) {

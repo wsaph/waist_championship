@@ -170,13 +170,25 @@ import {
 } from '@/src/components/hud/road_rage_counter_hud';
 import {
   DEFAULT_ISLAND_BGM_TRACK,
+  getCurrentBgmTrack,
+  isBgmPlaying,
   playOnsenBellSfx,
   playOnsenBubbleSfx,
   playOnsenSplashSfx,
   preloadBgm,
   startBgm,
   stopBgm,
+  type BgmTrack,
 } from '@/engine/core/audio_manager';
+import {
+  createStageLiveCss3dController,
+  type StageLiveCss3dConfig,
+  type StageLiveCss3dController,
+} from '@/engine/scene/stage_live_css3d';
+import {
+  YoutubeLivePip,
+  type YoutubeLiveDisplayMode,
+} from '@/src/components/hud/youtube_live_pip';
 import {
   SHOP_ITEMS,
   FREE_DEFAULT_ITEMS,
@@ -739,6 +751,7 @@ export default function Arena3DPage() {
     null
   );
   const wasRoadRageCarMovingRef = useRef<boolean>(false);
+  const prevRoadRageRiderIdRef = useRef<number | null>(null);
   const hijackCamSavedRef = useRef<{
     pos: THREE.Vector3;
     target: THREE.Vector3;
@@ -870,7 +883,14 @@ export default function Arena3DPage() {
   const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>[]>>(new Map());
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const css3dRef = useRef<HTMLDivElement | null>(null);
   const labelsRef = useRef<HTMLDivElement | null>(null);
+  const stageLiveCss3dCtrlRef = useRef<StageLiveCss3dController | null>(null);
+  const [liveDisplayMode, setLiveDisplayMode] = useState<YoutubeLiveDisplayMode>('stage3d');
+  const [liveMuted, setLiveMuted] = useState<boolean>(true);
+  const liveResumeBgmTrackRef = useRef<BgmTrack | null>(null);
+  const lastLiveVideoIdRef = useRef<string>('');
+  const lastLiveTapNonceRef = useRef<number>(0);
   const headerRef = useRef<HTMLElement | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1857,6 +1877,108 @@ export default function Arena3DPage() {
   const festivalSkyGazeRef = useRef<boolean>(false);
   festivalSkyGazeRef.current = festival.isSkyGaze;
 
+  // Hybrid Stage-Side 3D CSS3DRenderer + Floating Corner PiP YouTube Live Countdown
+  const liveVideoId = festival.globalLiveYoutube.videoId;
+  const liveVideoTitle = festival.globalLiveYoutube.title;
+  const canUseStage3dLive = Boolean(
+    festival.definition?.id === 'new_year' &&
+      festival.isWorldActive &&
+      festival.phase !== 'ended'
+  );
+  const effectiveLiveMode: YoutubeLiveDisplayMode =
+    liveDisplayMode === 'stage3d' && !canUseStage3dLive ? 'pip' : liveDisplayMode;
+  const liveCss3dConfigRef = useRef<StageLiveCss3dConfig>({
+    videoId: '',
+    title: '',
+    enabled3d: false,
+    muted: true,
+  });
+  liveCss3dConfigRef.current = {
+    videoId: liveVideoId,
+    title: liveVideoTitle,
+    enabled3d: Boolean(liveVideoId && canUseStage3dLive && effectiveLiveMode === 'stage3d'),
+    muted: liveMuted,
+  };
+
+  const restoreBgmAfterLive = useCallback(() => {
+    const saved = liveResumeBgmTrackRef.current;
+    if (saved) {
+      liveResumeBgmTrackRef.current = null;
+      startBgm(saved);
+    }
+  }, []);
+
+  const handleToggleLiveMute = useCallback(() => {
+    setLiveMuted((prev) => {
+      const nextMuted = !prev;
+      if (!nextMuted) {
+        if (isBgmPlaying()) {
+          liveResumeBgmTrackRef.current = getCurrentBgmTrack();
+          stopBgm();
+        }
+      } else {
+        restoreBgmAfterLive();
+      }
+      return nextMuted;
+    });
+  }, [restoreBgmAfterLive]);
+
+  const handleLiveModeChange = useCallback(
+    (nextMode: YoutubeLiveDisplayMode) => {
+      if (nextMode === 'minimized') {
+        setLiveMuted(true);
+        restoreBgmAfterLive();
+      }
+      setLiveDisplayMode(nextMode);
+    },
+    [restoreBgmAfterLive]
+  );
+
+  // Sync live video change -> default to 3D Stage Screen on Cloud Platform (or PiP on Normal Island)
+  useEffect(() => {
+    if (liveVideoId && liveVideoId !== lastLiveVideoIdRef.current) {
+      lastLiveVideoIdRef.current = liveVideoId;
+      setLiveDisplayMode('stage3d');
+      setLiveMuted(true);
+      restoreBgmAfterLive();
+    } else if (!liveVideoId && lastLiveVideoIdRef.current) {
+      lastLiveVideoIdRef.current = '';
+      setLiveMuted(true);
+      restoreBgmAfterLive();
+    }
+  }, [liveVideoId, restoreBgmAfterLive]);
+
+  // Clicking the 3D floating stage screen or pressing "พกจอไลฟ์ติดมุมจอ" toggles Stage 3D <-> PiP!
+  const liveScreenTapNonce = Number(
+    (festival.sceneUiState as { liveScreenTapNonce?: number })?.liveScreenTapNonce ?? 0
+  );
+  useEffect(() => {
+    if (liveScreenTapNonce > lastLiveTapNonceRef.current) {
+      lastLiveTapNonceRef.current = liveScreenTapNonce;
+      if (liveVideoId) {
+        setLiveDisplayMode((prev) =>
+          prev === 'stage3d' ? 'pip' : prev === 'pip' ? 'theater' : prev === 'minimized' ? 'stage3d' : 'stage3d'
+        );
+      }
+    }
+  }, [liveScreenTapNonce, liveVideoId]);
+
+  // Push config into the pure TS CSS3DRenderer stage controller
+  useEffect(() => {
+    stageLiveCss3dCtrlRef.current?.syncConfig({
+      videoId: liveVideoId,
+      title: liveVideoTitle,
+      enabled3d: Boolean(liveVideoId && canUseStage3dLive && effectiveLiveMode === 'stage3d'),
+      muted: liveMuted,
+    });
+  }, [liveVideoId, liveVideoTitle, canUseStage3dLive, effectiveLiveMode, liveMuted]);
+
+  useEffect(() => {
+    return () => {
+      restoreBgmAfterLive();
+    };
+  }, [restoreBgmAfterLive]);
+
   const rawGames = useIslandGames({
     currentUserId,
     broadcastRealtimeEvent,
@@ -1944,7 +2066,16 @@ export default function Arena3DPage() {
       setRoadRageState(clean);
       roadRageCtrlRef.current?.applyPuppetCommand(clean, now);
 
-      const ownerId = roadRageActiveOwnerIdRef.current;
+      const resolvedNextOwner = isRoadRageVehicleActive(clean)
+        ? resolveRoadRageTargetOwner(
+            playersRef.current,
+            rankedPlayersRef.current,
+            clean,
+            specialCatActiveOwnerIdRef.current
+          )
+        : null;
+      const ownerId = resolvedNextOwner ? resolvedNextOwner.id : null;
+      roadRageActiveOwnerIdRef.current = ownerId;
       const viewerId = currentUserIdRef.current;
       const viewerIsOwner = Boolean(viewerId && ownerId && viewerId === ownerId);
 
@@ -2006,6 +2137,12 @@ export default function Arena3DPage() {
     const bubbleEl = actorMesh?.speechBubbleEl ?? null;
     if (!bubbleEl) return;
     const prevSaved = actorMesh?.lastStatusText ?? '';
+    bubbleEl.style.maxWidth = '250px';
+    bubbleEl.style.whiteSpace = 'normal';
+    bubbleEl.style.wordBreak = 'break-word';
+    bubbleEl.style.overflow = 'visible';
+    bubbleEl.style.textOverflow = 'clip';
+    bubbleEl.style.textAlign = 'center';
     bubbleEl.textContent = `🤬 ${line}`;
     bubbleEl.classList.remove('hidden');
     setTimeout(() => {
@@ -2013,6 +2150,12 @@ export default function Arena3DPage() {
       const latestEl = latestMesh?.speechBubbleEl ?? null;
       if (!latestEl) return;
       if (latestEl.textContent === `🤬 ${line}`) {
+        latestEl.style.maxWidth = '';
+        latestEl.style.whiteSpace = '';
+        latestEl.style.wordBreak = '';
+        latestEl.style.overflow = '';
+        latestEl.style.textOverflow = '';
+        latestEl.style.textAlign = '';
         if (prevSaved) {
           latestEl.textContent = `💬 ${prevSaved}`;
           latestEl.classList.remove('hidden');
@@ -6257,6 +6400,14 @@ export default function Arena3DPage() {
     roadRageCtrlRef.current = roadRageVehicleController;
     roadRageVehicleController.applyPuppetCommand(roadRageStateRef.current);
 
+    const stageLiveCss3dController = createStageLiveCss3dController({
+      container: css3dRef.current,
+      initialWidth: window.innerWidth,
+      initialHeight: window.innerHeight,
+    });
+    stageLiveCss3dCtrlRef.current = stageLiveCss3dController;
+    stageLiveCss3dController.syncConfig(liveCss3dConfigRef.current);
+
     const specialCatCoinsController = createSpecialCatCoinsController(scene, sampleIslandGroundY);
     specialCatCoinsCtrlRef.current = specialCatCoinsController;
     specialCatCoinsController.syncCoins(specialCatCoinsDataRef.current);
@@ -7809,6 +7960,7 @@ export default function Arena3DPage() {
           ...gameZonesController.zones.map((z) => z.group),
           questBoardGroup,
           villageController.group,
+          onsenRig?.group,
           winterFountainRig?.group,
           fishingPiersGroup,
           pathwaysGroupRef,
@@ -10477,7 +10629,28 @@ export default function Arena3DPage() {
           });
 
           // Seat the Target Player cleanly inside the open passenger spot with ZERO 1-frame lag!
-          if (vOwnerMesh && roadRageVehicleController.isControllingPassenger(vOwnerMesh.id)) {
+          const activeRiderId =
+            vOwnerMesh && roadRageVehicleController.isControllingPassenger(vOwnerMesh.id)
+              ? vOwnerMesh.id
+              : null;
+
+          // Dismount cleanup: immediately drop previous rider's Y back to ground so they NEVER
+          // float in mid-air when switching target, disabling vehicle, roaming solo, or vanishing!
+          const prevRiderId = prevRoadRageRiderIdRef.current;
+          if (prevRiderId !== null && prevRiderId !== activeRiderId) {
+            const prevMesh = meshMap.get(prevRiderId);
+            if (prevMesh && !onsenSoakersRef.current.has(prevRiderId)) {
+              const groundY = sampleActiveGroundY(
+                prevMesh.rootGroup.position.x,
+                prevMesh.rootGroup.position.z
+              );
+              prevMesh.rootGroup.position.y = groundY;
+              prevMesh.targetPos.y = groundY;
+            }
+          }
+          prevRoadRageRiderIdRef.current = activeRiderId;
+
+          if (vOwnerMesh && activeRiderId === vOwnerMesh.id) {
             const seatPose = roadRageVehicleController.getPassengerSeatWorldPose();
             if (seatPose) {
               const prevX = vOwnerMesh.rootGroup.position.x;
@@ -10795,6 +10968,7 @@ export default function Arena3DPage() {
 
         if (!isContextLost) {
           renderer.render(scene, camera);
+          stageLiveCss3dController.update(camera, elapsed);
         }
       },
     });
@@ -10911,6 +11085,8 @@ export default function Arena3DPage() {
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
+      const replacedNow = isFestivalWorldReplacedNow();
+
       if (phatzeCatController.handleClick(raycaster)) {
         return;
       }
@@ -10946,126 +11122,130 @@ export default function Arena3DPage() {
         return;
       }
 
-      // คลิกเก็บเหรียญทองนำโชค 3D บนชายหาด! (+10 💰)
-      const visibleCoins = beachCoins.filter((bc) => bc.group.visible).map((bc) => bc.group);
-      if (visibleCoins.length > 0) {
-        const coinHits = raycaster.intersectObjects(visibleCoins, true);
-        if (coinHits.length > 0) {
-          const cIdx = coinHits[0].object.userData.beachCoinIndex;
-          const targetCoin = beachCoins.find((bc) => bc.index === cIdx);
-          if (targetCoin) {
-            collectBeachCoinObj(targetCoin);
-            return;
-          }
-        }
-      }
-
-      if (fortuneBoothController.onPointerTap(raycaster)) {
-        return;
-      }
-
-      {
-        const contractHits = raycaster.intersectObject(questBoardGroup, true);
-        if (contractHits.length > 0) {
-          if (walkingSpectatorIdRef.current !== null) {
-            walkTargetRef.current = new THREE.Vector3(questBoardPos.x, 0.2, questBoardPos.z - 3.6);
-          }
-          setIsContractBoardDailyNotice(false);
-          setIsContractBoardOpen(true);
-          return;
-        }
-      }
-
-      if (villageController.onPointerTap(raycaster)) {
-        return;
-      }
-
+      // Check active Festival World interactive objects BEFORE normal-island objects
+      // (and completely skip hidden normal-island raycasts when the island world is replaced!)
       if (festivalSceneController?.onPointerTap?.(raycaster)) {
         return;
       }
 
-      // Clicking directly on the 3D 2-Tier Onsen pool:
-      // - Ignore invisible bath-bomb garnishes and prefer water hits over surface ripples
-      // - While already soaking: click anywhere in the water to wade smoothly around obstacles
-      // - While outside: enters immediately when near, or walks right up to the pool rim!
-      {
-        const isObjVisibleInTree = (obj: THREE.Object3D | null): boolean => {
-          let cur: THREE.Object3D | null = obj;
-          while (cur) {
-            if (!cur.visible) return false;
-            cur = cur.parent;
+      if (!replacedNow) {
+        // คลิกเก็บเหรียญทองนำโชค 3D บนชายหาด! (+10 💰)
+        const visibleCoins = beachCoins.filter((bc) => bc.group.visible).map((bc) => bc.group);
+        if (visibleCoins.length > 0) {
+          const coinHits = raycaster.intersectObjects(visibleCoins, true);
+          if (coinHits.length > 0) {
+            const cIdx = coinHits[0].object.userData.beachCoinIndex;
+            const targetCoin = beachCoins.find((bc) => bc.index === cIdx);
+            if (targetCoin) {
+              collectBeachCoinObj(targetCoin);
+              return;
+            }
           }
-          return true;
-        };
-        const rawOnsenHits = raycaster.intersectObject(onsenRig.group, true);
-        const visibleOnsenHits = rawOnsenHits.filter((h) => isObjVisibleInTree(h.object));
-        if (visibleOnsenHits.length > 0) {
-          const bestHit =
-            visibleOnsenHits.find(
-              (h) => h.object === onsenRig.upperPoolMesh || h.object === onsenRig.waterMesh
-            ) ?? visibleOnsenHits[0];
-          const hitObj = bestHit.object;
-          const hitPt = bestHit.point;
-          const hitIsUpperPoolMesh = Boolean(
-            onsenRig.upperPoolMesh && hitObj === onsenRig.upperPoolMesh
-          );
-          const myUid = walkingSpectatorIdRef.current;
-          if (myOnsenSeatIdRef.current && myUid !== null) {
-            const curEntry = onsenSoakersRef.current.get(myUid);
-            if (curEntry) {
-              const resolvedClick = resolveOnsenClickTarget({
-                hitX: hitPt.x,
-                hitY: hitPt.y,
-                hitZ: hitPt.z,
-                hitIsUpperPoolMesh,
-                currentTier: curEntry.tier,
-                onsenCenter,
-                onsenRotY: onsenRig.rotY,
-                isRingRoad: onsenRig.isRingRoad,
-              });
-              if (resolvedClick.shouldSwitchTier && onsenRig.isRingRoad) {
-                handleOnsenSwitchTierRef.current(resolvedClick.tier);
+        }
+
+        if (fortuneBoothController.onPointerTap(raycaster)) {
+          return;
+        }
+
+        {
+          const contractHits = raycaster.intersectObject(questBoardGroup, true);
+          if (contractHits.length > 0) {
+            if (walkingSpectatorIdRef.current !== null) {
+              walkTargetRef.current = new THREE.Vector3(questBoardPos.x, 0.2, questBoardPos.z - 3.6);
+            }
+            setIsContractBoardDailyNotice(false);
+            setIsContractBoardOpen(true);
+            return;
+          }
+        }
+
+        if (villageController.onPointerTap(raycaster)) {
+          return;
+        }
+
+        // Clicking directly on the 3D 2-Tier Onsen pool:
+        // - Ignore invisible bath-bomb garnishes and prefer water hits over surface ripples
+        // - While already soaking: click anywhere in the water to wade smoothly around obstacles
+        // - While outside: enters immediately when near, or walks right up to the pool rim!
+        {
+          const isObjVisibleInTree = (obj: THREE.Object3D | null): boolean => {
+            let cur: THREE.Object3D | null = obj;
+            while (cur) {
+              if (!cur.visible) return false;
+              cur = cur.parent;
+            }
+            return true;
+          };
+          const rawOnsenHits = raycaster.intersectObject(onsenRig.group, true);
+          const visibleOnsenHits = rawOnsenHits.filter((h) => isObjVisibleInTree(h.object));
+          if (visibleOnsenHits.length > 0) {
+            const bestHit =
+              visibleOnsenHits.find(
+                (h) => h.object === onsenRig.upperPoolMesh || h.object === onsenRig.waterMesh
+              ) ?? visibleOnsenHits[0];
+            const hitObj = bestHit.object;
+            const hitPt = bestHit.point;
+            const hitIsUpperPoolMesh = Boolean(
+              onsenRig.upperPoolMesh && hitObj === onsenRig.upperPoolMesh
+            );
+            const myUid = walkingSpectatorIdRef.current;
+            if (myOnsenSeatIdRef.current && myUid !== null) {
+              const curEntry = onsenSoakersRef.current.get(myUid);
+              if (curEntry) {
+                const resolvedClick = resolveOnsenClickTarget({
+                  hitX: hitPt.x,
+                  hitY: hitPt.y,
+                  hitZ: hitPt.z,
+                  hitIsUpperPoolMesh,
+                  currentTier: curEntry.tier,
+                  onsenCenter,
+                  onsenRotY: onsenRig.rotY,
+                  isRingRoad: onsenRig.isRingRoad,
+                });
+                if (resolvedClick.shouldSwitchTier && onsenRig.isRingRoad) {
+                  handleOnsenSwitchTierRef.current(resolvedClick.tier);
+                }
+                walkTargetRef.current = new THREE.Vector3(
+                  resolvedClick.x,
+                  resolvedClick.waterSurfaceY,
+                  resolvedClick.z
+                );
+                onsenController.triggerClickRipple({
+                  x: resolvedClick.x,
+                  y: resolvedClick.waterSurfaceY,
+                  z: resolvedClick.z,
+                });
               }
-              walkTargetRef.current = new THREE.Vector3(
-                resolvedClick.x,
-                resolvedClick.waterSurfaceY,
-                resolvedClick.z
-              );
-              onsenController.triggerClickRipple({
-                x: resolvedClick.x,
-                y: resolvedClick.waterSurfaceY,
-                z: resolvedClick.z,
-              });
+              return;
+            }
+            const previewClick = resolveOnsenClickTarget({
+              hitX: hitPt.x,
+              hitY: hitPt.y,
+              hitZ: hitPt.z,
+              hitIsUpperPoolMesh,
+              currentTier: 'lower',
+              onsenCenter,
+              onsenRotY: onsenRig.rotY,
+              isRingRoad: onsenRig.isRingRoad,
+            });
+            if (myUid !== null) {
+              if (isNearOnsenRef.current) {
+                enterOnsenRef.current(previewClick.tier);
+              } else {
+                walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 12.6);
+                showToast('♨️', 'กำลังเดินไปที่บ่อออนเซ็น', 'เดินถึงหน้าบ่อแล้วกดปุ่ม ♨️ ลงแช่ออนเซ็น หรือคลิกบ่ออีกรอบได้เลย!');
+              }
+            } else {
+              cameraLookAtRef.current.set(onsenCenter.x, 2.4, onsenCenter.z);
+              cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 14.5, onsenCenter.z + 22.0);
+              showToast('♨️', 'บ่อออนเซ็นฮอกไกโด 2 ชั้น', 'เข้าสู่ระบบตัวละครก่อนเพื่อลงแช่ออนเซ็นนะครับ!');
             }
             return;
           }
-          const previewClick = resolveOnsenClickTarget({
-            hitX: hitPt.x,
-            hitY: hitPt.y,
-            hitZ: hitPt.z,
-            hitIsUpperPoolMesh,
-            currentTier: 'lower',
-            onsenCenter,
-            onsenRotY: onsenRig.rotY,
-            isRingRoad: onsenRig.isRingRoad,
-          });
-          if (myUid !== null) {
-            if (isNearOnsenRef.current) {
-              enterOnsenRef.current(previewClick.tier);
-            } else {
-              walkTargetRef.current = new THREE.Vector3(onsenCenter.x, 0.2, onsenCenter.z + 12.6);
-              showToast('♨️', 'กำลังเดินไปที่บ่อออนเซ็น', 'เดินถึงหน้าบ่อแล้วกดปุ่ม ♨️ ลงแช่ออนเซ็น หรือคลิกบ่ออีกรอบได้เลย!');
-            }
-          } else {
-            cameraLookAtRef.current.set(onsenCenter.x, 2.4, onsenCenter.z);
-            cameraTargetPosRef.current = new THREE.Vector3(onsenCenter.x, 14.5, onsenCenter.z + 22.0);
-            showToast('♨️', 'บ่อออนเซ็นฮอกไกโด 2 ชั้น', 'เข้าสู่ระบบตัวละครก่อนเพื่อลงแช่ออนเซ็นนะครับ!');
+          // Prevent clicking dry ground outside the Onsen from walking out while soaking
+          if (myOnsenSeatIdRef.current) {
+            return;
           }
-          return;
-        }
-        // Prevent clicking dry ground outside the Onsen from walking out while soaking
-        if (myOnsenSeatIdRef.current) {
-          return;
         }
       }
 
@@ -11107,7 +11287,6 @@ export default function Arena3DPage() {
         if (festivalSceneController?.isPlayerMovementLocked?.(walkingSpectatorIdRef.current)) {
           return;
         }
-        const replacedNow = isFestivalWorldReplacedNow();
         const snowballZone = gameZonesController.getZone('snowball');
         const walkableGroundTargets: THREE.Object3D[] =
           replacedNow && festivalSceneController?.getWalkableTargets
@@ -11169,6 +11348,7 @@ export default function Arena3DPage() {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      stageLiveCss3dController.resize(window.innerWidth, window.innerHeight);
     };
     window.addEventListener('resize', handleResize);
 
@@ -11218,6 +11398,8 @@ export default function Arena3DPage() {
       phatzeCatCtrlRef.current = null;
       roadRageVehicleController.dispose();
       roadRageCtrlRef.current = null;
+      stageLiveCss3dController.dispose();
+      stageLiveCss3dCtrlRef.current = null;
       specialCatCoinsController.dispose();
       specialCatCoinsCtrlRef.current = null;
       window.removeEventListener('keydown', handleSpecialCatKeyGuard);
@@ -12747,6 +12929,7 @@ export default function Arena3DPage() {
     <div className={`w-full h-dvh overflow-hidden relative ${shakeScreen ? 'shake-active' : ''}`}>
       <GameCanvas
         canvasContainerRef={canvasRef}
+        css3dContainerRef={css3dRef}
         labelsContainerRef={labelsRef}
         shouldIgnoreKeyboard={() => pauseArenaRenderRef.current || isEditingQuickStatusRef.current}
       />
@@ -15212,6 +15395,16 @@ export default function Arena3DPage() {
         prompt={roadRageCounterPrompt}
         onSelectCounter={handleRoadRageCounterSelect}
         onDismiss={() => setRoadRageCounterPrompt(null)}
+      />
+
+      <YoutubeLivePip
+        videoId={liveVideoId}
+        title={liveVideoTitle}
+        canUseStage3d={canUseStage3dLive}
+        mode={effectiveLiveMode}
+        muted={liveMuted}
+        onModeChange={handleLiveModeChange}
+        onToggleMute={handleToggleLiveMute}
       />
 
       <GuardDanceLoader visible={!initialArenaReady} />

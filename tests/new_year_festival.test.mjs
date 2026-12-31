@@ -262,6 +262,42 @@ test('Turso DB Schema & /api/festivals/new_year GET/POST (wishes + admin_control
 
   const cleanCtrl = sanitizeNewYearControlState(d2.control);
   assert.equal(cleanCtrl.concertYoutubeId, '95s3Y8nVMV4');
+
+  // Admin sets Stage-Side YouTube Live Countdown video (supports youtube.com/live/...)
+  const setLiveRes = await handlePostNewYear(
+    new Request('http://localhost/api/festivals/new_year', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'admin_control',
+        liveYoutubeId: 'https://www.youtube.com/live/jfKfPfyJRdk?si=test123',
+        liveYoutubeTitle: 'CentralWorld Countdown 2027',
+      }),
+    }),
+    db
+  );
+  assert.equal(setLiveRes.status, 200);
+  const setLiveJson = await setLiveRes.json();
+  assert.equal(setLiveJson.control.liveYoutubeId, 'jfKfPfyJRdk');
+  assert.equal(setLiveJson.control.liveYoutubeTitle, 'CentralWorld Countdown 2027');
+
+  const badLiveRes = await handlePostNewYear(
+    new Request('http://localhost/api/festivals/new_year', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'admin_control',
+        liveYoutubeId: 'not-a-valid-live-url',
+      }),
+    }),
+    db
+  );
+  assert.equal(badLiveRes.status, 400);
+
+  const get3 = await handleGetNewYear(db);
+  const d3 = await get3.json();
+  assert.equal(d3.control.liveYoutubeId, 'jfKfPfyJRdk');
+  assert.equal(d3.control.liveYoutubeTitle, 'CentralWorld Countdown 2027');
 });
 
 test('Special Calico Cat firework_rocket action validation & 4-stage 3D FX lifecycle', () => {
@@ -317,7 +353,14 @@ test('Headless Three.js Cloud Platform, Aurora Sky, Fireworks (7 Animals), and F
   const platform = buildCloudPlatform3D('medium');
   platform.boostSwing(0.25);
   const showAct2 = computeNewYearShowState(NY_MIDNIGHT_MS + 8 * 60_000);
-  platform.update(0.016, 4.2, showAct2);
+  platform.update(0.016, 4.2, showAct2, {
+    liveYoutubeId: 'jfKfPfyJRdk',
+    liveYoutubeTitle: 'CentralWorld Live Countdown 2027',
+  });
+  assert.ok(
+    platform.group.getObjectByName('ny-live-countdown-screen'),
+    'Expected 3D floating stage-side live screen in Cloud Platform'
+  );
   const seatPos = platform.getSwingSeatWorldPos(2);
   assert.ok(Number.isFinite(seatPos.x) && Number.isFinite(seatPos.y) && Number.isFinite(seatPos.z));
   assert.ok(platform.walkableTargets.length >= 1);
@@ -529,5 +572,84 @@ test('New Year 360° Surround Fireworks, Overhead Zenith, 3D Flash Lights & Doub
   assert.equal(fw.getDebugStats().activeParticles, 0);
   assert.equal(fw.getDebugStats().activeHalos, 0);
   assert.equal(fw.getDebugStats().peakFlashIntensity, 0);
+});
+
+test('Hybrid Stage-Side CSS3D Live Screen: back-face & distance culling, stage3d vs pip toggle, and clean disposal', async () => {
+  const {
+    computeStageLiveScreenVisibility,
+    createStageLiveCss3dController,
+  } = await import('@/engine/scene/stage_live_css3d');
+
+  // 1. Pure geometric front-face vs back-face & distance culling
+  const screenPos = { x: 12.2, y: 4.4, z: -14.8 };
+  const screenRotY = -0.38;
+
+  // Camera standing in front of stage (center dance plaza facing North)
+  const frontVis = computeStageLiveScreenVisibility({
+    cameraPos: { x: 4, y: 5, z: 4 },
+    screenPos,
+    screenRotY,
+    maxVisibleDistance: 90,
+  });
+  assert.equal(frontVis.isFrontVisible, true, 'Camera in front of stage must see 3D screen');
+
+  // Camera standing BEHIND the 3D LED screen (far North)
+  const backVis = computeStageLiveScreenVisibility({
+    cameraPos: { x: 16, y: 5, z: -26 },
+    screenPos,
+    screenRotY,
+    maxVisibleDistance: 90,
+  });
+  assert.equal(backVis.isFrontVisible, false, 'Camera behind 3D screen must cull video');
+
+  // Camera too far away (> maxVisibleDistance)
+  const farVis = computeStageLiveScreenVisibility({
+    cameraPos: { x: 0, y: 40, z: 120 },
+    screenPos,
+    screenRotY,
+    maxVisibleDistance: 90,
+  });
+  assert.equal(farVis.isFrontVisible, false, 'Camera beyond max distance must cull video');
+
+  // 2. Headless controller lifecycle: stage3d ON -> PiP OFF -> dispose
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+  camera.position.set(4, 6, 4);
+  camera.lookAt(12.2, 4.4, -14.8);
+
+  const cssCtrl = createStageLiveCss3dController({
+    container: null,
+    initialWidth: 1280,
+    initialHeight: 720,
+  });
+  cssCtrl.syncConfig({
+    videoId: 'jfKfPfyJRdk',
+    title: 'Countdown 2027 Live',
+    enabled3d: true,
+    muted: true,
+  });
+  cssCtrl.update(camera, 1.2);
+  assert.equal(cssCtrl.getDebugState().enabled3d, true);
+  assert.equal(cssCtrl.getDebugState().isFrontVisible, true);
+
+  // Move camera behind the screen -> auto-culls
+  camera.position.set(16, 6, -28);
+  cssCtrl.update(camera, 1.5);
+  assert.equal(cssCtrl.getDebugState().isFrontVisible, false);
+
+  // Switch to PiP mode (`enabled3d: false`) -> 3D screen turns off immediately
+  camera.position.set(4, 6, 4);
+  cssCtrl.syncConfig({
+    videoId: 'jfKfPfyJRdk',
+    title: 'Countdown 2027 Live',
+    enabled3d: false,
+    muted: false,
+  });
+  cssCtrl.update(camera, 2.0);
+  assert.equal(cssCtrl.getDebugState().enabled3d, false);
+  assert.equal(cssCtrl.getDebugState().isFrontVisible, false);
+
+  cssCtrl.resize(1920, 1080);
+  cssCtrl.dispose();
+  assert.equal(cssCtrl.getDebugState().hasActiveIframe, false);
 });
 

@@ -29,6 +29,8 @@ export async function ensureNewYearSchema(
       island_youtube_id TEXT NOT NULL DEFAULT '',
       concert_youtube_id TEXT NOT NULL DEFAULT '',
       midnight_youtube_id TEXT NOT NULL DEFAULT '',
+      live_youtube_id TEXT NOT NULL DEFAULT '',
+      live_youtube_title TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL DEFAULT 0
     )
   `);
@@ -45,6 +47,20 @@ export async function ensureNewYearSchema(
     );
   } catch {
     // Column already exists on fresh tables or migrated DBs
+  }
+  try {
+    await safeAlter(
+      `ALTER TABLE ny_festival_control ADD COLUMN live_youtube_id TEXT NOT NULL DEFAULT ''`
+    );
+  } catch {
+    // Column already exists
+  }
+  try {
+    await safeAlter(
+      `ALTER TABLE ny_festival_control ADD COLUMN live_youtube_title TEXT NOT NULL DEFAULT ''`
+    );
+  } catch {
+    // Column already exists
   }
   await client.execute(
     `INSERT OR IGNORE INTO ny_festival_control (id) VALUES (1)`

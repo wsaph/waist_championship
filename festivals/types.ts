@@ -14,6 +14,8 @@ export interface FestivalAdminControlState {
   islandYoutubeId?: string;
   concertYoutubeId?: string;
   midnightYoutubeId?: string;
+  liveYoutubeId?: string;
+  liveYoutubeTitle?: string;
   updatedAt?: number;
 }
 

@@ -20,6 +20,8 @@ export default function NewYearAdminConsole({
   const [control, setControl] = useState<NewYearControlState>(DEFAULT_NEW_YEAR_CONTROL_STATE);
   const [concertInput, setConcertInput] = useState<string>('');
   const [midnightInput, setMidnightInput] = useState<string>('');
+  const [liveUrlInput, setLiveUrlInput] = useState<string>('');
+  const [liveTitleInput, setLiveTitleInput] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
@@ -33,6 +35,8 @@ export default function NewYearAdminConsole({
         setControl(clean);
         setConcertInput(clean.concertYoutubeId || '');
         setMidnightInput(clean.midnightYoutubeId || '');
+        setLiveUrlInput(clean.liveYoutubeId || '');
+        setLiveTitleInput(clean.liveYoutubeTitle || '');
       }
     } catch {
       // ignore transient network error
@@ -50,6 +54,8 @@ export default function NewYearAdminConsole({
         showOverride?: NewYearShowOverrideMode;
         concertYoutubeId?: string;
         midnightYoutubeId?: string;
+        liveYoutubeId?: string;
+        liveYoutubeTitle?: string;
       },
       logLabel: string
     ) => {
@@ -70,6 +76,8 @@ export default function NewYearAdminConsole({
         setControl(saved);
         setConcertInput(saved.concertYoutubeId || '');
         setMidnightInput(saved.midnightYoutubeId || '');
+        setLiveUrlInput(saved.liveYoutubeId || '');
+        setLiveTitleInput(saved.liveYoutubeTitle || '');
         broadcastRealtimeEvent(NY_ADMIN_CONTROL_EVENT, {
           control: saved,
           sentAt: Date.now(),
@@ -235,7 +243,94 @@ export default function NewYearAdminConsole({
         </div>
       </section>
 
-      {/* Card 2: Festival-Specific Concert & Midnight YouTube DJ */}
+      {/* Card 2: YouTube Live Countdown Floating Screen (Stage-Side + PiP) */}
+      <section className="rounded-2xl border border-red-400/45 bg-slate-900/90 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-black text-red-300 flex items-center gap-1.5">
+              <span>📺</span>
+              <span>ฉายวิดีโอ YouTube Live Countdown (จอลอยข้างเวที)</span>
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              วางลิงก์ YouTube Live (เช่น youtube.com/live/...) ฉายสดให้ทุกคนดูพร้อมกันข้างเวที
+            </p>
+          </div>
+          {control.liveYoutubeId ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-red-500/20 border border-red-400/60 px-2.5 py-0.5 text-[10px] font-black text-red-200 shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+              <span>LIVE</span>
+            </span>
+          ) : (
+            <span className="rounded-full bg-slate-800 border border-slate-700 px-2.5 py-0.5 text-[10px] font-bold text-slate-400 shrink-0">
+              ปิดอยู่
+            </span>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <input
+            type="text"
+            maxLength={60}
+            value={liveTitleInput}
+            onChange={(e) => setLiveTitleInput(e.target.value)}
+            placeholder="ชื่อหัวข้อไลฟ์ (ไม่บังคับ เช่น CentralWorld / ICONSIAM Countdown 2027)"
+            className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-red-400 px-3 py-2 text-xs text-white outline-none"
+          />
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={liveUrlInput}
+              onChange={(e) => setLiveUrlInput(e.target.value)}
+              placeholder="วางลิงก์ YouTube Live / watch?v=... / Video ID 11 ตัว..."
+              className="flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-red-400 px-3 py-2 text-xs text-white outline-none"
+            />
+            <button
+              type="button"
+              disabled={busy || !liveUrlInput.trim()}
+              onClick={() =>
+                void sendAdminPatch(
+                  {
+                    liveYoutubeId: liveUrlInput.trim(),
+                    liveYoutubeTitle: liveTitleInput.trim(),
+                  },
+                  `📺 เปิดฉาย YouTube Live Countdown ทั้งเกาะ! (${liveUrlInput.trim()})`
+                )
+              }
+              className="rounded-xl bg-gradient-to-r from-red-500 to-orange-500 hover:brightness-110 text-white font-black px-3.5 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
+            >
+              🔴 ฉายสดเลย
+            </button>
+          </div>
+        </div>
+
+        {control.liveYoutubeId && (
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-red-950/40 border border-red-400/40 px-3 py-2 text-[11px]">
+            <div className="min-w-0">
+              <div className="font-black text-red-200 truncate">
+                🔴 กำลังฉาย: {control.liveYoutubeTitle || 'LIVE COUNTDOWN 2027'}
+              </div>
+              <div className="font-mono text-[10px] text-slate-300">
+                ID: {control.liveYoutubeId}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void sendAdminPatch(
+                  { liveYoutubeId: '' },
+                  '⏹️ ปิดหน้าจอฉาย YouTube Live Countdown แล้ว'
+                )
+              }
+              className="rounded-lg bg-slate-800 hover:bg-rose-600 border border-slate-600 px-2.5 py-1 text-[11px] font-black text-white cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              ⏹️ ปิดจอไลฟ์
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Card 3: Festival-Specific Concert & Midnight YouTube DJ */}
       <section className="rounded-2xl border border-pink-400/35 bg-slate-900/90 p-4 space-y-3.5">
         <div>
           <h2 className="text-sm font-black text-pink-300">🎤 ดีเจเวทีคอนเสิร์ตปีใหม่</h2>
