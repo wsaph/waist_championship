@@ -23,7 +23,11 @@ const {
   NY_LIVE_START_MS,
   NY_MIDNIGHT_MS,
   NY_WISH_MAX_LENGTH,
+  buildLiveEmbedUrl,
+  buildLiveWatchUrl,
   computeNewYearShowState,
+  parseFacebookLiveUrl,
+  parseLiveStreamSource,
   parseYoutubeVideoId,
   pickAvailableCloudSeat,
   sanitizeNewYearControlState,
@@ -298,6 +302,166 @@ test('Turso DB Schema & /api/festivals/new_year GET/POST (wishes + admin_control
   const d3 = await get3.json();
   assert.equal(d3.control.liveYoutubeId, 'jfKfPfyJRdk');
   assert.equal(d3.control.liveYoutubeTitle, 'CentralWorld Countdown 2027');
+  assert.equal(d3.control.liveScreens[0].videoId, 'jfKfPfyJRdk');
+  assert.equal(d3.control.liveScreens[0].title, 'CentralWorld Countdown 2027');
+
+  // Admin sets all 8 independent 4×2 Curved Left-Arc slots (mixed YouTube Live + Facebook Live!)
+  const set8Res = await handlePostNewYear(
+    new Request('http://localhost/api/festivals/new_year', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'admin_control',
+        liveScreens: [
+          { slot: 0, videoId: 'https://www.youtube.com/live/jfKfPfyJRdk', title: 'CentralWorld YT' },
+          { slot: 1, videoId: 'https://youtu.be/3Uo0JAUWijM', title: 'ICONSIAM YT' },
+          { slot: 2, videoId: 'https://www.youtube.com/watch?v=WYqY4xiDvUY', title: 'Asiatique YT' },
+          { slot: 3, videoId: '95s3Y8nVMV4', title: 'Tokyo YT' },
+          {
+            slot: 4,
+            videoId: 'https://www.facebook.com/centralworld/videos/123456789012345/',
+            title: 'CentralWorld FB',
+          },
+          {
+            slot: 5,
+            videoId: 'https://www.facebook.com/watch/live/?v=987654321098',
+            title: 'ICONSIAM FB',
+          },
+          {
+            slot: 6,
+            videoId: 'https://m.facebook.com/asiatique/videos/555666777888/',
+            title: 'Asiatique FB',
+          },
+          { slot: 7, videoId: 'https://www.youtube.com/shorts/dQw4w9WgXcQ', title: 'Bonus YT' },
+        ],
+      }),
+    }),
+    db
+  );
+  assert.equal(set8Res.status, 200);
+  const set8Json = await set8Res.json();
+  assert.equal(set8Json.control.liveScreens.length, 8);
+  assert.equal(set8Json.control.liveScreens[0].provider, 'youtube');
+  assert.equal(set8Json.control.liveScreens[0].videoId, 'jfKfPfyJRdk');
+  assert.equal(set8Json.control.liveScreens[4].provider, 'facebook');
+  assert.equal(
+    set8Json.control.liveScreens[4].videoId,
+    'https://www.facebook.com/centralworld/videos/123456789012345/'
+  );
+  assert.equal(set8Json.control.liveScreens[5].provider, 'facebook');
+  assert.equal(
+    set8Json.control.liveScreens[5].videoId,
+    'https://www.facebook.com/watch/live/?v=987654321098'
+  );
+  assert.equal(set8Json.control.liveScreens[6].provider, 'facebook');
+  assert.equal(
+    set8Json.control.liveScreens[6].videoId,
+    'https://www.facebook.com/asiatique/videos/555666777888/'
+  );
+  assert.equal(set8Json.control.liveScreens[7].videoId, 'dQw4w9WgXcQ');
+  assert.equal(set8Json.control.liveYoutubeId, 'jfKfPfyJRdk');
+
+  // Partial update: stop Slot 5 only -> other 7 slots remain live!
+  const stopSlot5Res = await handlePostNewYear(
+    new Request('http://localhost/api/festivals/new_year', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'admin_control',
+        liveScreens: [{ slot: 5, videoId: '', title: '' }],
+      }),
+    }),
+    db
+  );
+  assert.equal(stopSlot5Res.status, 200);
+  const stopSlot5Json = await stopSlot5Res.json();
+  assert.equal(stopSlot5Json.control.liveScreens[5].videoId, '');
+  assert.equal(stopSlot5Json.control.liveScreens[4].provider, 'facebook');
+  assert.equal(stopSlot5Json.control.liveScreens[7].videoId, 'dQw4w9WgXcQ');
+
+  // Invalid URL in Slot 7 & out-of-range slot 8 both return 400
+  const badSlotRes = await handlePostNewYear(
+    new Request('http://localhost/api/festivals/new_year', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'admin_control',
+        liveScreens: [{ slot: 7, videoId: 'http://evil.example.com/videos/1234567', title: 'Bad' }],
+      }),
+    }),
+    db
+  );
+  assert.equal(badSlotRes.status, 400);
+
+  const outOfRangeRes = await handlePostNewYear(
+    new Request('http://localhost/api/festivals/new_year', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'admin_control',
+        liveScreens: [{ slot: 8, videoId: 'jfKfPfyJRdk', title: 'Overflow' }],
+      }),
+    }),
+    db
+  );
+  assert.equal(outOfRangeRes.status, 400);
+
+  // Subsequent GET confirms Turso persistence of 8-slot YT + FB live_screens_json
+  const get4 = await handleGetNewYear(db);
+  const d4 = await get4.json();
+  assert.equal(d4.control.liveScreens.length, 8);
+  assert.equal(d4.control.liveScreens[0].videoId, 'jfKfPfyJRdk');
+  assert.equal(d4.control.liveScreens[4].provider, 'facebook');
+  assert.equal(d4.control.liveScreens[5].videoId, '');
+  assert.equal(d4.control.liveScreens[7].videoId, 'dQw4w9WgXcQ');
+});
+
+test('Unified Live Stream Parser & Embed Builder (YouTube Live + Public Facebook Live security checks)', () => {
+  // Valid YouTube
+  const yt = parseLiveStreamSource('https://www.youtube.com/live/jfKfPfyJRdk?si=abc');
+  assert.deepEqual(yt, { provider: 'youtube', videoId: 'jfKfPfyJRdk' });
+  assert.ok(
+    buildLiveEmbedUrl({ provider: 'youtube', videoId: 'jfKfPfyJRdk', muted: true }).includes(
+      'https://www.youtube.com/embed/jfKfPfyJRdk'
+    )
+  );
+  assert.equal(
+    buildLiveWatchUrl({ provider: 'youtube', videoId: 'jfKfPfyJRdk' }),
+    'https://www.youtube.com/watch?v=jfKfPfyJRdk'
+  );
+
+  // Valid Facebook Public Live / Video / Watch / Share / fb.watch
+  assert.equal(
+    parseFacebookLiveUrl('https://www.facebook.com/centralworld/videos/1234567890/?mibextid=abc'),
+    'https://www.facebook.com/centralworld/videos/1234567890/'
+  );
+  assert.equal(
+    parseFacebookLiveUrl('https://m.facebook.com/watch/live/?ref=search&v=9876543210'),
+    'https://www.facebook.com/watch/live/?v=9876543210'
+  );
+  assert.equal(
+    parseFacebookLiveUrl('https://fb.watch/xYz_12345/'),
+    'https://fb.watch/xYz_12345/'
+  );
+  assert.equal(
+    parseFacebookLiveUrl('https://www.facebook.com/share/v/1AbCdEfGhI/'),
+    'https://www.facebook.com/share/v/1AbCdEfGhI/'
+  );
+
+  const fbEmbed = buildLiveEmbedUrl({
+    provider: 'facebook',
+    videoId: 'https://www.facebook.com/centralworld/videos/1234567890/',
+    muted: false,
+  });
+  assert.ok(fbEmbed.startsWith('https://www.facebook.com/plugins/video.php?href='));
+  assert.ok(fbEmbed.includes('mute=0'));
+
+  // Reject non-HTTPS, non-Facebook domains, recursive plugin URLs, and credentials
+  assert.equal(parseFacebookLiveUrl('http://www.facebook.com/page/videos/123456789/'), '');
+  assert.equal(parseFacebookLiveUrl('https://evil-facebook.com/page/videos/123456789/'), '');
+  assert.equal(parseFacebookLiveUrl('https://www.facebook.com/plugins/video.php?href=x'), '');
+  assert.equal(parseFacebookLiveUrl('https://user:pass@www.facebook.com/page/videos/123456/'), '');
+  assert.equal(parseLiveStreamSource('javascript:alert(1)'), null);
 });
 
 test('Special Calico Cat firework_rocket action validation & 4-stage 3D FX lifecycle', () => {
@@ -353,14 +517,63 @@ test('Headless Three.js Cloud Platform, Aurora Sky, Fireworks (7 Animals), and F
   const platform = buildCloudPlatform3D('medium');
   platform.boostSwing(0.25);
   const showAct2 = computeNewYearShowState(NY_MIDNIGHT_MS + 8 * 60_000);
-  platform.update(0.016, 4.2, showAct2, {
-    liveYoutubeId: 'jfKfPfyJRdk',
-    liveYoutubeTitle: 'CentralWorld Live Countdown 2027',
-  });
-  assert.ok(
-    platform.group.getObjectByName('ny-live-countdown-screen'),
-    'Expected 3D floating stage-side live screen in Cloud Platform'
+
+  // Standby mode (all 8 slots empty): only Slot 0 is visible
+  platform.update(0.016, 4.0, showAct2, { liveScreens: [] });
+  const screenObjs = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
+    platform.group.getObjectByName(`ny-live-screen-${i}`)
   );
+  for (let i = 0; i < 8; i++) {
+    assert.ok(screenObjs[i], `Expected 3D 4×2 curved-arc live screen slot ${i}`);
+    assert.ok(screenObjs[i].position.x < 0, `Slot ${i} must sit on left curved arc of stage`);
+    const r = Math.hypot(screenObjs[i].position.x, screenObjs[i].position.z);
+    assert.ok(r < 26, `Slot ${i} radius (${r.toFixed(1)}) must stay safely inside 34u cloud deck`);
+  }
+  // Horizontal non-overlap across each 4-column row
+  for (const rowStart of [0, 4]) {
+    for (let c = 0; c < 3; c++) {
+      const chord = screenObjs[rowStart + c].position.distanceTo(
+        screenObjs[rowStart + c + 1].position
+      );
+      assert.ok(
+        chord >= 6.8,
+        `Adjacent screens ${rowStart + c}-${rowStart + c + 1} must not overlap (chord=${chord.toFixed(2)})`
+      );
+    }
+  }
+  // Vertical non-overlap between bottom row (0..3) and top row (4..7)
+  for (let c = 0; c < 4; c++) {
+    const dy = screenObjs[c + 4].position.y - screenObjs[c].position.y;
+    assert.ok(dy >= 4.2, `Column ${c} vertical separation must be >= 4.2u (got ${dy.toFixed(2)})`);
+  }
+  assert.equal(screenObjs[0].visible, true, 'Standby mode shows Slot 0');
+  for (let i = 1; i < 8; i++) {
+    assert.equal(screenObjs[i].visible, false, `Standby mode hides Slot ${i}`);
+  }
+
+  // Active mode (mixed YT + FB across bottom & top rows: Slots 0, 2, 5, 7)
+  platform.update(0.016, 4.2, showAct2, {
+    liveScreens: [
+      { slot: 0, provider: 'youtube', videoId: 'jfKfPfyJRdk', title: 'CentralWorld' },
+      { slot: 2, provider: 'youtube', videoId: 'WYqY4xiDvUY', title: 'Asiatique' },
+      {
+        slot: 5,
+        provider: 'facebook',
+        videoId: 'https://www.facebook.com/centralworld/videos/1234567890/',
+        title: 'FB Top',
+      },
+      { slot: 7, provider: 'youtube', videoId: '95s3Y8nVMV4', title: 'Tokyo Top' },
+    ],
+    activeLiveSlot: 5,
+  });
+  assert.equal(screenObjs[0].visible, true);
+  assert.equal(screenObjs[1].visible, false);
+  assert.equal(screenObjs[2].visible, true);
+  assert.equal(screenObjs[3].visible, false);
+  assert.equal(screenObjs[4].visible, false);
+  assert.equal(screenObjs[5].visible, true);
+  assert.equal(screenObjs[6].visible, false);
+  assert.equal(screenObjs[7].visible, true);
   const seatPos = platform.getSwingSeatWorldPos(2);
   assert.ok(Number.isFinite(seatPos.x) && Number.isFinite(seatPos.y) && Number.isFinite(seatPos.z));
   assert.ok(platform.walkableTargets.length >= 1);
@@ -574,79 +787,161 @@ test('New Year 360° Surround Fireworks, Overhead Zenith, 3D Flash Lights & Doub
   assert.equal(fw.getDebugStats().peakFlashIntensity, 0);
 });
 
-test('Hybrid Stage-Side CSS3D Live Screen: back-face & distance culling, stage3d vs pip toggle, and clean disposal', async () => {
+test('Hybrid 8-Screen 4×2 Curved-Arc CSS3D Pool (YT + FB): all / active_row / single modes, single-channel mute, back-face culling, and disposal', async () => {
   const {
     computeStageLiveScreenVisibility,
     createStageLiveCss3dController,
   } = await import('@/engine/scene/stage_live_css3d');
 
-  // 1. Pure geometric front-face vs back-face & distance culling
-  const screenPos = { x: 12.2, y: 4.4, z: -14.8 };
-  const screenRotY = -0.38;
+  // 1. Pure geometric front-face vs back-face & distance culling for Slot 0 on left arc
+  const screenPos = { x: -11.4, y: 4.6, z: -16.8 };
+  const screenRotY = 0.52;
 
-  // Camera standing in front of stage (center dance plaza facing North)
   const frontVis = computeStageLiveScreenVisibility({
-    cameraPos: { x: 4, y: 5, z: 4 },
+    cameraPos: { x: 0, y: 5, z: 0 },
     screenPos,
     screenRotY,
-    maxVisibleDistance: 90,
+    maxVisibleDistance: 95,
   });
-  assert.equal(frontVis.isFrontVisible, true, 'Camera in front of stage must see 3D screen');
+  assert.equal(frontVis.isFrontVisible, true, 'Camera in central plaza must see curved left-arc screen');
 
-  // Camera standing BEHIND the 3D LED screen (far North)
   const backVis = computeStageLiveScreenVisibility({
-    cameraPos: { x: 16, y: 5, z: -26 },
+    cameraPos: { x: -24, y: 5, z: -30 },
     screenPos,
     screenRotY,
-    maxVisibleDistance: 90,
+    maxVisibleDistance: 95,
   });
   assert.equal(backVis.isFrontVisible, false, 'Camera behind 3D screen must cull video');
 
-  // Camera too far away (> maxVisibleDistance)
   const farVis = computeStageLiveScreenVisibility({
     cameraPos: { x: 0, y: 40, z: 120 },
     screenPos,
     screenRotY,
-    maxVisibleDistance: 90,
+    maxVisibleDistance: 95,
   });
   assert.equal(farVis.isFrontVisible, false, 'Camera beyond max distance must cull video');
 
-  // 2. Headless controller lifecycle: stage3d ON -> PiP OFF -> dispose
+  // 2. Headless 8-screen 4×2 pool lifecycle (mixed YouTube + Facebook Live!)
   const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
-  camera.position.set(4, 6, 4);
-  camera.lookAt(12.2, 4.4, -14.8);
+  camera.position.set(2, 6, 2);
+  camera.lookAt(-17, 6.8, -10);
+
+  const eightScreens = [
+    { slot: 0, provider: 'youtube', videoId: 'jfKfPfyJRdk', title: 'CentralWorld YT' },
+    { slot: 1, provider: 'youtube', videoId: '3Uo0JAUWijM', title: 'ICONSIAM YT' },
+    { slot: 2, provider: 'youtube', videoId: 'WYqY4xiDvUY', title: 'Asiatique YT' },
+    { slot: 3, provider: 'youtube', videoId: '95s3Y8nVMV4', title: 'Tokyo YT' },
+    {
+      slot: 4,
+      provider: 'facebook',
+      videoId: 'https://www.facebook.com/centralworld/videos/1234567890/',
+      title: 'CentralWorld FB',
+    },
+    {
+      slot: 5,
+      provider: 'facebook',
+      videoId: 'https://www.facebook.com/watch/live/?v=9876543210',
+      title: 'ICONSIAM FB',
+    },
+    { slot: 6, provider: 'youtube', videoId: 'dQw4w9WgXcQ', title: 'Seoul YT' },
+    { slot: 7, provider: 'youtube', videoId: '5qap5aO4i9A', title: 'Sydney YT' },
+  ];
 
   const cssCtrl = createStageLiveCss3dController({
     container: null,
     initialWidth: 1280,
     initialHeight: 720,
   });
+
+  // Mode A: 'all' (all 8 live simultaneously, activeSlot=5 Facebook unmuted, other 7 muted!)
   cssCtrl.syncConfig({
-    videoId: 'jfKfPfyJRdk',
-    title: 'Countdown 2027 Live',
+    screens: eightScreens,
+    activeSlot: 5,
     enabled3d: true,
-    muted: true,
+    muted: false,
+    streamMode: 'all',
   });
   cssCtrl.update(camera, 1.2);
-  assert.equal(cssCtrl.getDebugState().enabled3d, true);
-  assert.equal(cssCtrl.getDebugState().isFrontVisible, true);
+  const allState = cssCtrl.getDebugState();
+  assert.equal(allState.enabled3d, true);
+  assert.equal(allState.activeScreenCount, 8);
+  assert.equal(allState.activeSlot, 5);
+  assert.equal(allState.activeRow, 1);
+  assert.equal(allState.provider, 'facebook');
+  assert.equal(allState.streamMode, 'all');
+  assert.equal(allState.slots.length, 8);
+  assert.equal(allState.slots.every((s) => s.isWantedIframe), true, 'All mode mounts all 8 slots');
+  assert.equal(allState.slots.every((s) => s.isFrontVisible), true, 'Central plaza sees all 8 4×2 screens');
+  for (let i = 0; i < 8; i++) {
+    assert.equal(
+      allState.slots[i].isMuted,
+      i !== 5,
+      `Strict single-channel audio: only slot 5 unmuted (slot ${i})`
+    );
+  }
 
-  // Move camera behind the screen -> auto-culls
-  camera.position.set(16, 6, -28);
+  // Mode B: 'active_row' (activeSlot=5 in Row 1 -> ONLY slots 4..7 wanted; slots 0..3 off!)
+  cssCtrl.syncConfig({
+    screens: eightScreens,
+    activeSlot: 5,
+    enabled3d: true,
+    muted: false,
+    streamMode: 'active_row',
+  });
+  cssCtrl.update(camera, 1.3);
+  const row1State = cssCtrl.getDebugState();
+  assert.equal(row1State.streamMode, 'active_row');
+  assert.equal(row1State.activeRow, 1);
+  for (let i = 0; i < 4; i++) assert.equal(row1State.slots[i].isWantedIframe, false);
+  for (let i = 4; i < 8; i++) assert.equal(row1State.slots[i].isWantedIframe, true);
+
+  // Switch activeSlot=1 (Row 0) in 'active_row' -> ONLY slots 0..3 wanted; slots 4..7 off!
+  cssCtrl.syncConfig({
+    screens: eightScreens,
+    activeSlot: 1,
+    enabled3d: true,
+    muted: false,
+    streamMode: 'active_row',
+  });
+  cssCtrl.update(camera, 1.4);
+  const row0State = cssCtrl.getDebugState();
+  assert.equal(row0State.activeRow, 0);
+  for (let i = 0; i < 4; i++) assert.equal(row0State.slots[i].isWantedIframe, true);
+  for (let i = 4; i < 8; i++) assert.equal(row0State.slots[i].isWantedIframe, false);
+
+  // Mode C: 'single' (Eco 1-screen mode -> ONLY activeSlot=1 wanted!)
+  cssCtrl.syncConfig({
+    screens: eightScreens,
+    activeSlot: 1,
+    enabled3d: true,
+    muted: false,
+    streamMode: 'single',
+  });
   cssCtrl.update(camera, 1.5);
+  const singleState = cssCtrl.getDebugState();
+  assert.equal(singleState.singleStreamEcoMode, true);
+  for (let i = 0; i < 8; i++) {
+    assert.equal(singleState.slots[i].isWantedIframe, i === 1);
+  }
+
+  // Move camera behind the West-NW rim -> active Slot 1 back-face culls cleanly
+  camera.position.set(-34, 6, -24);
+  cssCtrl.update(camera, 1.6);
   assert.equal(cssCtrl.getDebugState().isFrontVisible, false);
 
-  // Switch to PiP mode (`enabled3d: false`) -> 3D screen turns off immediately
-  camera.position.set(4, 6, 4);
+  // Switch to PiP mode (`enabled3d: false`) -> all 8 3D streams turn off immediately
+  camera.position.set(2, 6, 2);
   cssCtrl.syncConfig({
-    videoId: 'jfKfPfyJRdk',
-    title: 'Countdown 2027 Live',
+    screens: eightScreens,
+    activeSlot: 1,
     enabled3d: false,
     muted: false,
+    streamMode: 'all',
   });
   cssCtrl.update(camera, 2.0);
-  assert.equal(cssCtrl.getDebugState().enabled3d, false);
-  assert.equal(cssCtrl.getDebugState().isFrontVisible, false);
+  const pipState = cssCtrl.getDebugState();
+  assert.equal(pipState.enabled3d, false);
+  assert.equal(pipState.slots.every((s) => !s.isWantedIframe && !s.isFrontVisible), true);
 
   cssCtrl.resize(1920, 1080);
   cssCtrl.dispose();

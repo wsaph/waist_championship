@@ -2,14 +2,76 @@ import type { Client } from '@libsql/client';
 import { turso } from '@/lib/turso_client';
 import {
   DEFAULT_NEW_YEAR_CONTROL_STATE,
+  FACEBOOK_ALLOWED_LIVE_HOSTS,
   NEW_YEAR_FESTIVAL_ID,
+  NEW_YEAR_LIVE_SCREEN_COUNT,
+  createEmptyLiveScreens,
   mapRowToNewYearWish,
+  parseFacebookLiveUrl,
+  parseLiveStreamSource,
   parseYoutubeVideoId,
+  sanitizeLiveScreenTitle,
   sanitizeNewYearControlState,
   sanitizeNewYearWishPayload,
   type NewYearControlState,
+  type NewYearLiveScreenSlot,
+  type NewYearLiveScreenSlotIndex,
   type NewYearWishItem,
 } from './catalog';
+
+/**
+ * SSRF-safe resolver for Facebook short/share links (`fb.watch/...`, `facebook.com/share/v/...`).
+ * Follows at most 3 redirects strictly within `FACEBOOK_ALLOWED_LIVE_HOSTS` over HTTPS.
+ */
+async function resolveFacebookShareUrl(rawUrl: string): Promise<string> {
+  const canonical = parseFacebookLiveUrl(rawUrl);
+  if (!canonical) return '';
+
+  let parsed: URL;
+  try {
+    parsed = new URL(canonical);
+  } catch {
+    return canonical;
+  }
+  const needsResolve =
+    parsed.hostname.toLowerCase() === 'fb.watch' ||
+    /\/share\/[vr]\//i.test(parsed.pathname);
+  if (!needsResolve) return canonical;
+
+  let currentUrl = canonical;
+  for (let hop = 0; hop < 3; hop++) {
+    try {
+      const res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(2500),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; WaistArenaBot/1.0)',
+          Accept: 'text/html',
+        },
+      });
+      if (res.status < 300 || res.status >= 400) break;
+      const loc = res.headers.get('location');
+      if (!loc) break;
+      const nextUrl = new URL(loc, currentUrl);
+      if (
+        nextUrl.protocol !== 'https:' ||
+        !FACEBOOK_ALLOWED_LIVE_HOSTS.has(nextUrl.hostname.toLowerCase()) ||
+        nextUrl.pathname.toLowerCase().startsWith('/login')
+      ) {
+        break;
+      }
+      currentUrl = nextUrl.toString();
+      const validated = parseFacebookLiveUrl(currentUrl);
+      if (validated && !/\/share\/[vr]\//i.test(nextUrl.pathname) && nextUrl.hostname !== 'fb.watch') {
+        return validated;
+      }
+    } catch {
+      break;
+    }
+  }
+  return parseFacebookLiveUrl(currentUrl) || canonical;
+}
 import { ensureNewYearSchema } from './schema';
 
 export { ensureNewYearSchema };
@@ -33,13 +95,27 @@ export async function readNewYearControlState(
 ): Promise<NewYearControlState> {
   await ensureReady(db);
   const res = await db.execute(
-    `SELECT world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, live_youtube_id, live_youtube_title, updated_at
+    `SELECT world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, live_youtube_id, live_youtube_title, live_screens_json, updated_at
      FROM ny_festival_control WHERE id = 1 LIMIT 1`
   );
   if (res.rows.length === 0) {
-    return { ...DEFAULT_NEW_YEAR_CONTROL_STATE };
+    return {
+      ...DEFAULT_NEW_YEAR_CONTROL_STATE,
+      liveScreens: createEmptyLiveScreens(),
+    };
   }
   const r = res.rows[0];
+  let parsedLiveScreens: unknown = undefined;
+  if (typeof r.live_screens_json === 'string' && r.live_screens_json.trim()) {
+    try {
+      const jsonVal = JSON.parse(r.live_screens_json);
+      if (Array.isArray(jsonVal) && jsonVal.length > 0) {
+        parsedLiveScreens = jsonVal;
+      }
+    } catch {
+      parsedLiveScreens = undefined;
+    }
+  }
   return sanitizeNewYearControlState({
     worldOverride: r.world_override,
     showOverride: r.show_override,
@@ -49,6 +125,7 @@ export async function readNewYearControlState(
     midnightYoutubeId: r.midnight_youtube_id,
     liveYoutubeId: r.live_youtube_id,
     liveYoutubeTitle: r.live_youtube_title,
+    liveScreens: parsedLiveScreens,
     updatedAt: r.updated_at,
   });
 }
@@ -59,11 +136,12 @@ export async function writeNewYearControlState(
 ): Promise<NewYearControlState> {
   await ensureReady(db);
   const clean = sanitizeNewYearControlState(next);
+  const liveScreensJson = JSON.stringify(clean.liveScreens);
   await db.execute({
     sql: `
       INSERT INTO ny_festival_control (
-        id, world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, live_youtube_id, live_youtube_title, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, world_override, show_override, show_override_anchor_ms, island_youtube_id, concert_youtube_id, midnight_youtube_id, live_youtube_id, live_youtube_title, live_screens_json, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         world_override = excluded.world_override,
         show_override = excluded.show_override,
@@ -73,6 +151,7 @@ export async function writeNewYearControlState(
         midnight_youtube_id = excluded.midnight_youtube_id,
         live_youtube_id = excluded.live_youtube_id,
         live_youtube_title = excluded.live_youtube_title,
+        live_screens_json = excluded.live_screens_json,
         updated_at = excluded.updated_at
     `,
     args: [
@@ -84,6 +163,7 @@ export async function writeNewYearControlState(
       clean.midnightYoutubeId,
       clean.liveYoutubeId,
       clean.liveYoutubeTitle,
+      liveScreensJson,
       clean.updatedAt,
     ],
   });
@@ -277,31 +357,106 @@ export async function handlePostNewYear(
         }
       }
 
-      let nextLiveYoutubeId = current.liveYoutubeId;
-      if ('liveYoutubeId' in obj) {
-        const rawLiveYt = String(obj.liveYoutubeId ?? '').trim();
-        if (!rawLiveYt) {
-          nextLiveYoutubeId = '';
-        } else {
-          const parsedLive = parseYoutubeVideoId(rawLiveYt);
-          if (!parsedLive) {
+      const nextLiveScreens: NewYearLiveScreenSlot[] = current.liveScreens.map((s) => ({ ...s }));
+
+      if ('liveScreens' in obj) {
+        if (!Array.isArray(obj.liveScreens)) {
+          return Response.json(
+            { ok: false, error: 'รูปแบบรายการจอไลฟ์ไม่ถูกต้อง' },
+            { status: 400 }
+          );
+        }
+        for (const rawEntry of obj.liveScreens) {
+          if (!rawEntry || typeof rawEntry !== 'object') continue;
+          const entry = rawEntry as Record<string, unknown>;
+          const slotNum = Number(entry.slot);
+          if (
+            !Number.isInteger(slotNum) ||
+            slotNum < 0 ||
+            slotNum >= NEW_YEAR_LIVE_SCREEN_COUNT
+          ) {
             return Response.json(
-              { ok: false, error: 'ลิงก์หรือ YouTube Live ID ไม่ถูกต้อง (รองรับ youtube.com/live/..., watch?v=..., youtu.be/...)' },
+              { ok: false, error: 'หมายเลขจอไลฟ์ต้องเป็น 0–7 เท่านั้น' },
               { status: 400 }
             );
           }
-          nextLiveYoutubeId = parsedLive;
+          const slotIdx = slotNum as NewYearLiveScreenSlotIndex;
+          const rawVid = String(entry.videoId ?? '').trim();
+          const cleanTitle = sanitizeLiveScreenTitle(entry.title);
+          if (!rawVid) {
+            nextLiveScreens[slotIdx] = {
+              slot: slotIdx,
+              provider: 'youtube',
+              videoId: '',
+              title: '',
+            };
+          } else {
+            const parsed = parseLiveStreamSource(rawVid);
+            if (!parsed) {
+              return Response.json(
+                {
+                  ok: false,
+                  error: `จอที่ ${slotIdx + 1}: ลิงก์ไม่ถูกต้อง (รองรับ YouTube Live และ Facebook Live สาธารณะแบบ https:// เท่านั้น)`,
+                },
+                { status: 400 }
+              );
+            }
+            const finalVideoId =
+              parsed.provider === 'facebook'
+                ? await resolveFacebookShareUrl(parsed.videoId)
+                : parsed.videoId;
+            nextLiveScreens[slotIdx] = {
+              slot: slotIdx,
+              provider: parsed.provider,
+              videoId: finalVideoId || parsed.videoId,
+              title: cleanTitle,
+            };
+          }
         }
+      } else if ('liveYoutubeId' in obj || 'liveYoutubeTitle' in obj) {
+        // Legacy single-screen patch: updates Slot 0 (จอ 1 ล่าง · ซ้ายติดเวที)
+        let slot0VideoId = nextLiveScreens[0].videoId;
+        let slot0Provider = nextLiveScreens[0].provider;
+        if ('liveYoutubeId' in obj) {
+          const rawLiveYt = String(obj.liveYoutubeId ?? '').trim();
+          if (!rawLiveYt) {
+            slot0VideoId = '';
+            slot0Provider = 'youtube';
+          } else {
+            const parsedLive = parseLiveStreamSource(rawLiveYt);
+            if (!parsedLive) {
+              return Response.json(
+                {
+                  ok: false,
+                  error:
+                    'ลิงก์หรือ YouTube/Facebook Live ไม่ถูกต้อง (รองรับ youtube.com/live/..., watch?v=..., youtu.be/..., facebook.com/.../videos/...)',
+                },
+                { status: 400 }
+              );
+            }
+            slot0Provider = parsedLive.provider;
+            slot0VideoId =
+              parsedLive.provider === 'facebook'
+                ? await resolveFacebookShareUrl(parsedLive.videoId)
+                : parsedLive.videoId;
+          }
+        }
+        const slot0Title =
+          'liveYoutubeTitle' in obj
+            ? sanitizeLiveScreenTitle(obj.liveYoutubeTitle)
+            : nextLiveScreens[0].title;
+        nextLiveScreens[0] = {
+          slot: 0,
+          provider: slot0VideoId ? slot0Provider : 'youtube',
+          videoId: slot0VideoId,
+          title: slot0VideoId ? slot0Title : '',
+        };
       }
 
-      let nextLiveYoutubeTitle = current.liveYoutubeTitle;
-      if ('liveYoutubeTitle' in obj) {
-        nextLiveYoutubeTitle = String(obj.liveYoutubeTitle ?? '')
-          .replace(/[<>]/g, '')
-          .trim()
-          .slice(0, 60);
-      }
-
+      const firstActiveYt = nextLiveScreens.find(
+        (s) => s.videoId.length > 0 && s.provider === 'youtube'
+      );
+      const firstActiveAny = nextLiveScreens.find((s) => s.videoId.length > 0);
       const saved = await writeNewYearControlState(
         {
           worldOverride: nextWorld,
@@ -310,8 +465,9 @@ export async function handlePostNewYear(
           islandYoutubeId: nextIslandYoutubeId,
           concertYoutubeId: nextYoutubeId,
           midnightYoutubeId: nextMidnightYoutubeId,
-          liveYoutubeId: nextLiveYoutubeId,
-          liveYoutubeTitle: nextLiveYoutubeTitle,
+          liveYoutubeId: firstActiveYt ? firstActiveYt.videoId : '',
+          liveYoutubeTitle: (firstActiveYt ?? firstActiveAny)?.title ?? '',
+          liveScreens: nextLiveScreens,
           updatedAt: now,
         },
         db

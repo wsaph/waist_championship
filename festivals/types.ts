@@ -7,6 +7,15 @@ export type FestivalPhase = 'upcoming' | 'live' | 'encore' | 'ended';
 export type ActiveFestivalPhase = 'live' | 'encore';
 export type FestivalWorldOverrideMode = 'auto' | 'force_on' | 'force_off';
 
+export type FestivalLiveStreamProvider = 'youtube' | 'facebook';
+
+export interface FestivalLiveScreenSlot {
+  slot: number;
+  provider?: FestivalLiveStreamProvider;
+  videoId: string;
+  title: string;
+}
+
 export interface FestivalAdminControlState {
   worldOverride: FestivalWorldOverrideMode;
   showOverride?: string;
@@ -16,6 +25,7 @@ export interface FestivalAdminControlState {
   midnightYoutubeId?: string;
   liveYoutubeId?: string;
   liveYoutubeTitle?: string;
+  liveScreens?: FestivalLiveScreenSlot[];
   updatedAt?: number;
 }
 

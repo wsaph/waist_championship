@@ -184,6 +184,7 @@ import {
   createStageLiveCss3dController,
   type StageLiveCss3dConfig,
   type StageLiveCss3dController,
+  type StageLiveStreamMode,
 } from '@/engine/scene/stage_live_css3d';
 import {
   YoutubeLivePip,
@@ -888,8 +889,11 @@ export default function Arena3DPage() {
   const stageLiveCss3dCtrlRef = useRef<StageLiveCss3dController | null>(null);
   const [liveDisplayMode, setLiveDisplayMode] = useState<YoutubeLiveDisplayMode>('stage3d');
   const [liveMuted, setLiveMuted] = useState<boolean>(true);
+  const [activeLiveSlot, setActiveLiveSlot] = useState<number>(0);
+  const [liveStreamModeOverride, setLiveStreamModeOverride] =
+    useState<StageLiveStreamMode | null>(null);
   const liveResumeBgmTrackRef = useRef<BgmTrack | null>(null);
-  const lastLiveVideoIdRef = useRef<string>('');
+  const lastLiveScreensSigRef = useRef<string>('');
   const lastLiveTapNonceRef = useRef<number>(0);
   const headerRef = useRef<HTMLElement | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
@@ -1877,9 +1881,25 @@ export default function Arena3DPage() {
   const festivalSkyGazeRef = useRef<boolean>(false);
   festivalSkyGazeRef.current = festival.isSkyGaze;
 
-  // Hybrid Stage-Side 3D CSS3DRenderer + Floating Corner PiP YouTube Live Countdown
-  const liveVideoId = festival.globalLiveYoutube.videoId;
-  const liveVideoTitle = festival.globalLiveYoutube.title;
+  // Hybrid 8-Screen 2-Row (4×2) Curved Left-Arc 3D CSS3DRenderer + Floating Corner PiP Live Countdown (YT + FB)
+  const liveScreens = festival.globalLiveScreens;
+  const hasAnyLiveScreen = liveScreens.length > 0;
+  const effectiveActiveLiveSlot = liveScreens.some((s) => s.slot === activeLiveSlot)
+    ? activeLiveSlot
+    : (liveScreens[0]?.slot ?? 0);
+  const liveHasBothRows =
+    liveScreens.some((s) => s.slot < 4) && liveScreens.some((s) => s.slot >= 4);
+  const defaultLiveStreamMode: StageLiveStreamMode =
+    qualityMode === 'lite'
+      ? 'single'
+      : qualityMode === 'medium' && liveScreens.length > 4
+        ? 'active_row'
+        : 'all';
+  const liveStreamMode: StageLiveStreamMode = liveStreamModeOverride ?? defaultLiveStreamMode;
+  const liveScreensSig = liveScreens
+    .map((s) => `${s.slot}:${s.provider ?? 'youtube'}:${s.videoId}`)
+    .join('|');
+
   const canUseStage3dLive = Boolean(
     festival.definition?.id === 'new_year' &&
       festival.isWorldActive &&
@@ -1888,17 +1908,29 @@ export default function Arena3DPage() {
   const effectiveLiveMode: YoutubeLiveDisplayMode =
     liveDisplayMode === 'stage3d' && !canUseStage3dLive ? 'pip' : liveDisplayMode;
   const liveCss3dConfigRef = useRef<StageLiveCss3dConfig>({
-    videoId: '',
-    title: '',
+    screens: [],
+    activeSlot: 0,
     enabled3d: false,
     muted: true,
+    streamMode: 'all',
   });
   liveCss3dConfigRef.current = {
-    videoId: liveVideoId,
-    title: liveVideoTitle,
-    enabled3d: Boolean(liveVideoId && canUseStage3dLive && effectiveLiveMode === 'stage3d'),
+    screens: liveScreens,
+    activeSlot: effectiveActiveLiveSlot,
+    enabled3d: Boolean(hasAnyLiveScreen && canUseStage3dLive && effectiveLiveMode === 'stage3d'),
     muted: liveMuted,
+    streamMode: liveStreamMode,
   };
+
+  const handleCycleLiveStreamMode = useCallback(() => {
+    setLiveStreamModeOverride((prev) => {
+      const cur = prev ?? defaultLiveStreamMode;
+      if (liveHasBothRows) {
+        return cur === 'all' ? 'active_row' : cur === 'active_row' ? 'single' : 'all';
+      }
+      return cur === 'all' ? 'single' : 'all';
+    });
+  }, [defaultLiveStreamMode, liveHasBothRows]);
 
   const restoreBgmAfterLive = useCallback(() => {
     const saved = liveResumeBgmTrackRef.current;
@@ -1934,44 +1966,103 @@ export default function Arena3DPage() {
     [restoreBgmAfterLive]
   );
 
-  // Sync live video change -> default to 3D Stage Screen on Cloud Platform (or PiP on Normal Island)
+  // Sync live screen list changes (start / stop broadcast) & auto-fallback active slot
   useEffect(() => {
-    if (liveVideoId && liveVideoId !== lastLiveVideoIdRef.current) {
-      lastLiveVideoIdRef.current = liveVideoId;
+    const prevSig = lastLiveScreensSigRef.current;
+    if (liveScreensSig === prevSig) return;
+    lastLiveScreensSigRef.current = liveScreensSig;
+
+    if (hasAnyLiveScreen && !prevSig) {
+      // Fresh broadcast started -> show 3D screens (or PiP on Normal Island), start muted
       setLiveDisplayMode('stage3d');
       setLiveMuted(true);
+      setActiveLiveSlot(liveScreens[0].slot);
       restoreBgmAfterLive();
-    } else if (!liveVideoId && lastLiveVideoIdRef.current) {
-      lastLiveVideoIdRef.current = '';
+    } else if (!hasAnyLiveScreen && prevSig) {
+      // All screens stopped -> mute & restore BGM cleanly
       setLiveMuted(true);
       restoreBgmAfterLive();
+    } else if (hasAnyLiveScreen && !liveScreens.some((s) => s.slot === activeLiveSlot)) {
+      // Current selected slot was closed -> fall back to first remaining active slot
+      setActiveLiveSlot(liveScreens[0].slot);
     }
-  }, [liveVideoId, restoreBgmAfterLive]);
+  }, [liveScreensSig, hasAnyLiveScreen, liveScreens, activeLiveSlot, restoreBgmAfterLive]);
 
-  // Clicking the 3D floating stage screen or pressing "พกจอไลฟ์ติดมุมจอ" toggles Stage 3D <-> PiP!
+  // Keep 3D golden rim highlight synced with player's active live slot
+  useEffect(() => {
+    if (!canUseStage3dLive) return;
+    festival.sendSceneCommand('set_active_live_slot', { slot: effectiveActiveLiveSlot });
+  }, [canUseStage3dLive, effectiveActiveLiveSlot, festival.sendSceneCommand]);
+
+  // Clicking one of the 4 3D screens:
+  // - New slot -> switch active channel (golden frame + audio target)
+  // - Same already-selected slot -> pop into Corner PiP / Theater / back to 3D!
   const liveScreenTapNonce = Number(
     (festival.sceneUiState as { liveScreenTapNonce?: number })?.liveScreenTapNonce ?? 0
+  );
+  const lastTappedLiveSlot = Number(
+    (festival.sceneUiState as { lastTappedLiveSlot?: number })?.lastTappedLiveSlot ?? 0
+  );
+  const liveScreenTapAction = String(
+    (festival.sceneUiState as { liveScreenTapAction?: string })?.liveScreenTapAction ??
+      'select_or_toggle'
   );
   useEffect(() => {
     if (liveScreenTapNonce > lastLiveTapNonceRef.current) {
       lastLiveTapNonceRef.current = liveScreenTapNonce;
-      if (liveVideoId) {
+      if (!hasAnyLiveScreen) return;
+      const tappedIsActive = liveScreens.some((s) => s.slot === lastTappedLiveSlot);
+      if (liveScreenTapAction === 'force_pip') {
+        if (tappedIsActive) {
+          setActiveLiveSlot(lastTappedLiveSlot);
+        }
+        setLiveDisplayMode((prev) => (prev === 'pip' ? 'theater' : 'pip'));
+        return;
+      }
+      if (tappedIsActive && lastTappedLiveSlot !== effectiveActiveLiveSlot) {
+        setActiveLiveSlot(lastTappedLiveSlot);
+        setLiveDisplayMode((prev) => (prev === 'minimized' ? 'stage3d' : prev));
+      } else {
         setLiveDisplayMode((prev) =>
-          prev === 'stage3d' ? 'pip' : prev === 'pip' ? 'theater' : prev === 'minimized' ? 'stage3d' : 'stage3d'
+          prev === 'stage3d'
+            ? 'pip'
+            : prev === 'pip'
+              ? 'theater'
+              : prev === 'minimized'
+                ? 'stage3d'
+                : 'stage3d'
         );
       }
     }
-  }, [liveScreenTapNonce, liveVideoId]);
+  }, [
+    liveScreenTapNonce,
+    lastTappedLiveSlot,
+    liveScreenTapAction,
+    hasAnyLiveScreen,
+    liveScreens,
+    effectiveActiveLiveSlot,
+  ]);
 
-  // Push config into the pure TS CSS3DRenderer stage controller
+  // Push multi-screen config into the pure TS CSS3DRenderer stage controller
   useEffect(() => {
     stageLiveCss3dCtrlRef.current?.syncConfig({
-      videoId: liveVideoId,
-      title: liveVideoTitle,
-      enabled3d: Boolean(liveVideoId && canUseStage3dLive && effectiveLiveMode === 'stage3d'),
+      screens: liveScreens,
+      activeSlot: effectiveActiveLiveSlot,
+      enabled3d: Boolean(
+        hasAnyLiveScreen && canUseStage3dLive && effectiveLiveMode === 'stage3d'
+      ),
       muted: liveMuted,
+      streamMode: liveStreamMode,
     });
-  }, [liveVideoId, liveVideoTitle, canUseStage3dLive, effectiveLiveMode, liveMuted]);
+  }, [
+    liveScreens,
+    effectiveActiveLiveSlot,
+    hasAnyLiveScreen,
+    canUseStage3dLive,
+    effectiveLiveMode,
+    liveMuted,
+    liveStreamMode,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -15398,11 +15489,14 @@ export default function Arena3DPage() {
       />
 
       <YoutubeLivePip
-        videoId={liveVideoId}
-        title={liveVideoTitle}
+        screens={liveScreens}
+        activeSlot={effectiveActiveLiveSlot}
+        onSelectSlot={(slot) => setActiveLiveSlot(slot)}
         canUseStage3d={canUseStage3dLive}
         mode={effectiveLiveMode}
         muted={liveMuted}
+        streamMode={liveStreamMode}
+        onCycleStreamMode={handleCycleLiveStreamMode}
         onModeChange={handleLiveModeChange}
         onToggleMute={handleToggleLiveMute}
       />

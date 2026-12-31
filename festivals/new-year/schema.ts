@@ -31,6 +31,7 @@ export async function ensureNewYearSchema(
       midnight_youtube_id TEXT NOT NULL DEFAULT '',
       live_youtube_id TEXT NOT NULL DEFAULT '',
       live_youtube_title TEXT NOT NULL DEFAULT '',
+      live_screens_json TEXT NOT NULL DEFAULT '[]',
       updated_at INTEGER NOT NULL DEFAULT 0
     )
   `);
@@ -58,6 +59,13 @@ export async function ensureNewYearSchema(
   try {
     await safeAlter(
       `ALTER TABLE ny_festival_control ADD COLUMN live_youtube_title TEXT NOT NULL DEFAULT ''`
+    );
+  } catch {
+    // Column already exists
+  }
+  try {
+    await safeAlter(
+      `ALTER TABLE ny_festival_control ADD COLUMN live_screens_json TEXT NOT NULL DEFAULT '[]'`
     );
   } catch {
     // Column already exists

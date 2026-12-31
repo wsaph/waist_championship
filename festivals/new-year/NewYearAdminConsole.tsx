@@ -3,13 +3,30 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { FestivalAdminConsoleProps, FestivalWorldOverrideMode } from '../types';
 import {
+  CLOUD_LIVE_SCREEN_SLOTS,
   DEFAULT_NEW_YEAR_CONTROL_STATE,
   NEW_YEAR_API_BASE,
   NY_ADMIN_CONTROL_EVENT,
+  createEmptyLiveScreens,
+  parseLiveStreamSource,
   sanitizeNewYearControlState,
+  type CloudLiveScreenPlacement,
   type NewYearControlState,
+  type NewYearLiveScreenSlot,
+  type NewYearLiveScreenSlotIndex,
   type NewYearShowOverrideMode,
 } from './catalog';
+
+const LIVE_SLOT_PLACEHOLDERS: readonly string[] = [
+  'เช่น CentralWorld Countdown 2027',
+  'เช่น ICONSIAM Countdown 2027',
+  'เช่น Asiatique / One Bangkok Live',
+  'เช่น Pattaya / Chiang Mai Live',
+  'เช่น Facebook Live เวที 5',
+  'เช่น Tokyo / Shibuya Live',
+  'เช่น Seoul / Taipei 101 Live',
+  'เช่น Sydney / Times Square Live',
+];
 
 export default function NewYearAdminConsole({
   broadcastRealtimeEvent,
@@ -20,8 +37,9 @@ export default function NewYearAdminConsole({
   const [control, setControl] = useState<NewYearControlState>(DEFAULT_NEW_YEAR_CONTROL_STATE);
   const [concertInput, setConcertInput] = useState<string>('');
   const [midnightInput, setMidnightInput] = useState<string>('');
-  const [liveUrlInput, setLiveUrlInput] = useState<string>('');
-  const [liveTitleInput, setLiveTitleInput] = useState<string>('');
+  const [liveDrafts, setLiveDrafts] = useState<NewYearLiveScreenSlot[]>(() =>
+    createEmptyLiveScreens()
+  );
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
@@ -35,8 +53,7 @@ export default function NewYearAdminConsole({
         setControl(clean);
         setConcertInput(clean.concertYoutubeId || '');
         setMidnightInput(clean.midnightYoutubeId || '');
-        setLiveUrlInput(clean.liveYoutubeId || '');
-        setLiveTitleInput(clean.liveYoutubeTitle || '');
+        setLiveDrafts(clean.liveScreens.map((s) => ({ ...s })));
       }
     } catch {
       // ignore transient network error
@@ -54,10 +71,14 @@ export default function NewYearAdminConsole({
         showOverride?: NewYearShowOverrideMode;
         concertYoutubeId?: string;
         midnightYoutubeId?: string;
-        liveYoutubeId?: string;
-        liveYoutubeTitle?: string;
+        liveScreens?: Array<{
+          slot: NewYearLiveScreenSlotIndex;
+          videoId: string;
+          title: string;
+        }>;
       },
-      logLabel: string
+      logLabel: string,
+      syncDraftSlots?: readonly NewYearLiveScreenSlotIndex[] | 'all'
     ) => {
       setBusy(true);
       setErrorMsg('');
@@ -76,8 +97,14 @@ export default function NewYearAdminConsole({
         setControl(saved);
         setConcertInput(saved.concertYoutubeId || '');
         setMidnightInput(saved.midnightYoutubeId || '');
-        setLiveUrlInput(saved.liveYoutubeId || '');
-        setLiveTitleInput(saved.liveYoutubeTitle || '');
+        if (syncDraftSlots === 'all') {
+          setLiveDrafts(saved.liveScreens.map((s) => ({ ...s })));
+        } else if (Array.isArray(syncDraftSlots) && syncDraftSlots.length > 0) {
+          const slotSet = new Set<number>(syncDraftSlots);
+          setLiveDrafts((prev) =>
+            prev.map((d) => (slotSet.has(d.slot) ? { ...saved.liveScreens[d.slot] } : d))
+          );
+        }
         broadcastRealtimeEvent(NY_ADMIN_CONTROL_EVENT, {
           control: saved,
           sentAt: Date.now(),
@@ -93,6 +120,17 @@ export default function NewYearAdminConsole({
     },
     [broadcastRealtimeEvent, onLogSystem]
   );
+
+  const updateLiveDraft = useCallback(
+    (slot: NewYearLiveScreenSlotIndex, field: 'videoId' | 'title', value: string) => {
+      setLiveDrafts((prev) =>
+        prev.map((item) => (item.slot === slot ? { ...item, [field]: value } : item))
+      );
+    },
+    []
+  );
+
+  const activeLiveCount = control.liveScreens.filter((s) => s.videoId.length > 0).length;
 
   return (
     <div className="space-y-4">
@@ -243,22 +281,22 @@ export default function NewYearAdminConsole({
         </div>
       </section>
 
-      {/* Card 2: YouTube Live Countdown Floating Screen (Stage-Side + PiP) */}
+      {/* Card 2: 8-Screen 2-Row Curved Left-Arc Live Countdown Manager (YouTube + Facebook) */}
       <section className="rounded-2xl border border-red-400/45 bg-slate-900/90 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-black text-red-300 flex items-center gap-1.5">
               <span>📺</span>
-              <span>ฉายวิดีโอ YouTube Live Countdown (จอลอยข้างเวที)</span>
+              <span>ฉายวิดีโอ Live Countdown (8 จอ 2 แถว โค้งซ้ายเวที · YT + FB)</span>
             </h2>
             <p className="text-[11px] text-slate-400">
-              วางลิงก์ YouTube Live (เช่น youtube.com/live/...) ฉายสดให้ทุกคนดูพร้อมกันข้างเวที
+              วางลิงก์ผสมได้ทั้ง YouTube Live และ Facebook Live (เพจสาธารณะที่เปิดให้ฝังจอ) ครบ 8 จอ 2 แถว
             </p>
           </div>
-          {control.liveYoutubeId ? (
+          {activeLiveCount > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-red-500/20 border border-red-400/60 px-2.5 py-0.5 text-[10px] font-black text-red-200 shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
-              <span>LIVE</span>
+              <span>LIVE {activeLiveCount}/8 จอ</span>
             </span>
           ) : (
             <span className="rounded-full bg-slate-800 border border-slate-700 px-2.5 py-0.5 text-[10px] font-bold text-slate-400 shrink-0">
@@ -267,67 +305,205 @@ export default function NewYearAdminConsole({
           )}
         </div>
 
-        <div className="space-y-2">
-          <input
-            type="text"
-            maxLength={60}
-            value={liveTitleInput}
-            onChange={(e) => setLiveTitleInput(e.target.value)}
-            placeholder="ชื่อหัวข้อไลฟ์ (ไม่บังคับ เช่น CentralWorld / ICONSIAM Countdown 2027)"
-            className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-red-400 px-3 py-2 text-xs text-white outline-none"
-          />
-          <div className="flex gap-1.5">
-            <input
-              type="text"
-              value={liveUrlInput}
-              onChange={(e) => setLiveUrlInput(e.target.value)}
-              placeholder="วางลิงก์ YouTube Live / watch?v=... / Video ID 11 ตัว..."
-              className="flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-red-400 px-3 py-2 text-xs text-white outline-none"
-            />
-            <button
-              type="button"
-              disabled={busy || !liveUrlInput.trim()}
-              onClick={() =>
-                void sendAdminPatch(
-                  {
-                    liveYoutubeId: liveUrlInput.trim(),
-                    liveYoutubeTitle: liveTitleInput.trim(),
-                  },
-                  `📺 เปิดฉาย YouTube Live Countdown ทั้งเกาะ! (${liveUrlInput.trim()})`
-                )
-              }
-              className="rounded-xl bg-gradient-to-r from-red-500 to-orange-500 hover:brightness-110 text-white font-black px-3.5 py-2 text-xs cursor-pointer disabled:opacity-40 shrink-0"
-            >
-              🔴 ฉายสดเลย
-            </button>
-          </div>
-        </div>
-
-        {control.liveYoutubeId && (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-red-950/40 border border-red-400/40 px-3 py-2 text-[11px]">
-            <div className="min-w-0">
-              <div className="font-black text-red-200 truncate">
-                🔴 กำลังฉาย: {control.liveYoutubeTitle || 'LIVE COUNTDOWN 2027'}
-              </div>
-              <div className="font-mono text-[10px] text-slate-300">
-                ID: {control.liveYoutubeId}
-              </div>
+        {(
+          [
+            {
+              row: 1 as const,
+              title: '⬆️ แถวบน (จอ 5–8 · ชั้นบนผนังโค้งซ้าย)',
+              slots: CLOUD_LIVE_SCREEN_SLOTS.filter((s) => s.row === 1),
+            },
+            {
+              row: 0 as const,
+              title: '⬇️ แถวล่าง (จอ 1–4 · ระดับสายตาโค้งซ้าย)',
+              slots: CLOUD_LIVE_SCREEN_SLOTS.filter((s) => s.row === 0),
+            },
+          ] as const
+        ).map((section) => (
+          <div key={section.row} className="space-y-2">
+            <div className="text-[11px] font-extrabold text-sky-200/90 flex items-center justify-between">
+              <span>{section.title}</span>
+              <span className="text-[10px] text-slate-400">
+                เปิดอยู่{' '}
+                {
+                  section.slots.filter(
+                    (s) => (control.liveScreens[s.slot]?.videoId?.length ?? 0) > 0
+                  ).length
+                }
+                /4 จอ
+              </span>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void sendAdminPatch(
-                  { liveYoutubeId: '' },
-                  '⏹️ ปิดหน้าจอฉาย YouTube Live Countdown แล้ว'
-                )
-              }
-              className="rounded-lg bg-slate-800 hover:bg-rose-600 border border-slate-600 px-2.5 py-1 text-[11px] font-black text-white cursor-pointer shrink-0 disabled:opacity-50"
-            >
-              ⏹️ ปิดจอไลฟ์
-            </button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {section.slots.map((slotMeta: CloudLiveScreenPlacement) => {
+                const draft = liveDrafts[slotMeta.slot] ?? {
+                  slot: slotMeta.slot,
+                  provider: 'youtube' as const,
+                  videoId: '',
+                  title: '',
+                };
+                const savedSlot = control.liveScreens[slotMeta.slot] ?? {
+                  slot: slotMeta.slot,
+                  provider: 'youtube' as const,
+                  videoId: '',
+                  title: '',
+                };
+                const isLive = savedSlot.videoId.length > 0;
+                const detectedDraft = parseLiveStreamSource(draft.videoId);
+                const activeProvider = isLive
+                  ? savedSlot.provider
+                  : detectedDraft?.provider ?? null;
+
+                return (
+                  <div
+                    key={slotMeta.slot}
+                    className={`rounded-xl border p-2.5 space-y-2 ${
+                      isLive
+                        ? savedSlot.provider === 'facebook'
+                          ? 'bg-blue-950/30 border-blue-400/55'
+                          : 'bg-red-950/30 border-red-400/55'
+                        : 'bg-slate-950/80 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11.5px] font-black text-amber-200 truncate">
+                        {activeProvider === 'facebook' ? '📘' : '📺'} {slotMeta.label}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {activeProvider && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[9px] font-black ${
+                              activeProvider === 'facebook'
+                                ? 'bg-blue-600/90 text-white'
+                                : 'bg-red-600/90 text-white'
+                            }`}
+                          >
+                            {activeProvider === 'facebook' ? 'FB' : 'YT'}
+                          </span>
+                        )}
+                        {isLive ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/90 px-1.5 py-0.5 text-[9px] font-black text-white">
+                            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                            <span>LIVE</span>
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-400">
+                            ปิดอยู่
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={draft.title}
+                      onChange={(e) => updateLiveDraft(slotMeta.slot, 'title', e.target.value)}
+                      placeholder={
+                        LIVE_SLOT_PLACEHOLDERS[slotMeta.slot] || 'ชื่อช่อง/เวที (ไม่บังคับ)'
+                      }
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 focus:border-red-400 px-2.5 py-1.5 text-[11px] text-white outline-none"
+                    />
+
+                    <input
+                      type="text"
+                      value={draft.videoId}
+                      onChange={(e) => updateLiveDraft(slotMeta.slot, 'videoId', e.target.value)}
+                      placeholder="ลิงก์ YouTube Live / Facebook Live สาธารณะ..."
+                      className="w-full rounded-lg bg-slate-950 border border-slate-700 focus:border-red-400 px-2.5 py-1.5 text-[11px] text-white outline-none"
+                    />
+
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="font-mono text-[10px] text-slate-400 truncate min-w-0">
+                        {isLive
+                          ? savedSlot.provider === 'facebook'
+                            ? savedSlot.videoId.replace(/^https?:\/\/(www\.)?/, '')
+                            : `YT: ${savedSlot.videoId}`
+                          : 'ยังไม่ใส่ลิงก์'}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy || !draft.videoId.trim()}
+                          onClick={() =>
+                            void sendAdminPatch(
+                              {
+                                liveScreens: [
+                                  {
+                                    slot: slotMeta.slot,
+                                    videoId: draft.videoId.trim(),
+                                    title: draft.title.trim(),
+                                  },
+                                ],
+                              },
+                              `📺 เปิดฉาย ${slotMeta.label}: ${draft.title.trim() || draft.videoId.trim()}`,
+                              [slotMeta.slot]
+                            )
+                          }
+                          className="rounded-lg bg-gradient-to-r from-red-500 to-orange-500 hover:brightness-110 text-white font-black px-2.5 py-1 text-[10.5px] cursor-pointer disabled:opacity-40"
+                        >
+                          🔴 ฉาย
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || (!isLive && !draft.videoId.trim())}
+                          onClick={() =>
+                            void sendAdminPatch(
+                              {
+                                liveScreens: [{ slot: slotMeta.slot, videoId: '', title: '' }],
+                              },
+                              `⏹️ ปิด ${slotMeta.label} แล้ว`,
+                              [slotMeta.slot]
+                            )
+                          }
+                          className="rounded-lg bg-slate-800 hover:bg-rose-600 border border-slate-600 text-slate-100 font-black px-2 py-1 text-[10.5px] cursor-pointer disabled:opacity-40"
+                        >
+                          ⏹️ ปิด
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        )}
+        ))}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void sendAdminPatch(
+                {
+                  liveScreens: liveDrafts.map((d) => ({
+                    slot: d.slot,
+                    videoId: d.videoId.trim(),
+                    title: d.title.trim(),
+                  })),
+                },
+                '📺 บันทึกและซิงค์จอ Live ครบทั้ง 8 จอ 2 แถวแล้ว!',
+                'all'
+              )
+            }
+            className="flex-1 min-w-[180px] rounded-xl bg-gradient-to-r from-red-500 via-orange-500 to-amber-500 hover:brightness-110 text-white font-black px-3.5 py-2 text-xs cursor-pointer disabled:opacity-40 shadow"
+          >
+            💾 บันทึกฉายพร้อมกันทุกจอ (8 จอ)
+          </button>
+          <button
+            type="button"
+            disabled={busy || activeLiveCount === 0}
+            onClick={() =>
+              void sendAdminPatch(
+                { liveScreens: createEmptyLiveScreens() },
+                '⏹️ ปิดจอฉาย Live ทั้งหมดแล้ว',
+                'all'
+              )
+            }
+            className="rounded-xl bg-slate-800 hover:bg-rose-600 border border-slate-600 px-3.5 py-2 text-xs font-black text-white cursor-pointer disabled:opacity-40"
+          >
+            ⏹️ ปิดไลฟ์ทั้งหมด
+          </button>
+        </div>
       </section>
 
       {/* Card 3: Festival-Specific Concert & Midnight YouTube DJ */}

@@ -19,7 +19,7 @@ import {
   CLOUD_FIRECRACKER_POS,
   CLOUD_GRAPE_TABLE_POS,
   CLOUD_GROUND_Y,
-  CLOUD_LIVE_SCREEN_POS,
+  CLOUD_LIVE_SCREEN_SLOTS,
   CLOUD_PICNIC_MATS,
   CLOUD_SEATS,
   CLOUD_SPAWN_POINT,
@@ -28,6 +28,7 @@ import {
   CLOUD_WISH_BOX_POS,
   DEFAULT_NEW_YEAR_CONTROL_STATE,
   LUCKY_AURA_OPTIONS,
+  NEW_YEAR_LIVE_SCREEN_COUNT,
   NY_CHEERS_EVENT,
   NY_CONCERT_BGM_TRACK_ID,
   NY_DEFAULT_CONCERT_YT_ID,
@@ -40,6 +41,7 @@ import {
   NY_SUPERSTITION_EVENT,
   NY_SWING_BOOST_EVENT,
   computeNewYearShowState,
+  detectLiveStreamProvider,
   getCloudSeatById,
   isValidAuraColorId,
   isValidCloudDrinkId,
@@ -53,6 +55,7 @@ import {
   type FireworkAnimalId,
   type FireworkStyleId,
   type NewYearControlState,
+  type NewYearLiveScreenSlot,
   type NewYearWishItem,
 } from './catalog';
 import { buildCloudPlatform3D } from './cloudPlatform3d';
@@ -88,6 +91,9 @@ export interface NewYearSceneUiSnapshot {
   canCheersWithUserId: number | null;
   showPhase: string;
   isFireworksActive: boolean;
+  nearLiveSlot: number | null;
+  lastTappedLiveSlot: number;
+  liveScreenTapAction: 'select_or_toggle' | 'force_pip';
   liveScreenTapNonce: number;
 }
 
@@ -108,10 +114,9 @@ export function createNewYearSceneController(
   group.add(platform.group, fireworks.group, firecrackers.group);
   scene.add(group);
 
-  // Floating 3D Landmark HTML Tags
+  // Floating 3D Landmark HTML Tags (static landmarks + dynamic 4 curved-arc live screens)
   const landmarkDefs = [
     { label: '🎤 เวทีคอนเสิร์ตพี่ยาม', x: 0, y: 7.4, z: -17.5 },
-    { label: '📺 จอไลฟ์สดข้างเวที', x: CLOUD_LIVE_SCREEN_POS.x, y: 7.4, z: CLOUD_LIVE_SCREEN_POS.z },
     { label: '🎢 ชิงช้ายาว 6 ที่นั่ง', x: CLOUD_SWING_POS.x, y: 5.4, z: CLOUD_SWING_POS.z },
     { label: '🍺 บูธเครื่องดื่มก้อนเมฆ', x: CLOUD_BAR_POS.x, y: 4.1, z: CLOUD_BAR_POS.z },
     { label: '🍇 ซุ้มความเชื่อปีใหม่', x: CLOUD_GRAPE_TABLE_POS.x + 1.4, y: 3.4, z: CLOUD_GRAPE_TABLE_POS.z - 1.2 },
@@ -119,6 +124,13 @@ export function createNewYearSceneController(
     { label: '✨ กล่องฝากคำอวยพรพลุ', x: CLOUD_WISH_BOX_POS.x, y: 3.1, z: CLOUD_WISH_BOX_POS.z },
   ];
   const landmarkTags: Array<{ el: HTMLDivElement; pos: THREE.Vector3 }> = [];
+  const liveScreenTags: Array<{
+    slot: number;
+    el: HTMLDivElement;
+    pillEl: HTMLDivElement;
+    pos: THREE.Vector3;
+    lastText: string;
+  }> = [];
   if (typeof document !== 'undefined' && labelsContainer) {
     for (const lm of landmarkDefs) {
       const el = document.createElement('div');
@@ -127,6 +139,31 @@ export function createNewYearSceneController(
       el.innerHTML = `<div class="player-tag-pill" style="background:rgba(15,23,42,0.82);color:#fef08a;border-color:rgba(251,191,36,0.65);">${lm.label}</div>`;
       labelsContainer.appendChild(el);
       landmarkTags.push({ el, pos: new THREE.Vector3(lm.x, lm.y, lm.z) });
+    }
+    for (const slotDef of CLOUD_LIVE_SCREEN_SLOTS) {
+      const el = document.createElement('div');
+      el.className = 'player-tag pointer-events-none';
+      el.style.display = 'none';
+      const pillEl = document.createElement('div');
+      pillEl.className = 'player-tag-pill';
+      pillEl.style.background = 'rgba(15,23,42,0.84)';
+      pillEl.style.color = '#fef08a';
+      pillEl.style.borderColor = 'rgba(239,68,68,0.75)';
+      pillEl.textContent = `📺 ${slotDef.label}`;
+      el.appendChild(pillEl);
+      labelsContainer.appendChild(el);
+      liveScreenTags.push({
+        slot: slotDef.slot,
+        el,
+        pillEl,
+        // Row 0 tags sit cleanly below the bottom frame; Row 1 tags sit above the top frame -> ZERO tag overlap!
+        pos: new THREE.Vector3(
+          slotDef.x,
+          slotDef.row === 0 ? slotDef.y - 2.15 : slotDef.y + 2.25,
+          slotDef.z
+        ),
+        lastText: pillEl.textContent,
+      });
     }
   }
 
@@ -137,6 +174,9 @@ export function createNewYearSceneController(
   let lastElapsed = 0;
   let lastLocalPos = { x: CLOUD_SPAWN_POINT.x, y: CLOUD_GROUND_Y, z: CLOUD_SPAWN_POINT.z };
   let lastAvatars = new Map<number, FestivalAvatarRef>();
+  let activeLiveSlot = 0;
+  let lastTappedLiveSlot = 0;
+  let liveScreenTapAction: 'select_or_toggle' | 'force_pip' = 'select_or_toggle';
   let liveScreenTapNonce = 0;
   let lastUiSig = '';
   let lastAppliedConcertYt = '';
@@ -223,7 +263,27 @@ export function createNewYearSceneController(
   };
 
   const handleCommand = (command: string, payload?: Record<string, unknown>) => {
+    if (command === 'set_active_live_slot') {
+      const slotNum = Number(payload?.slot);
+      if (
+        Number.isInteger(slotNum) &&
+        slotNum >= 0 &&
+        slotNum < NEW_YEAR_LIVE_SCREEN_COUNT
+      ) {
+        activeLiveSlot = slotNum;
+      }
+      return;
+    }
     if (command === 'toggle_live_pip') {
+      const slotNum = Number(payload?.slot);
+      if (
+        Number.isInteger(slotNum) &&
+        slotNum >= 0 &&
+        slotNum < NEW_YEAR_LIVE_SCREEN_COUNT
+      ) {
+        lastTappedLiveSlot = slotNum;
+      }
+      liveScreenTapAction = 'force_pip';
       liveScreenTapNonce++;
       return;
     }
@@ -584,6 +644,14 @@ export function createNewYearSceneController(
             return true;
           }
           if (z === 'live_screen') {
+            const slotNum = Number(cur.userData?.nyLiveSlot ?? 0);
+            lastTappedLiveSlot =
+              Number.isInteger(slotNum) &&
+              slotNum >= 0 &&
+              slotNum < NEW_YEAR_LIVE_SCREEN_COUNT
+                ? slotNum
+                : 0;
+            liveScreenTapAction = 'select_or_toggle';
             liveScreenTapNonce++;
             return true;
           }
@@ -596,6 +664,7 @@ export function createNewYearSceneController(
       group.visible = frame.isVisible;
       if (!frame.isVisible) {
         for (const t of landmarkTags) t.el.style.display = 'none';
+        for (const lt of liveScreenTags) lt.el.style.display = 'none';
         return;
       }
 
@@ -636,9 +705,34 @@ export function createNewYearSceneController(
         }
       }
 
+      const liveScreensList: readonly NewYearLiveScreenSlot[] =
+        Array.isArray(ctrl.liveScreens) && ctrl.liveScreens.length > 0
+          ? ctrl.liveScreens
+          : ctrl.liveYoutubeId
+            ? [
+                {
+                  slot: 0,
+                  provider: detectLiveStreamProvider(ctrl.liveYoutubeId),
+                  videoId: ctrl.liveYoutubeId,
+                  title: ctrl.liveYoutubeTitle,
+                },
+              ]
+            : [];
+      const activeLiveBySlot = new Map<number, NewYearLiveScreenSlot>();
+      for (const s of liveScreensList) {
+        if (s?.videoId?.trim() && s.slot >= 0 && s.slot < NEW_YEAR_LIVE_SCREEN_COUNT) {
+          activeLiveBySlot.set(s.slot, s);
+        }
+      }
+      const effectiveSelectedLiveSlot = activeLiveBySlot.has(activeLiveSlot)
+        ? activeLiveSlot
+        : (activeLiveBySlot.keys().next().value ?? 0);
+
       platform.update(dt, frame.elapsed, showState, {
         liveYoutubeId: ctrl.liveYoutubeId,
         liveYoutubeTitle: ctrl.liveYoutubeTitle,
+        liveScreens: liveScreensList,
+        activeLiveSlot: effectiveSelectedLiveSlot,
       });
       fireworks.update(dt, showState, frame.items ?? [], true);
       firecrackers.update(dt, (popX, popZ) => {
@@ -731,15 +825,74 @@ export function createNewYearSceneController(
         t.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
       }
 
+      // Project dynamic 8 curved-arc 4×2 live screen labels (only active screens, or standby Slot 0)
+      const anyLive = activeLiveBySlot.size > 0;
+      for (const lt of liveScreenTags) {
+        const activeEntry = activeLiveBySlot.get(lt.slot);
+        const shouldShowTag = anyLive ? Boolean(activeEntry) : lt.slot === 0;
+        if (!shouldShowTag) {
+          lt.el.style.display = 'none';
+          continue;
+        }
+        const isSel = Boolean(activeEntry) && lt.slot === effectiveSelectedLiveSlot;
+        const prov = activeEntry
+          ? detectLiveStreamProvider(activeEntry.videoId, activeEntry.provider)
+          : 'youtube';
+        const nextText = activeEntry
+          ? `${isSel ? '⭐' : prov === 'facebook' ? '📘' : '🔴'} จอ ${lt.slot + 1}${activeEntry.title ? `: ${activeEntry.title.slice(0, 16)}` : prov === 'facebook' ? ' · FB LIVE' : ' · LIVE'}`
+          : '📺 ผนังจอไลฟ์โค้งซ้ายเวที (สูงสุด 8 จอ 2 แถว)';
+        if (nextText !== lt.lastText) {
+          lt.lastText = nextText;
+          lt.pillEl.textContent = nextText;
+          lt.pillEl.style.borderColor = !activeEntry
+            ? 'rgba(56,189,248,0.75)'
+            : isSel
+              ? 'rgba(250,204,21,0.95)'
+              : prov === 'facebook'
+                ? 'rgba(59,130,246,0.85)'
+                : 'rgba(239,68,68,0.75)';
+        }
+        _proj.copy(lt.pos).project(frame.camera);
+        if (_proj.z >= 1 || _proj.z < -1) {
+          lt.el.style.display = 'none';
+          continue;
+        }
+        const sx = (_proj.x * 0.5 + 0.5) * frame.viewportWidth;
+        const sy = (-_proj.y * 0.5 + 0.5) * frame.viewportHeight;
+        if (sx < 16 || sx > frame.viewportWidth - 16 || sy < minY || sy > frame.viewportHeight - 40) {
+          lt.el.style.display = 'none';
+          continue;
+        }
+        lt.el.style.display = 'block';
+        lt.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      }
+
       // Compute discrete proximity & UI snapshot (emit only on change!)
       let nearZone: NewYearSceneUiSnapshot['nearZone'] = '';
+      let nearLiveSlot: number | null = null;
       if (frame.localPlayerPos) {
         const px = frame.localPlayerPos.x;
         const pz = frame.localPlayerPos.z;
         const dist = (x: number, z: number) => Math.hypot(px - x, pz - z);
+
+        // Closest visible live screen along the 4×2 curved left arc (prefer selected slot on same-column tie)
+        let bestLiveDist = 6.8;
+        for (const slotDef of CLOUD_LIVE_SCREEN_SLOTS) {
+          const visibleSlot = anyLive ? activeLiveBySlot.has(slotDef.slot) : slotDef.slot === 0;
+          if (!visibleSlot) continue;
+          const d = dist(slotDef.x, slotDef.z);
+          const isCloser = d < bestLiveDist - 0.05;
+          const isSameColSelected =
+            Math.abs(d - bestLiveDist) <= 0.05 && slotDef.slot === effectiveSelectedLiveSlot;
+          if (isCloser || isSameColSelected) {
+            bestLiveDist = d;
+            nearLiveSlot = slotDef.slot;
+          }
+        }
+
         if (dist(CLOUD_SWING_POS.x, CLOUD_SWING_POS.z) < 6.4) {
           nearZone = 'swing';
-        } else if (dist(CLOUD_BAR_POS.x, CLOUD_BAR_POS.z) < 5.6) {
+        } else if (dist(CLOUD_BAR_POS.x, CLOUD_BAR_POS.z) < 4.8) {
           nearZone = 'drink_bar';
         } else if (
           dist(CLOUD_GRAPE_TABLE_POS.x, CLOUD_GRAPE_TABLE_POS.z) < 5.2 ||
@@ -750,7 +903,7 @@ export function createNewYearSceneController(
           nearZone = 'firecrackers';
         } else if (dist(CLOUD_WISH_BOX_POS.x, CLOUD_WISH_BOX_POS.z) < 4.5) {
           nearZone = 'wish_box';
-        } else if (dist(CLOUD_LIVE_SCREEN_POS.x, CLOUD_LIVE_SCREEN_POS.z) < 6.4) {
+        } else if (nearLiveSlot !== null) {
           nearZone = 'live_screen';
         } else if (dist(CLOUD_DANCE_PLAZA_POS.x, CLOUD_DANCE_PLAZA_POS.z) < 7.5) {
           nearZone = 'concert_stage';
@@ -807,6 +960,9 @@ export function createNewYearSceneController(
         canCheersWithUserId,
         showPhase: showState.phase,
         isFireworksActive: showState.isFireworksActive,
+        nearLiveSlot,
+        lastTappedLiveSlot,
+        liveScreenTapAction,
         liveScreenTapNonce,
       };
       const uiSig = JSON.stringify(nextUi);
@@ -820,6 +976,10 @@ export function createNewYearSceneController(
         t.el.remove();
       }
       landmarkTags.length = 0;
+      for (const lt of liveScreenTags) {
+        lt.el.remove();
+      }
+      liveScreenTags.length = 0;
       avatarProps.dispose();
       firecrackers.dispose();
       fireworks.dispose();

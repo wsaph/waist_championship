@@ -9,6 +9,7 @@ import {
   FIREWORK_ANIMALS,
   FIREWORK_STYLES,
   LUCKY_AURA_OPTIONS,
+  NEW_YEAR_LIVE_SCREEN_COUNT,
   NY_SIAM_SEE_FORTUNES,
   computeNewYearShowState,
   isValidCloudDrinkId,
@@ -244,7 +245,7 @@ export default function NewYearHudOverlay({
 
       {/* 2. Bottom Context-Sensitive Cloud Platform Action Bar (stacked cleanly above island bottom dock) */}
       {isWalking && (
-        <div className="fixed bottom-[96px] sm:bottom-[80px] left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-2 max-w-[96vw]">
+        <div className="fixed bottom-[96px] sm:bottom-[80px] xl:bottom-[86px] left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-2 max-w-[96vw]">
           {/* Expandable Drawers */}
           {openDrawer === 'firecrackers' && (
             <div className="pointer-events-auto rounded-2xl border border-amber-400/60 bg-slate-950/92 backdrop-blur-md p-2.5 shadow-2xl w-[330px] max-w-[92vw] space-y-2">
@@ -498,15 +499,36 @@ export default function NewYearHudOverlay({
                 </button>
               )}
 
-            {ui.nearZone === 'live_screen' && ctrl.liveYoutubeId && (
-              <button
-                type="button"
-                onClick={() => onSceneCommand('toggle_live_pip')}
-                className="rounded-full bg-gradient-to-r from-red-500 to-orange-400 text-white font-black px-3.5 py-1.5 text-xs shadow-lg cursor-pointer"
-              >
-                📺 พกจอไลฟ์ติดมุมจอ (PiP)
-              </button>
-            )}
+            {ui.nearZone === 'live_screen' &&
+              (Boolean(ctrl.liveYoutubeId) ||
+                Boolean(ctrl.liveScreens?.some((s) => s.videoId.length > 0))) && (() => {
+                const nearSlot =
+                  typeof ui.nearLiveSlot === 'number' &&
+                  ui.nearLiveSlot >= 0 &&
+                  ui.nearLiveSlot < NEW_YEAR_LIVE_SCREEN_COUNT
+                    ? ui.nearLiveSlot
+                    : 0;
+                const nearEntry = ctrl.liveScreens?.find(
+                  (s) => s.slot === nearSlot && s.videoId.length > 0
+                );
+                const shortTitle = nearEntry?.title?.trim()
+                  ? ` (${nearEntry.title.trim().slice(0, 14)})`
+                  : '';
+                const isFb = nearEntry?.provider === 'facebook';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onSceneCommand('toggle_live_pip', { slot: nearSlot })}
+                    className={`rounded-full text-white font-black px-3.5 py-1.5 text-xs shadow-lg cursor-pointer ${
+                      isFb
+                        ? 'bg-gradient-to-r from-blue-600 to-sky-500'
+                        : 'bg-gradient-to-r from-red-500 to-orange-400'
+                    }`}
+                  >
+                    {isFb ? '📘' : '📺'} พกจอ {nearSlot + 1}{shortTitle} ติดมุมจอ (PiP)
+                  </button>
+                );
+              })()}
 
             {ui.nearZone === 'concert_stage' && (
               <button

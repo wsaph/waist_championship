@@ -19,6 +19,7 @@ import type {
   FestivalCameraFocusTarget,
   FestivalDefinition,
   FestivalLaunchOrigin,
+  FestivalLiveScreenSlot,
   FestivalModule,
   FestivalPhase,
   FestivalPlayerIdentity,
@@ -71,6 +72,8 @@ export interface ActiveFestivalController {
   adminControlRef: React.MutableRefObject<FestivalAdminControlState | null>;
   /** Global YouTube Live Countdown state accessible across BOTH Festival Cloud Platform & Normal Island */
   globalLiveYoutube: { videoId: string; title: string };
+  /** Active YouTube Live Countdown screens (up to 4 slots) across BOTH Cloud Platform & Normal Island */
+  globalLiveScreens: FestivalLiveScreenSlot[];
   isSkyGaze: boolean;
   setIsSkyGaze: React.Dispatch<React.SetStateAction<boolean>>;
   toggleSkyGaze: () => void;
@@ -377,6 +380,9 @@ export function useActiveFestival(
           prev.islandYoutubeId !== nextCtrl.islandYoutubeId ||
           prev.concertYoutubeId !== nextCtrl.concertYoutubeId ||
           prev.midnightYoutubeId !== nextCtrl.midnightYoutubeId ||
+          prev.liveYoutubeId !== nextCtrl.liveYoutubeId ||
+          prev.liveYoutubeTitle !== nextCtrl.liveYoutubeTitle ||
+          JSON.stringify(prev.liveScreens ?? []) !== JSON.stringify(nextCtrl.liveScreens ?? []) ||
           prev.updatedAt !== nextCtrl.updatedAt
         ) {
           nextMap[festivalId] = nextCtrl;
@@ -472,19 +478,47 @@ export function useActiveFestival(
     return '';
   }, [adminControlsByFestival]);
 
-  // Global Stage-Side / Hybrid PiP YouTube Live Countdown stream (persists even if player returns to Normal Island!)
-  const globalLiveYoutube = useMemo(() => {
+  // Global Stage-Side / Hybrid PiP Live Countdown streams (up to 8 YT + FB screens, persists across Cloud Platform & Normal Island!)
+  const globalLiveScreens = useMemo<FestivalLiveScreenSlot[]>(() => {
     for (const ctrl of Object.values(adminControlsByFestival)) {
-      const vid = ctrl?.liveYoutubeId?.trim();
-      if (vid) {
-        return {
-          videoId: vid,
-          title: ctrl?.liveYoutubeTitle?.trim() || '',
-        };
+      const list = Array.isArray(ctrl?.liveScreens) ? ctrl.liveScreens : [];
+      const active = list
+        .filter((s) => typeof s?.videoId === 'string' && s.videoId.trim().length > 0)
+        .map((s) => {
+          const vid = s.videoId.trim();
+          const provider: 'youtube' | 'facebook' =
+            s.provider === 'facebook' || vid.startsWith('https://') ? 'facebook' : 'youtube';
+          return {
+            slot: Number(s.slot),
+            provider,
+            videoId: vid,
+            title: typeof s.title === 'string' ? s.title.trim() : '',
+          };
+        })
+        .sort((a, b) => a.slot - b.slot);
+      if (active.length > 0) return active;
+
+      const legacyVid = ctrl?.liveYoutubeId?.trim();
+      if (legacyVid) {
+        return [
+          {
+            slot: 0,
+            provider: legacyVid.startsWith('https://') ? 'facebook' : 'youtube',
+            videoId: legacyVid,
+            title: ctrl?.liveYoutubeTitle?.trim() || '',
+          },
+        ];
       }
     }
-    return { videoId: '', title: '' };
+    return [];
   }, [adminControlsByFestival]);
+
+  const globalLiveYoutube = useMemo(() => {
+    const first = globalLiveScreens[0];
+    return first
+      ? { videoId: first.videoId, title: first.title }
+      : { videoId: '', title: '' };
+  }, [globalLiveScreens]);
 
   useEffect(() => {
     updateFestivalBgmYoutubeId(
@@ -676,6 +710,7 @@ export function useActiveFestival(
     adminControl: currentAdminControl,
     adminControlRef,
     globalLiveYoutube,
+    globalLiveScreens,
     isSkyGaze,
     setIsSkyGaze,
     toggleSkyGaze,

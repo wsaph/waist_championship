@@ -116,6 +116,44 @@ export const NEW_YEAR_DEFINITION: FestivalDefinition = {
 
 export type NewYearShowOverrideMode = 'auto' | 'countdown_10s' | 'fireworks_now';
 
+export const NEW_YEAR_LIVE_SCREEN_COUNT = 8;
+
+export type NewYearLiveScreenSlotIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type LiveStreamProvider = 'youtube' | 'facebook';
+
+export interface NewYearLiveScreenSlot {
+  slot: NewYearLiveScreenSlotIndex;
+  provider: LiveStreamProvider;
+  videoId: string;
+  title: string;
+}
+
+export interface CloudLiveScreenPlacement {
+  slot: NewYearLiveScreenSlotIndex;
+  row: 0 | 1;
+  col: 0 | 1 | 2 | 3;
+  label: string;
+  shortLabel: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+}
+
+export function createEmptyLiveScreens(): NewYearLiveScreenSlot[] {
+  return [
+    { slot: 0, provider: 'youtube', videoId: '', title: '' },
+    { slot: 1, provider: 'youtube', videoId: '', title: '' },
+    { slot: 2, provider: 'youtube', videoId: '', title: '' },
+    { slot: 3, provider: 'youtube', videoId: '', title: '' },
+    { slot: 4, provider: 'youtube', videoId: '', title: '' },
+    { slot: 5, provider: 'youtube', videoId: '', title: '' },
+    { slot: 6, provider: 'youtube', videoId: '', title: '' },
+    { slot: 7, provider: 'youtube', videoId: '', title: '' },
+  ];
+}
+
 export interface NewYearControlState extends FestivalAdminControlState {
   worldOverride: FestivalWorldOverrideMode;
   showOverride: NewYearShowOverrideMode;
@@ -125,6 +163,7 @@ export interface NewYearControlState extends FestivalAdminControlState {
   midnightYoutubeId: string;
   liveYoutubeId: string;
   liveYoutubeTitle: string;
+  liveScreens: NewYearLiveScreenSlot[];
   updatedAt: number;
 }
 
@@ -137,6 +176,7 @@ export const DEFAULT_NEW_YEAR_CONTROL_STATE: NewYearControlState = {
   midnightYoutubeId: '',
   liveYoutubeId: '',
   liveYoutubeTitle: '',
+  liveScreens: createEmptyLiveScreens(),
   updatedAt: 0,
 };
 
@@ -512,7 +552,123 @@ export const CLOUD_PLATFORM_RADIUS = 34;
 export const CLOUD_GROUND_Y = 0.2;
 export const CLOUD_SPAWN_POINT = { x: 0, y: CLOUD_GROUND_Y, z: 10.5 };
 export const CLOUD_STAGE_POS = { x: 0, z: -17.5 };
-export const CLOUD_LIVE_SCREEN_POS = { x: 12.2, z: -14.8 };
+/**
+ * 8 Floating Live Countdown Screens (4 columns × 2 rows Curved Left-Arc Video Wall)
+ * flanking the Concert Stage (NW -> West rim, radius 20.3u–23.6u inside 34u cloud bounds,
+ * horizontal chord ~7.1u, vertical row spacing 4.4u, facing inward toward the dance plaza).
+ */
+export const CLOUD_LIVE_SCREEN_SLOTS: readonly CloudLiveScreenPlacement[] = [
+  // Row 0 (แถวล่าง, y = 4.6u)
+  {
+    slot: 0,
+    row: 0,
+    col: 0,
+    label: 'จอ 1 (ล่าง · ซ้ายติดเวที)',
+    shortLabel: 'จอ 1',
+    x: -11.4,
+    y: CLOUD_GROUND_Y + 4.4,
+    z: -16.8,
+    rotY: 0.52,
+  },
+  {
+    slot: 1,
+    row: 0,
+    col: 1,
+    label: 'จอ 2 (ล่าง · โค้งซ้ายบน)',
+    shortLabel: 'จอ 2',
+    x: -17.2,
+    y: CLOUD_GROUND_Y + 4.4,
+    z: -12.8,
+    rotY: 0.86,
+  },
+  {
+    slot: 2,
+    row: 0,
+    col: 2,
+    label: 'จอ 3 (ล่าง · โค้งซ้ายกลาง)',
+    shortLabel: 'จอ 3',
+    x: -21.5,
+    y: CLOUD_GROUND_Y + 4.4,
+    z: -7.1,
+    rotY: 1.18,
+  },
+  {
+    slot: 3,
+    row: 0,
+    col: 3,
+    label: 'จอ 4 (ล่าง · โค้งซ้ายล่าง)',
+    shortLabel: 'จอ 4',
+    x: -23.6,
+    y: CLOUD_GROUND_Y + 4.4,
+    z: -0.3,
+    rotY: 1.48,
+  },
+  // Row 1 (แถวบน, y = 9.0u)
+  {
+    slot: 4,
+    row: 1,
+    col: 0,
+    label: 'จอ 5 (บน · ซ้ายติดเวที)',
+    shortLabel: 'จอ 5',
+    x: -11.4,
+    y: CLOUD_GROUND_Y + 8.8,
+    z: -16.8,
+    rotY: 0.52,
+  },
+  {
+    slot: 5,
+    row: 1,
+    col: 1,
+    label: 'จอ 6 (บน · โค้งซ้ายบน)',
+    shortLabel: 'จอ 6',
+    x: -17.2,
+    y: CLOUD_GROUND_Y + 8.8,
+    z: -12.8,
+    rotY: 0.86,
+  },
+  {
+    slot: 6,
+    row: 1,
+    col: 2,
+    label: 'จอ 7 (บน · โค้งซ้ายกลาง)',
+    shortLabel: 'จอ 7',
+    x: -21.5,
+    y: CLOUD_GROUND_Y + 8.8,
+    z: -7.1,
+    rotY: 1.18,
+  },
+  {
+    slot: 7,
+    row: 1,
+    col: 3,
+    label: 'จอ 8 (บน · โค้งซ้ายล่าง)',
+    shortLabel: 'จอ 8',
+    x: -23.6,
+    y: CLOUD_GROUND_Y + 8.8,
+    z: -0.3,
+    rotY: 1.48,
+  },
+] as const;
+/** Shared 3D screen face geometry dimensions (16:9) & bobbing lock between WebGL & CSS3D */
+export const LIVE_SCREEN_WORLD_W = 5.8;
+export const LIVE_SCREEN_WORLD_H = 3.26;
+export const LIVE_SCREEN_FRONT_OFFSET = 0.19;
+
+export function computeLiveScreenBobY(
+  baseY: number,
+  slot: number,
+  elapsed: number
+): number {
+  // Bottom and top screens in the same column bob in lockstep so vertical clearance never shrinks!
+  const col = ((slot % 4) + 4) % 4;
+  return baseY + Math.sin(elapsed * 1.85 + col * 0.85) * 0.1;
+}
+
+/** Primary live screen anchor (Slot 0, kept for backwards compatibility) */
+export const CLOUD_LIVE_SCREEN_POS = {
+  x: CLOUD_LIVE_SCREEN_SLOTS[0].x,
+  z: CLOUD_LIVE_SCREEN_SLOTS[0].z,
+};
 export const CLOUD_DANCE_PLAZA_POS = { x: 0, z: -7.5 };
 export const CLOUD_SWING_POS = { x: 0, z: 19.2 };
 export const CLOUD_BAR_POS = { x: -18.5, z: -7.5 };
@@ -630,19 +786,43 @@ export function isValidAuraColorId(id: unknown): id is AuraColorId {
   return typeof id === 'string' && LUCKY_AURA_OPTIONS.some((a) => a.id === id);
 }
 
+const YOUTUBE_ALLOWED_HOSTS = new Set<string>([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
 /**
  * Extracts a clean 11-char YouTube Video ID from a full YouTube URL, short link, or raw ID.
+ * Enforces YouTube hostnames on URL inputs so Facebook `/watch/live/?v=...` URLs are never misread!
  */
 export function parseYoutubeVideoId(raw: unknown): string {
   const str = String(raw ?? '').trim();
   if (!str) return '';
   if (/^[A-Za-z0-9_-]{11}$/.test(str)) return str;
+
+  // Validate hostname whenever the input looks like a URL
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(str)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(str);
+    } catch {
+      return '';
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (!YOUTUBE_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+  }
+
   const patterns = [
-    /[?&]v=([A-Za-z0-9_-]{11})/,
-    /youtu\.be\/([A-Za-z0-9_-]{11})/,
-    /youtube\.com\/embed\/([A-Za-z0-9_-]{11})/,
-    /youtube\.com\/shorts\/([A-Za-z0-9_-]{11})/,
-    /youtube\.com\/live\/([A-Za-z0-9_-]{11})/,
+    /[?&]v=([A-Za-z0-9_-]{11})(?:[&#]|$)/,
+    /youtu\.be\/([A-Za-z0-9_-]{11})(?:[?&#/]|$)/,
+    /youtube\.com\/embed\/([A-Za-z0-9_-]{11})(?:[?&#/]|$)/,
+    /youtube\.com\/shorts\/([A-Za-z0-9_-]{11})(?:[?&#/]|$)/,
+    /youtube\.com\/live\/([A-Za-z0-9_-]{11})(?:[?&#/]|$)/,
   ];
   for (const re of patterns) {
     const m = str.match(re);
@@ -685,9 +865,191 @@ export function sanitizeNewYearWishPayload(body: Record<string, unknown>) {
   };
 }
 
+export const FACEBOOK_ALLOWED_LIVE_HOSTS = new Set<string>([
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'web.facebook.com',
+  'fb.watch',
+]);
+
+/**
+ * Validates and canonicalizes a public HTTPS Facebook Live / Video / Watch / Share URL.
+ * Rejects non-HTTPS protocols, non-Facebook domains, recursive plugin URLs, and credentials.
+ */
+export function parseFacebookLiveUrl(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str || str.length > 360) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(str);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+
+  const host = parsed.hostname.toLowerCase();
+  if (!FACEBOOK_ALLOWED_LIVE_HOSTS.has(host)) return '';
+
+  const path = parsed.pathname || '/';
+  if (path.startsWith('/plugins/')) return '';
+
+  if (host === 'fb.watch') {
+    if (!/^\/[A-Za-z0-9._-]{4,}\/?$/.test(path)) return '';
+    return `https://fb.watch${path.endsWith('/') ? path : `${path}/`}`;
+  }
+
+  const lowerPath = path.toLowerCase();
+  const vParam = parsed.searchParams.get('v')?.trim() ?? '';
+  const hasNumericV = /^\d{6,24}$/.test(vParam);
+
+  const isVideoPath =
+    /\/videos\/[^/]+/.test(lowerPath) ||
+    /\/live(?:\/|$)/.test(lowerPath) ||
+    /\/reel\/[A-Za-z0-9_-]+/.test(lowerPath) ||
+    /\/share\/[vr]\/[A-Za-z0-9._-]+/.test(lowerPath) ||
+    ((lowerPath === '/watch' ||
+      lowerPath === '/watch/' ||
+      lowerPath === '/watch/live' ||
+      lowerPath === '/watch/live/' ||
+      lowerPath === '/video.php') &&
+      hasNumericV);
+
+  if (!isVideoPath) return '';
+
+  const canonical = new URL(`https://www.facebook.com${path}`);
+  if (hasNumericV) {
+    canonical.searchParams.set('v', vParam);
+  }
+  return canonical.toString();
+}
+
+export function detectLiveStreamProvider(
+  videoId: unknown,
+  explicitProvider?: unknown
+): LiveStreamProvider {
+  if (explicitProvider === 'facebook') return 'facebook';
+  if (typeof videoId === 'string' && videoId.trim().startsWith('https://')) {
+    return 'facebook';
+  }
+  return 'youtube';
+}
+
+/**
+ * Unified Live Stream Parser supporting BOTH YouTube Live (11-char ID / URL)
+ * and Public Facebook Live / Video HTTPS URLs.
+ */
+export function parseLiveStreamSource(
+  raw: unknown
+): { provider: LiveStreamProvider; videoId: string } | null {
+  const fbUrl = parseFacebookLiveUrl(raw);
+  if (fbUrl) {
+    return { provider: 'facebook', videoId: fbUrl };
+  }
+  const ytId = parseYoutubeVideoId(raw);
+  if (ytId) {
+    return { provider: 'youtube', videoId: ytId };
+  }
+  return null;
+}
+
+export function buildLiveEmbedUrl(params: {
+  provider: LiveStreamProvider;
+  videoId: string;
+  muted: boolean;
+  controls?: boolean;
+}): string {
+  const { provider, videoId, muted, controls = true } = params;
+  const clean = videoId.trim();
+  if (!clean) return '';
+  if (provider === 'facebook') {
+    return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(
+      clean
+    )}&show_text=false&autoplay=true&mute=${muted ? 1 : 0}&allowfullscreen=true`;
+  }
+  return `https://www.youtube.com/embed/${encodeURIComponent(
+    clean
+  )}?autoplay=1&mute=${muted ? 1 : 0}&playsinline=1&rel=0&modestbranding=1${
+    controls === false ? '&controls=0' : ''
+  }&enablejsapi=1`;
+}
+
+export function buildLiveWatchUrl(params: {
+  provider: LiveStreamProvider;
+  videoId: string;
+}): string {
+  const { provider, videoId } = params;
+  const clean = videoId.trim();
+  if (!clean) return '';
+  if (provider === 'facebook') return clean;
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(clean)}`;
+}
+
+export function sanitizeLiveScreenTitle(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, 48);
+}
+
+export function sanitizeLiveScreens(
+  raw: unknown,
+  legacyVideoId?: unknown,
+  legacyTitle?: unknown
+): NewYearLiveScreenSlot[] {
+  const slots = createEmptyLiveScreens();
+  const hasExplicitArray = Array.isArray(raw) && raw.length > 0;
+
+  if (hasExplicitArray) {
+    for (const entry of raw as unknown[]) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as Record<string, unknown>;
+      const slotNum = Number(item.slot);
+      if (!Number.isInteger(slotNum) || slotNum < 0 || slotNum >= NEW_YEAR_LIVE_SCREEN_COUNT) {
+        continue;
+      }
+      const slotIdx = slotNum as NewYearLiveScreenSlotIndex;
+      const parsed = parseLiveStreamSource(item.videoId);
+      const title = sanitizeLiveScreenTitle(item.title);
+      if (parsed) {
+        slots[slotIdx] = {
+          slot: slotIdx,
+          provider: parsed.provider,
+          videoId: parsed.videoId,
+          title,
+        };
+      } else {
+        slots[slotIdx] = {
+          slot: slotIdx,
+          provider: 'youtube',
+          videoId: '',
+          title: '',
+        };
+      }
+    }
+  } else {
+    // Legacy single-screen migration: map liveYoutubeId -> Slot 0 (จอ 1 ล่าง · ซ้ายติดเวที)
+    const migrated = parseLiveStreamSource(legacyVideoId);
+    if (migrated) {
+      slots[0] = {
+        slot: 0,
+        provider: migrated.provider,
+        videoId: migrated.videoId,
+        title: sanitizeLiveScreenTitle(legacyTitle),
+      };
+    }
+  }
+
+  return slots;
+}
+
 export function sanitizeNewYearControlState(raw: unknown): NewYearControlState {
   if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_NEW_YEAR_CONTROL_STATE };
+    return {
+      ...DEFAULT_NEW_YEAR_CONTROL_STATE,
+      liveScreens: createEmptyLiveScreens(),
+    };
   }
   const obj = raw as Record<string, unknown>;
   const rawWorld = String(obj.worldOverride ?? 'auto');
@@ -705,11 +1067,17 @@ export function sanitizeNewYearControlState(raw: unknown): NewYearControlState {
   const islandYoutubeId = parseYoutubeVideoId(obj.islandYoutubeId);
   const concertYoutubeId = parseYoutubeVideoId(obj.concertYoutubeId);
   const midnightYoutubeId = parseYoutubeVideoId(obj.midnightYoutubeId);
-  const liveYoutubeId = parseYoutubeVideoId(obj.liveYoutubeId);
-  const liveYoutubeTitle = String(obj.liveYoutubeTitle ?? '')
-    .replace(/[<>]/g, '')
-    .trim()
-    .slice(0, 60);
+  const liveScreens = sanitizeLiveScreens(
+    obj.liveScreens,
+    obj.liveYoutubeId,
+    obj.liveYoutubeTitle
+  );
+  const firstActiveYt = liveScreens.find(
+    (s) => s.videoId.length > 0 && s.provider === 'youtube'
+  );
+  const firstActiveAny = liveScreens.find((s) => s.videoId.length > 0);
+  const liveYoutubeId = firstActiveYt ? firstActiveYt.videoId : '';
+  const liveYoutubeTitle = (firstActiveYt ?? firstActiveAny)?.title ?? '';
   const updatedAtRaw = Number(obj.updatedAt ?? 0);
   const updatedAt =
     Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : 0;
@@ -723,6 +1091,7 @@ export function sanitizeNewYearControlState(raw: unknown): NewYearControlState {
     midnightYoutubeId,
     liveYoutubeId,
     liveYoutubeTitle,
+    liveScreens,
     updatedAt,
   };
 }
