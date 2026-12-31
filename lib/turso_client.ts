@@ -28,8 +28,9 @@ import {
  * - v6: Cross-device character position & Onsen soak state persistence (`users.last_pos_x`, `last_pos_z`, `last_rot_y`, `last_onsen_seat_id`, `last_onsen_tier`).
  * - v7: Automatic monthly Step Challenge rollover (`seasons.month_key` + partial unique index `idx_seasons_month_key_unique`).
  * - v8: Daily 07:00 Bangkok Morning Champion gacha ticket reward (`users.gacha_tickets`).
+ * - v9: Persisted last-online timestamp for Dev Console live players monitor (`users.last_seen_at`).
  */
-export const CURRENT_SCHEMA_VERSION = 8;
+export const CURRENT_SCHEMA_VERSION = 9;
 
 const url = process.env.TURSO_DATABASE_URL || 'file:local.db';
 const authToken = process.env.TURSO_AUTH_TOKEN;
@@ -94,6 +95,7 @@ const CORE_TABLE_DDL: readonly string[] = [
       last_rot_y REAL DEFAULT NULL,
       last_onsen_seat_id TEXT DEFAULT NULL,
       last_onsen_tier TEXT DEFAULT NULL,
+      last_seen_at TEXT DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `,
@@ -247,6 +249,7 @@ const LEGACY_COLUMN_ALTERS: ReadonlyArray<{
   { table: 'users', column: 'last_rot_y', sql: `ALTER TABLE users ADD COLUMN last_rot_y REAL DEFAULT NULL` },
   { table: 'users', column: 'last_onsen_seat_id', sql: `ALTER TABLE users ADD COLUMN last_onsen_seat_id TEXT DEFAULT NULL` },
   { table: 'users', column: 'last_onsen_tier', sql: `ALTER TABLE users ADD COLUMN last_onsen_tier TEXT DEFAULT NULL` },
+  { table: 'users', column: 'last_seen_at', sql: `ALTER TABLE users ADD COLUMN last_seen_at TEXT DEFAULT NULL` },
   { table: 'seasons', column: 'step_target', sql: `ALTER TABLE seasons ADD COLUMN step_target INTEGER NOT NULL DEFAULT 300000` },
   { table: 'seasons', column: 'month_key', sql: `ALTER TABLE seasons ADD COLUMN month_key TEXT DEFAULT ''` },
   { table: 'season_entries', column: 'step_count', sql: `ALTER TABLE season_entries ADD COLUMN step_count INTEGER NOT NULL DEFAULT 0` },

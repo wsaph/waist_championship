@@ -8,9 +8,11 @@ import type {
   SpecialCatTargetMode,
 } from '@/lib/special_phatze_cat';
 import {
+  formatOfflineLastSeenTh,
   formatOnlinePeerActivityTh,
   formatOnlineRecencyTh,
   isOnlinePeerActive,
+  resolveEffectiveLastSeenMs,
   sortParticipantsWithOnlineFirst,
   type OnlinePeerInfo,
 } from '@/network/online_presence';
@@ -24,6 +26,7 @@ export interface DevConsoleParticipant {
   progressPct?: number;
   points?: number;
   statusText?: string;
+  lastSeenAt?: string | null;
 }
 
 export interface NormalIslandConsoleProps {
@@ -53,9 +56,15 @@ export interface NormalIslandConsoleProps {
   // Live Players Monitor
   participants: DevConsoleParticipant[];
   onlinePeers?: Record<number, OnlinePeerInfo>;
+  lastSeenHistory?: Record<number, number>;
   nowTick?: number;
   realtimeReady?: boolean;
   onRefreshParticipants: () => Promise<void> | void;
+
+  // Optional Road-Rage Vehicle Quick Lock
+  roadRageResolvedTarget?: DevConsoleParticipant | null;
+  roadRageBusy?: boolean;
+  onLockRoadRageTarget?: (userId: number, name: string) => Promise<boolean> | void;
 }
 
 const ISLAND_DJ_PRESETS = [
@@ -76,9 +85,13 @@ export function NormalIslandConsole({
   onUpdateCat,
   participants,
   onlinePeers = {},
+  lastSeenHistory = {},
   nowTick,
   realtimeReady = false,
   onRefreshParticipants,
+  roadRageResolvedTarget = null,
+  roadRageBusy = false,
+  onLockRoadRageTarget,
 }: NormalIslandConsoleProps) {
   const [djInput, setDjInput] = useState<string>(islandYoutubeId || '');
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -436,8 +449,17 @@ export function NormalIslandConsole({
           <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
             {visiblePlayers.map(({ participant: p, rank, online }) => {
               const isCurrentTarget = resolvedOwner?.id === p.id;
+              const isCurrentVehicleTarget = roadRageResolvedTarget?.id === p.id;
               const activity = online ? formatOnlinePeerActivityTh(online) : null;
               const recency = online ? formatOnlineRecencyTh(online.lastSeenAt, effectiveNow) : null;
+              const lastSeenMs = resolveEffectiveLastSeenMs(
+                p.lastSeenAt,
+                online,
+                lastSeenHistory[p.id]
+              );
+              const offlineLastSeen = !online
+                ? formatOfflineLastSeenTh(lastSeenMs, effectiveNow)
+                : null;
               return (
                 <div
                   key={p.id}
@@ -446,7 +468,7 @@ export function NormalIslandConsole({
                       ? 'bg-pink-500/15 border-pink-400/60'
                       : online
                         ? 'bg-emerald-500/[0.07] border-emerald-400/45'
-                        : 'bg-slate-950/70 border-slate-800/90 opacity-75 hover:opacity-100'
+                        : 'bg-slate-950/70 border-slate-800/90 opacity-80 hover:opacity-100'
                   }`}
                 >
                   <div className="min-w-0">
@@ -468,7 +490,7 @@ export function NormalIslandConsole({
                           <span>ออนไลน์</span>
                         </span>
                       ) : (
-                        <span className="rounded-full bg-slate-800/90 text-slate-500 px-1.5 py-0.5 text-[9.5px] font-bold shrink-0">
+                        <span className="rounded-full bg-slate-800/90 text-slate-400 px-1.5 py-0.5 text-[9.5px] font-bold shrink-0">
                           ออฟไลน์
                         </span>
                       )}
@@ -477,15 +499,38 @@ export function NormalIslandConsole({
                           🐱 เป้าหมาย
                         </span>
                       )}
+                      {isCurrentVehicleTarget && (
+                        <span className="rounded-full bg-orange-500/30 text-orange-200 px-1.5 py-0.5 text-[9.5px] font-black shrink-0">
+                          🚗 บนรถซิ่ง
+                        </span>
+                      )}
                     </div>
 
-                    {online && activity && (
+                    {online && activity ? (
                       <div className="text-[10.5px] text-emerald-200/90 flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="font-bold">
                           {activity.icon} {activity.label}
                         </span>
                         {recency && <span className="text-slate-400">· {recency}</span>}
                       </div>
+                    ) : (
+                      offlineLastSeen && (
+                        <div
+                          className="text-[10.5px] text-slate-400/90 flex items-center gap-1 mt-0.5"
+                          title={
+                            offlineLastSeen.exactTimeTh
+                              ? `ออนไลน์ล่าสุด: ${offlineLastSeen.exactTimeTh}`
+                              : 'จะเริ่มบันทึกเมื่อผู้เล่นเปิดหน้าเกาะครั้งถัดไป'
+                          }
+                        >
+                          <span>🕒</span>
+                          <span>
+                            {offlineLastSeen.exactTimeTh
+                              ? `ออนไลน์ล่าสุด ${offlineLastSeen.shortLabel}`
+                              : offlineLastSeen.shortLabel}
+                          </span>
+                        </div>
+                      )
                     )}
 
                     <div className="text-[10.5px] text-slate-400 flex items-center gap-2 mt-0.5">
@@ -498,23 +543,40 @@ export function NormalIslandConsole({
                       )}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={catBusy || isCurrentTarget}
-                    onClick={() =>
-                      void onUpdateCat(
-                        { targetMode: 'user', targetUserId: p.id },
-                        `🎯 ล็อกเป้าหมายแมวไปที่ ${p.name}`
-                      )
-                    }
-                    className={`rounded-full border px-2.5 py-1 text-[10.5px] font-bold shrink-0 cursor-pointer transition-colors ${
-                      isCurrentTarget
-                        ? 'bg-pink-500/20 border-pink-400/50 text-pink-200 cursor-default'
-                        : 'bg-slate-800 hover:bg-pink-500/25 border-slate-700 hover:border-pink-400 text-slate-200'
-                    }`}
-                  >
-                    {isCurrentTarget ? 'กำลังเกาะ' : '🎯 ล็อกเป้า'}
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onLockRoadRageTarget && (
+                      <button
+                        type="button"
+                        disabled={roadRageBusy || isCurrentVehicleTarget}
+                        onClick={() => void onLockRoadRageTarget(p.id, p.name)}
+                        title="ให้เฮียซิ่งหัวร้อนไปรับผู้เล่นคนนี้ขึ้นรถ"
+                        className={`rounded-full border px-2 py-1 text-[10.5px] font-bold shrink-0 cursor-pointer transition-colors ${
+                          isCurrentVehicleTarget
+                            ? 'bg-orange-500/20 border-orange-400/50 text-orange-200 cursor-default'
+                            : 'bg-slate-800 hover:bg-orange-500/25 border-slate-700 hover:border-orange-400 text-slate-200'
+                        }`}
+                      >
+                        {isCurrentVehicleTarget ? '🚗 บนรถ' : '🚗 เกาะรถ'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={catBusy || isCurrentTarget}
+                      onClick={() =>
+                        void onUpdateCat(
+                          { targetMode: 'user', targetUserId: p.id },
+                          `🎯 ล็อกเป้าหมายแมวไปที่ ${p.name}`
+                        )
+                      }
+                      className={`rounded-full border px-2.5 py-1 text-[10.5px] font-bold shrink-0 cursor-pointer transition-colors ${
+                        isCurrentTarget
+                          ? 'bg-pink-500/20 border-pink-400/50 text-pink-200 cursor-default'
+                          : 'bg-slate-800 hover:bg-pink-500/25 border-slate-700 hover:border-pink-400 text-slate-200'
+                      }`}
+                    >
+                      {isCurrentTarget ? 'กำลังเกาะ' : '🎯 ล็อกเป้า'}
+                    </button>
+                  </div>
                 </div>
               );
             })}

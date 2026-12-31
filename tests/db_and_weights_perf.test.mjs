@@ -258,10 +258,11 @@ test('GET /api/weights end-to-end: viewer-only unlockedItems, full equipped item
   const bob = body1.participants.find((p) => p.id === 2);
   assert.ok(alice && bob);
 
-  // Alice (viewer) receives her unlockedItems & private weight fields
+  // Alice (viewer) receives her unlockedItems & private weight fields + stamped lastSeenAt
   assert.equal(alice.currentWeight, 63.5);
   assert.equal(alice.taunt, 'สู้ต่อ!');
   assert.equal(alice.cheerCount, 1);
+  assert.ok(typeof alice.lastSeenAt === 'string' && !Number.isNaN(Date.parse(alice.lastSeenAt)));
   assert.ok(Array.isArray(alice.unlockedItems));
   assert.equal(alice.unlockedItems.includes('wings_angel'), true);
   assert.equal(alice.unlockedItems.includes('mount_dragon'), false);

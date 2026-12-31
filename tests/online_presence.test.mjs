@@ -7,9 +7,13 @@ const {
   PEER_LEAVE_REALTIME_EVENT,
   applyRealtimeEventToOnlinePeers,
   countActiveOnlinePeers,
+  extractPresenceUserId,
+  formatOfflineLastSeenTh,
   formatOnlinePeerActivityTh,
   formatOnlineRecencyTh,
+  parseLastSeenMs,
   pruneStaleOnlinePeers,
+  resolveEffectiveLastSeenMs,
   sortParticipantsWithOnlineFirst,
 } = await import('@/network/online_presence');
 
@@ -299,4 +303,64 @@ test('ArenaRealtimeSync.requestHello() sends remote hello on Supabase channel wi
 
   sync.dispose();
   await new Promise((r) => setTimeout(r, 15));
+});
+
+test('parseLastSeenMs, resolveEffectiveLastSeenMs, extractPresenceUserId, and formatOfflineLastSeenTh format Bangkok times accurately', () => {
+  const nowMs = Date.parse('2026-12-30T14:08:00+07:00');
+
+  // Parses ISO-8601, SQLite UTC string, and numeric ms
+  assert.equal(parseLastSeenMs('2026-12-30T07:00:00.000Z'), Date.parse('2026-12-30T14:00:00+07:00'));
+  assert.equal(parseLastSeenMs('2026-12-30 07:00:00'), Date.parse('2026-12-30T14:00:00+07:00'));
+  assert.equal(parseLastSeenMs(''), null);
+  assert.equal(parseLastSeenMs(null), null);
+
+  // Merges DB + realtime and picks the newest timestamp
+  const olderDb = '2026-12-30T06:00:00.000Z';
+  const newerRt = Date.parse('2026-12-30T14:05:00+07:00');
+  assert.equal(resolveEffectiveLastSeenMs(olderDb, null, newerRt), newerRt);
+
+  // extractPresenceUserId covers hello_reply (m and u), move, and peer_leave
+  assert.equal(extractPresenceUserId('hello_reply', { u: 14 }), 14);
+  assert.equal(
+    extractPresenceUserId('move', {
+      d: encodeCompactIslandMove({ userId: 8, x: 0, z: 0, vx: 0, vz: 0, rotY: 0, isWalking: true }),
+    }),
+    8
+  );
+  assert.equal(extractPresenceUserId(PEER_LEAVE_REALTIME_EVENT, { userId: 19 }), 19);
+  assert.equal(extractPresenceUserId('unknown_event', { userId: 5 }), null);
+
+  // Null -> never recorded
+  assert.deepEqual(formatOfflineLastSeenTh(null, nowMs), {
+    shortLabel: 'ยังไม่เคยบันทึกเวลา',
+    exactTimeTh: null,
+  });
+
+  // < 1 minute -> เมื่อสักครู่
+  const justNow = formatOfflineLastSeenTh(nowMs - 30_000, nowMs);
+  assert.equal(justNow.shortLabel, 'เมื่อสักครู่');
+  assert.equal(justNow.exactTimeTh, '30 ธ.ค. 2569 14:07 น.');
+
+  // 25 minutes ago
+  const minsAgo = formatOfflineLastSeenTh(nowMs - 25 * 60_000, nowMs);
+  assert.equal(minsAgo.shortLabel, '25 นาทีที่แล้ว');
+
+  // Same Bangkok day, 3 hours ago
+  const hoursAgo = formatOfflineLastSeenTh(Date.parse('2026-12-30T11:05:00+07:00'), nowMs);
+  assert.equal(hoursAgo.shortLabel, '3 ชม.ที่แล้ว (11:05 น.)');
+  assert.equal(hoursAgo.exactTimeTh, '30 ธ.ค. 2569 11:05 น.');
+
+  // Yesterday in Bangkok calendar
+  const yesterday = formatOfflineLastSeenTh(Date.parse('2026-12-29T21:45:00+07:00'), nowMs);
+  assert.equal(yesterday.shortLabel, 'เมื่อวาน 21:45 น.');
+  assert.equal(yesterday.exactTimeTh, '29 ธ.ค. 2569 21:45 น.');
+
+  // Earlier in same year
+  const earlierMonth = formatOfflineLastSeenTh(Date.parse('2026-12-25T09:15:00+07:00'), nowMs);
+  assert.equal(earlierMonth.shortLabel, '25 ธ.ค. 09:15 น.');
+
+  // Different year
+  const prevYear = formatOfflineLastSeenTh(Date.parse('2025-12-31T23:59:00+07:00'), nowMs);
+  assert.equal(prevYear.shortLabel, '31 ธ.ค. 68 23:59 น.');
+  assert.equal(prevYear.exactTimeTh, '31 ธ.ค. 2568 23:59 น.');
 });

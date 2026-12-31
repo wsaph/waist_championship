@@ -167,6 +167,7 @@ export async function GET(req: Request) {
     let effectiveViewerId = viewerId;
     let viewerSessionValid: boolean | undefined = undefined;
     let migratedSessionToken: string | undefined = undefined;
+    let touchedViewerLastSeenIso: string | null = null;
     if (viewerId > 0) {
       const viewerRow = usersRes.rows.find((r) => Number(r.id) === viewerId);
       if (!viewerRow) {
@@ -181,8 +182,27 @@ export async function GET(req: Request) {
         viewerSessionValid = sessCheck.valid;
         if (!sessCheck.valid) {
           effectiveViewerId = 0;
-        } else if (sessCheck.migratedToken) {
-          migratedSessionToken = sessCheck.migratedToken;
+        } else {
+          if (sessCheck.migratedToken) {
+            migratedSessionToken = sessCheck.migratedToken;
+          }
+          // Throttled DB touch (every 5 minutes) so restored sessions record `last_seen_at`
+          // without invalidating ETag/304 cache on rapid polls
+          const existingLastSeenRaw = viewerRow.last_seen_at ? String(viewerRow.last_seen_at) : '';
+          const existingLastSeenMs = existingLastSeenRaw ? Date.parse(existingLastSeenRaw) : NaN;
+          const nowMs = Date.now();
+          if (!Number.isFinite(existingLastSeenMs) || nowMs - existingLastSeenMs >= 5 * 60 * 1000) {
+            const stampedIso = new Date(nowMs).toISOString();
+            try {
+              await turso.execute({
+                sql: `UPDATE users SET last_seen_at = ? WHERE id = ?`,
+                args: [stampedIso, viewerId],
+              });
+              touchedViewerLastSeenIso = stampedIso;
+            } catch {
+              // Non-fatal: older DB schema before migration completes
+            }
+          }
         }
       }
     }
@@ -222,6 +242,12 @@ export async function GET(req: Request) {
       const beachCoinsToday =
         String(u.coin_pickups_date || '') === todayKey ? Number(u.coin_pickups_count ?? 0) : 0;
       const savedPose = parseDbPlayerPose(u as Record<string, unknown>);
+      const rawLastSeenAt =
+        uid === effectiveViewerId && touchedViewerLastSeenIso
+          ? touchedViewerLastSeenIso
+          : u.last_seen_at
+            ? String(u.last_seen_at)
+            : '';
 
       return {
         id: uid,
@@ -280,6 +306,7 @@ export async function GET(req: Request) {
         cheerCount: cheerByUser[uid] ?? 0,
         temptCount: temptByUser[uid] ?? 0,
         ...(savedPose ? { savedPose } : {}),
+        ...(rawLastSeenAt ? { lastSeenAt: rawLastSeenAt } : {}),
       };
     });
 

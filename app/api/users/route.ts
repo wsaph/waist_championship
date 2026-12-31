@@ -227,10 +227,19 @@ export async function PATCH(req: Request) {
       if (kickResp) return kickResp;
     }
 
+    if (body.presenceOnly && userId && isSelf) {
+      const nowIso = new Date().toISOString();
+      await turso.execute({
+        sql: `UPDATE users SET last_seen_at = ? WHERE id = ?`,
+        args: [nowIso, Number(userId)],
+      });
+      return NextResponse.json({ success: true, lastSeenAt: nowIso });
+    }
+
     if (body.roamOnly && userId && isSelf) {
       await turso.execute({
-        sql: `UPDATE users SET is_roaming = ? WHERE id = ?`,
-        args: [body.isRoaming ? 1 : 0, Number(userId)],
+        sql: `UPDATE users SET is_roaming = ?, last_seen_at = ? WHERE id = ?`,
+        args: [body.isRoaming ? 1 : 0, new Date().toISOString(), Number(userId)],
       });
       return NextResponse.json({ success: true, isRoaming: Boolean(body.isRoaming) });
     }
@@ -240,10 +249,11 @@ export async function PATCH(req: Request) {
       if (!cleanPose) {
         return NextResponse.json({ error: 'พิกัดตำแหน่งตัวละครไม่ถูกต้อง' }, { status: 400 });
       }
+      const nowIso = new Date().toISOString();
       await turso.execute({
         sql: `
           UPDATE users
-          SET last_pos_x = ?, last_pos_z = ?, last_rot_y = ?, last_onsen_seat_id = ?, last_onsen_tier = ?
+          SET last_pos_x = ?, last_pos_z = ?, last_rot_y = ?, last_onsen_seat_id = ?, last_onsen_tier = ?, last_seen_at = ?
           WHERE id = ?
         `,
         args: [
@@ -252,10 +262,11 @@ export async function PATCH(req: Request) {
           cleanPose.rotY,
           cleanPose.onsenSeatId,
           cleanPose.onsenTier,
+          nowIso,
           Number(userId),
         ],
       });
-      return NextResponse.json({ success: true, savedPose: cleanPose });
+      return NextResponse.json({ success: true, savedPose: cleanPose, lastSeenAt: nowIso });
     }
 
     if (!userId || (!isSelf && !pinCode)) {
@@ -353,7 +364,8 @@ export async function PATCH(req: Request) {
         role = ?, workout_type = ?, pet_type = ?, status_text = ?,
         start_weight = ?, goal_weight = ?, body_weight = ?, height_cm = ?, gender = ?,
         species = ?, breed = ?, theme_id = ?,
-        equip_hat = ?, equip_face = ?, equip_armor = ?, equip_weapon = ?, equip_wings = ?, equip_aura = ?, equip_pet_gear = ?, equip_mount = ?, equip_marker = ?, prop_colors = ?
+        equip_hat = ?, equip_face = ?, equip_armor = ?, equip_weapon = ?, equip_wings = ?, equip_aura = ?, equip_pet_gear = ?, equip_mount = ?, equip_marker = ?, prop_colors = ?,
+        last_seen_at = ?
       WHERE id = ?`,
       args: [
         nextName,
@@ -383,6 +395,7 @@ export async function PATCH(req: Request) {
         nextMount,
         nextMarker,
         nextPropColors,
+        new Date().toISOString(),
         userId,
       ],
     });

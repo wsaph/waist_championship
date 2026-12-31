@@ -55,6 +55,29 @@ function resolvePositiveUserId(raw: unknown): number | null {
   return Math.trunc(n);
 }
 
+/**
+ * Extracts the affected `userId` from any watched presence event (`hello_reply`, `move`, `peer_leave`, etc.).
+ */
+export function extractPresenceUserId(
+  event: string,
+  payload: Record<string, unknown>
+): number | null {
+  if (!payload || typeof payload !== 'object') return null;
+  if (event === 'hello_reply') {
+    const reply = payload as IslandHelloReplyPacket;
+    const movePkt = reply.m ? decodeCompactIslandMove(reply.m) : null;
+    return movePkt?.userId ?? resolvePositiveUserId(reply.u);
+  }
+  if (event === 'move') {
+    const movePkt = decodeCompactIslandMove(payload);
+    return movePkt && movePkt.userId > 0 ? movePkt.userId : null;
+  }
+  if ((ONLINE_PRESENCE_WATCHED_EVENTS as readonly string[]).includes(event)) {
+    return resolvePositiveUserId(payload.userId);
+  }
+  return null;
+}
+
 function resolveOnlinePeerMode(peer: Omit<OnlinePeerInfo, 'mode'>): OnlinePeerMode {
   if (peer.busyLabel) return 'busy';
   if (peer.onsenSeatId) return 'onsen';
@@ -437,4 +460,121 @@ export function formatOnlineRecencyTh(lastSeenAt: number, nowMs: number = Date.n
   if (diffMs < 8_000) return 'สดตอนนี้';
   if (diffMs < 60_000) return `${Math.floor(diffMs / 1000)} วิที่แล้ว`;
   return `${Math.floor(diffMs / 60_000)} นาทีที่แล้ว`;
+}
+
+const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+const THAI_SHORT_MONTHS = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+] as const;
+
+/**
+ * Parses an ISO-8601 string, SQLite UTC timestamp (`YYYY-MM-DD HH:MM:SS`), or epoch ms into ms.
+ */
+export function parseLastSeenMs(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed;
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Merges DB `lastSeenAt` with live realtime observations and returns the newest known timestamp.
+ */
+export function resolveEffectiveLastSeenMs(
+  dbLastSeenAt: unknown,
+  livePeer?: OnlinePeerInfo | null,
+  realtimeLastSeenMs?: number | null
+): number | null {
+  const candidates = [
+    parseLastSeenMs(dbLastSeenAt),
+    livePeer ? parseLastSeenMs(livePeer.lastSeenAt) : null,
+    parseLastSeenMs(realtimeLastSeenMs),
+  ].filter((v): v is number => v !== null);
+  if (candidates.length === 0) return null;
+  return Math.max(...candidates);
+}
+
+function toBangkokParts(epochMs: number) {
+  const shifted = new Date(epochMs + BANGKOK_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth();
+  const day = shifted.getUTCDate();
+  const hour = String(shifted.getUTCHours()).padStart(2, '0');
+  const minute = String(shifted.getUTCMinutes()).padStart(2, '0');
+  const daySerial = Math.floor(Date.UTC(year, month, day) / 86_400_000);
+  return {
+    year,
+    beYearFull: year + 543,
+    beYearShort: String(year + 543).slice(-2),
+    month,
+    monthTh: THAI_SHORT_MONTHS[month] ?? '',
+    day,
+    timeLabel: `${hour}:${minute} น.`,
+    daySerial,
+  };
+}
+
+/**
+ * Formats an offline player's last-seen timestamp in clear Thai + Asia/Bangkok clock time.
+ */
+export function formatOfflineLastSeenTh(
+  lastSeenMs: number | null,
+  nowMs: number = Date.now()
+): { shortLabel: string; exactTimeTh: string | null } {
+  if (lastSeenMs === null || !Number.isFinite(lastSeenMs) || lastSeenMs <= 0) {
+    return {
+      shortLabel: 'ยังไม่เคยบันทึกเวลา',
+      exactTimeTh: null,
+    };
+  }
+
+  const seenBkk = toBangkokParts(lastSeenMs);
+  const nowBkk = toBangkokParts(nowMs);
+  const exactTimeTh = `${seenBkk.day} ${seenBkk.monthTh} ${seenBkk.beYearFull} ${seenBkk.timeLabel}`;
+  const diffMs = Math.max(0, nowMs - lastSeenMs);
+
+  if (diffMs < 60_000) {
+    return { shortLabel: 'เมื่อสักครู่', exactTimeTh };
+  }
+  if (diffMs < 60 * 60_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return { shortLabel: `${mins} นาทีที่แล้ว`, exactTimeTh };
+  }
+
+  const dayDiff = nowBkk.daySerial - seenBkk.daySerial;
+  if (dayDiff === 0) {
+    const hours = Math.floor(diffMs / 3_600_000);
+    return { shortLabel: `${hours} ชม.ที่แล้ว (${seenBkk.timeLabel})`, exactTimeTh };
+  }
+  if (dayDiff === 1) {
+    return { shortLabel: `เมื่อวาน ${seenBkk.timeLabel}`, exactTimeTh };
+  }
+  if (seenBkk.year === nowBkk.year) {
+    return {
+      shortLabel: `${seenBkk.day} ${seenBkk.monthTh} ${seenBkk.timeLabel}`,
+      exactTimeTh,
+    };
+  }
+  return {
+    shortLabel: `${seenBkk.day} ${seenBkk.monthTh} ${seenBkk.beYearShort} ${seenBkk.timeLabel}`,
+    exactTimeTh,
+  };
 }

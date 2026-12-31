@@ -53,9 +53,10 @@ export async function broadcastServerSessionKick(
 
 export async function issueUserSessionToken(userId: number): Promise<string> {
   const token = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
   await turso.execute({
-    sql: 'UPDATE users SET active_session_token = ? WHERE id = ?',
-    args: [token, userId],
+    sql: 'UPDATE users SET active_session_token = ?, last_seen_at = ? WHERE id = ?',
+    args: [token, nowIso, userId],
   });
   await broadcastServerSessionKick(userId, token);
   return token;
@@ -80,13 +81,14 @@ export async function verifyOrMigrateSessionToken(
   // Seamless first-time migration when `active_session_token` is still empty in DB:
   // First active device/tab atomically binds its token; any competing second device loses the race and gets kicked.
   const candidateToken = clientToken.length >= 16 ? clientToken : crypto.randomUUID();
+  const nowIso = new Date().toISOString();
   const claimRes = await turso.execute({
     sql: `
       UPDATE users
-      SET active_session_token = ?
+      SET active_session_token = ?, last_seen_at = COALESCE(last_seen_at, ?)
       WHERE id = ? AND (active_session_token IS NULL OR active_session_token = '')
     `,
-    args: [candidateToken, userId],
+    args: [candidateToken, nowIso, userId],
   });
 
   if (Number(claimRes.rowsAffected ?? 0) > 0) {

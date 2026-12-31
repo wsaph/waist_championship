@@ -140,6 +140,35 @@ import {
   type ActiveOwnerPrankState,
 } from '@/src/components/hud/phatze_cat_prank_overlay';
 import {
+  DEFAULT_ROAD_RAGE_VEHICLE_STATE,
+  ROAD_RAGE_COUNTER_EVENT,
+  ROAD_RAGE_COUNTER_HUD_TTL_MS,
+  ROAD_RAGE_COUNTER_LINES,
+  ROAD_RAGE_REALTIME_EVENT,
+  ROAD_RAGE_SPEECH_ACK_EVENT,
+  isRoadRagePrankOverlayAction,
+  isRoadRageVehicleActive,
+  pickRandomRoadRageLine,
+  resolveRoadRageTargetOwner,
+  sanitizeRoadRageVehicleState,
+  type RoadRageCounterEventPayload,
+  type RoadRageCounterKind,
+  type RoadRageVehiclePuppetState,
+} from '@/lib/road_rage_vehicle';
+import {
+  createRoadRageVehicleController,
+  playGuardWhistleSfx,
+  type RoadRageVehicleController,
+} from '@/engine/entities/road_rage_vehicle_entity';
+import {
+  RoadRagePrankOverlay,
+  type ActiveRoadRagePrankState,
+} from '@/src/components/hud/road_rage_prank_overlay';
+import {
+  RoadRageCounterHud,
+  type RoadRageCounterPromptState,
+} from '@/src/components/hud/road_rage_counter_hud';
+import {
   DEFAULT_ISLAND_BGM_TRACK,
   playOnsenBellSfx,
   playOnsenBubbleSfx,
@@ -689,6 +718,27 @@ export default function Arena3DPage() {
   activeOwnerPrankRef.current = activeOwnerPrank;
   const lastHandledPrankUntilRef = useRef<number>(0);
   const lastAckedSpeechIdRef = useRef<number>(0);
+  // Special Road-Rage Vehicle ("เฮียซิ่งหัวร้อน" — Chauffeur Special Mount)
+  const [roadRageState, setRoadRageState] = useState<RoadRageVehiclePuppetState>(
+    DEFAULT_ROAD_RAGE_VEHICLE_STATE
+  );
+  const roadRageStateRef = useRef<RoadRageVehiclePuppetState>(DEFAULT_ROAD_RAGE_VEHICLE_STATE);
+  const roadRageCtrlRef = useRef<RoadRageVehicleController | null>(null);
+  const roadRageActiveOwnerIdRef = useRef<number | null>(null);
+  const [activeRoadRagePrank, setActiveRoadRagePrank] = useState<ActiveRoadRagePrankState | null>(
+    null
+  );
+  const activeRoadRagePrankRef = useRef<ActiveRoadRagePrankState | null>(null);
+  activeRoadRagePrankRef.current = activeRoadRagePrank;
+  const lastHandledVehiclePrankUntilRef = useRef<number>(0);
+  const lastAckedVehicleSpeechIdRef = useRef<number>(0);
+  const [roadRageCounterPrompt, setRoadRageCounterPrompt] =
+    useState<RoadRageCounterPromptState | null>(null);
+  const roadRageGuardChaseUntilRef = useRef<number>(0);
+  const roadRageLocalSteerRef = useRef<{ dx: number; dz: number; sprinting?: boolean } | null>(
+    null
+  );
+  const wasRoadRageCarMovingRef = useRef<boolean>(false);
   const hijackCamSavedRef = useRef<{
     pos: THREE.Vector3;
     target: THREE.Vector3;
@@ -898,13 +948,13 @@ export default function Arena3DPage() {
       uid: number,
       rawPose: PlayerSavedPose,
       opts?: { keepalive?: boolean; force?: boolean }
-    ) => {
-      if (!uid || uid <= 0 || currentUserIdRef.current !== uid) return;
-      if (!getActiveTabSessionToken()) return;
+    ): boolean => {
+      if (!uid || uid <= 0 || currentUserIdRef.current !== uid) return false;
+      if (!getActiveTabSessionToken()) return false;
       const cleanPose = sanitizePlayerPoseInput(rawPose);
-      if (!cleanPose) return;
+      if (!cleanPose) return false;
       if (!opts?.force && !isPoseSignificantlyDifferent(lastDbSyncedPoseRef.current, cleanPose)) {
-        return;
+        return false;
       }
       lastDbSyncedPoseRef.current = cleanPose;
       const bodyStr = JSON.stringify({
@@ -930,7 +980,7 @@ export default function Arena3DPage() {
         } catch {
           // ignore
         }
-        return;
+        return true;
       }
       void sessionFetch('/api/users', {
         method: 'PATCH',
@@ -938,6 +988,42 @@ export default function Arena3DPage() {
         body: bodyStr,
       }).catch(() => {
         // non-fatal; next stop or pagehide will retry
+      });
+      return true;
+    },
+    []
+  );
+
+  const persistLastSeenPresenceToDb = useCallback(
+    (uid: number | null | undefined, opts?: { keepalive?: boolean }) => {
+      if (!uid || uid <= 0 || currentUserIdRef.current !== uid) return;
+      if (!getActiveTabSessionToken()) return;
+      const bodyStr = JSON.stringify({
+        userId: uid,
+        isSelf: true,
+        presenceOnly: true,
+      });
+      if (opts?.keepalive) {
+        try {
+          void fetch('/api/users', {
+            method: 'PATCH',
+            keepalive: true,
+            headers: buildSessionHeaders({ 'Content-Type': 'application/json' }),
+            body: bodyStr,
+          }).catch(() => {
+            // ignore unload network abort
+          });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      void sessionFetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+      }).catch(() => {
+        // non-fatal
       });
     },
     []
@@ -981,17 +1067,17 @@ export default function Arena3DPage() {
     (
       force = false,
       opts?: { keepalive?: boolean; syncDb?: boolean; forceDb?: boolean }
-    ) => {
+    ): boolean => {
       if (spectatorPosSaveTimerRef.current) {
         clearTimeout(spectatorPosSaveTimerRef.current);
         spectatorPosSaveTimerRef.current = null;
       }
-      if (!force && !spectatorPosDirtyRef.current) return;
+      if (!force && !spectatorPosDirtyRef.current) return false;
       spectatorPosDirtyRef.current = false;
       const activeId = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
-      if (activeId === null || activeId <= 0) return;
+      if (activeId === null || activeId <= 0) return false;
       const livePose = buildActivePlayerCurrentPose(activeId);
-      if (!livePose) return;
+      if (!livePose) return false;
 
       const prevY = savedSpectatorPosRef.current[activeId]?.y ?? 0.2;
       savedSpectatorPosRef.current[activeId] = {
@@ -1011,11 +1097,12 @@ export default function Arena3DPage() {
         // ignore storage quota errors
       }
       if (opts?.syncDb !== false) {
-        persistPlayerPoseToDb(activeId, livePose, {
+        return persistPlayerPoseToDb(activeId, livePose, {
           keepalive: opts?.keepalive,
           force: opts?.forceDb,
         });
       }
+      return false;
     },
     [buildActivePlayerCurrentPose, persistPlayerPoseToDb]
   );
@@ -1849,15 +1936,154 @@ export default function Arena3DPage() {
   const applyIncomingSpecialCatStateRef = useRef(applyIncomingSpecialCatState);
   applyIncomingSpecialCatStateRef.current = applyIncomingSpecialCatState;
 
-  // Initial fetch + lightweight fallback poll for `/api/special-cat` (instant delivery also runs via Supabase Realtime)
+  const applyIncomingRoadRageState = useCallback(
+    (rawState: unknown) => {
+      const clean = sanitizeRoadRageVehicleState(rawState);
+      const now = Date.now();
+      roadRageStateRef.current = clean;
+      setRoadRageState(clean);
+      roadRageCtrlRef.current?.applyPuppetCommand(clean, now);
+
+      const ownerId = roadRageActiveOwnerIdRef.current;
+      const viewerId = currentUserIdRef.current;
+      const viewerIsOwner = Boolean(viewerId && ownerId && viewerId === ownerId);
+
+      if (
+        roadRageCtrlRef.current &&
+        isRoadRageVehicleActive(clean) &&
+        clean.speechId > lastAckedVehicleSpeechIdRef.current &&
+        clean.speechText &&
+        clean.speechExpiresAt > now
+      ) {
+        lastAckedVehicleSpeechIdRef.current = clean.speechId;
+        broadcastRealtimeEvent(ROAD_RAGE_SPEECH_ACK_EVENT, {
+          speechId: clean.speechId,
+          viewerIsOwner,
+          ackAt: now,
+        });
+      }
+
+      // Target-side screen pranks (high_beam_flash, black_smoke_screen, hijack_cam)
+      // Trigger for the vehicle's passenger (or any viewer if in solo 'roam' mode and nearby)
+      const isRoamGlobalTarget = clean.targetMode === 'roam' && Boolean(viewerId);
+      if (!viewerIsOwner && !isRoamGlobalTarget) return;
+      if (clean.forcedAction === 'return' || clean.forcedAction === 'nitro_vanish') {
+        activeRoadRagePrankRef.current = null;
+        setActiveRoadRagePrank(null);
+        return;
+      }
+      if (
+        !isAnyGameOpenRef.current &&
+        isRoadRagePrankOverlayAction(clean.forcedAction) &&
+        clean.forcedActionUntil > now &&
+        clean.forcedActionUntil !== lastHandledVehiclePrankUntilRef.current
+      ) {
+        lastHandledVehiclePrankUntilRef.current = clean.forcedActionUntil;
+        const nextPrank: ActiveRoadRagePrankState = {
+          action: clean.forcedAction,
+          driverName: clean.driverName,
+          untilMs: clean.forcedActionUntil,
+          nonce: clean.forcedActionUntil,
+        };
+        activeRoadRagePrankRef.current = nextPrank;
+        setActiveRoadRagePrank(nextPrank);
+        if (
+          clean.forcedAction === 'high_beam_flash' ||
+          clean.forcedAction === 'black_smoke_screen'
+        ) {
+          setShakeScreen(true);
+          setTimeout(() => setShakeScreen(false), 360);
+        }
+      }
+    },
+    [broadcastRealtimeEvent]
+  );
+  const applyIncomingRoadRageStateRef = useRef(applyIncomingRoadRageState);
+  applyIncomingRoadRageStateRef.current = applyIncomingRoadRageState;
+
+  const showTempPlayerCounterBubble = useCallback((actorId: number, line: string) => {
+    const actorMesh = charMeshMapRef.current.get(actorId);
+    const bubbleEl = actorMesh?.speechBubbleEl ?? null;
+    if (!bubbleEl) return;
+    const prevSaved = actorMesh?.lastStatusText ?? '';
+    bubbleEl.textContent = `🤬 ${line}`;
+    bubbleEl.classList.remove('hidden');
+    setTimeout(() => {
+      const latestMesh = charMeshMapRef.current.get(actorId);
+      const latestEl = latestMesh?.speechBubbleEl ?? null;
+      if (!latestEl) return;
+      if (latestEl.textContent === `🤬 ${line}`) {
+        if (prevSaved) {
+          latestEl.textContent = `💬 ${prevSaved}`;
+          latestEl.classList.remove('hidden');
+        } else {
+          latestEl.textContent = '';
+          latestEl.classList.add('hidden');
+        }
+      }
+    }, 4500);
+  }, []);
+
+  const handleRoadRageCounterSelect = useCallback(
+    (kind: RoadRageCounterKind) => {
+      setRoadRageCounterPrompt(null);
+      const myUid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+      const myPlayer = myUid ? playersRef.current.find((p) => p.id === myUid) : null;
+      const actorId = myPlayer?.id ?? 0;
+      const actorName = myPlayer?.name ?? 'ชาวเกาะ';
+      const line = pickRandomRoadRageLine(ROAD_RAGE_COUNTER_LINES[kind]);
+      const now = Date.now();
+
+      if (actorId > 0) {
+        showTempPlayerCounterBubble(actorId, line);
+      }
+
+      const actorMesh = actorId > 0 ? charMeshMapRef.current.get(actorId) : null;
+      roadRageCtrlRef.current?.triggerCounterReaction({
+        actorName,
+        kind,
+        actorPos: actorMesh
+          ? { x: actorMesh.rootGroup.position.x, z: actorMesh.rootGroup.position.z }
+          : null,
+        nowWallMs: now,
+      });
+
+      if (kind === 'call_guard') {
+        roadRageGuardChaseUntilRef.current = now + 7_500;
+        guardRageRef.current = Math.min(10, guardRageRef.current + 2.4);
+        playGuardWhistleSfx();
+        showToast(
+          '🚨',
+          'พี่ยามเป่านกหวีดไล่รถซิ่งแล้ว!',
+          `${actorName} ฟ้องพี่ยาม! พี่ยามกำลังถือส้อมวิ่งกวดเฮียซิ่ง!`
+        );
+      }
+
+      const payload: RoadRageCounterEventPayload = {
+        actorId,
+        actorName,
+        kind,
+        line,
+        sentAt: now,
+      };
+      broadcastRealtimeEvent(
+        ROAD_RAGE_COUNTER_EVENT,
+        payload as unknown as Record<string, unknown>
+      );
+    },
+    [broadcastRealtimeEvent, showTempPlayerCounterBubble, showToast]
+  );
+
+  // Initial fetch + lightweight fallback poll for `/api/special-cat` & `/api/road-rage-vehicle`
   useEffect(() => {
     let cancelled = false;
     const pullSpecialCatState = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const [res, coinsRes] = await Promise.all([
+        const [res, coinsRes, vehicleRes] = await Promise.all([
           fetch('/api/special-cat', { cache: 'no-store' }),
           fetch('/api/special-cat/coins', { cache: 'no-store' }),
+          fetch('/api/road-rage-vehicle', { cache: 'no-store' }),
         ]);
         if (res.ok && !cancelled) {
           const data = await res.json();
@@ -1870,6 +2096,12 @@ export default function Arena3DPage() {
           if (!cancelled && Array.isArray(cData?.coins)) {
             specialCatCoinsDataRef.current = cData.coins;
             specialCatCoinsCtrlRef.current?.syncCoins(cData.coins);
+          }
+        }
+        if (vehicleRes.ok && !cancelled) {
+          const vData = await vehicleRes.json();
+          if (!cancelled && vData?.state) {
+            applyIncomingRoadRageStateRef.current(vData.state);
           }
         }
       } catch {
@@ -3937,6 +4169,39 @@ export default function Arena3DPage() {
         if (payload && typeof payload === 'object' && payload.state) {
           applyIncomingSpecialCatStateRef.current(payload.state);
         }
+      } else if (event === ROAD_RAGE_REALTIME_EVENT) {
+        if (payload && typeof payload === 'object' && payload.state) {
+          applyIncomingRoadRageStateRef.current(payload.state);
+        }
+      } else if (event === ROAD_RAGE_COUNTER_EVENT) {
+        const cp = payload as unknown as Partial<RoadRageCounterEventPayload>;
+        const actorId = Number(cp?.actorId ?? 0);
+        const actorName = String(cp?.actorName ?? 'ชาวเกาะ');
+        const kind = (cp?.kind ?? 'swear_back') as RoadRageCounterKind;
+        const line = String(cp?.line ?? '').trim();
+        if (actorId > 0 && line) {
+          showTempPlayerCounterBubble(actorId, line);
+        }
+        const actorMesh = actorId > 0 ? charMeshMapRef.current.get(actorId) : null;
+        roadRageCtrlRef.current?.triggerCounterReaction({
+          actorName,
+          kind,
+          actorPos: actorMesh
+            ? { x: actorMesh.rootGroup.position.x, z: actorMesh.rootGroup.position.z }
+            : null,
+        });
+        if (kind === 'call_guard') {
+          roadRageGuardChaseUntilRef.current = Date.now() + 7_500;
+          guardRageRef.current = Math.min(10, guardRageRef.current + 2.4);
+          playGuardWhistleSfx();
+          if (!isAnyGameOpenRef.current) {
+            showToast(
+              '🚨',
+              `${actorName} ฟ้องพี่ยามจับรถซิ่ง!`,
+              'พี่ยามเป่านกหวีดคว้าส้อมวิ่งไล่เฮียซิ่งแล้ว!'
+            );
+          }
+        }
       } else if (event === PHATZE_CAT_COIN_DROP_EVENT) {
         const dropped = payload?.coin as SpecialCatDroppedCoin | undefined;
         if (dropped && typeof dropped.token === 'string') {
@@ -4074,6 +4339,8 @@ export default function Arena3DPage() {
         PHATZE_CAT_REALTIME_EVENT,
         PHATZE_CAT_COIN_DROP_EVENT,
         PHATZE_CAT_COIN_CLAIMED_EVENT,
+        ROAD_RAGE_REALTIME_EVENT,
+        ROAD_RAGE_COUNTER_EVENT,
         ...ALL_ONSEN_REALTIME_EVENTS,
         ...ALL_FESTIVAL_REALTIME_EVENTS,
         ...ALL_GAME_REALTIME_EVENTS,
@@ -4184,7 +4451,10 @@ export default function Arena3DPage() {
       }
     };
     const onPageHide = () => {
-      flushSavedSpectatorPositions(true, { keepalive: true, syncDb: true });
+      const syncedPose = flushSavedSpectatorPositions(true, { keepalive: true, syncDb: true });
+      if (!syncedPose) {
+        persistLastSeenPresenceToDb(currentUserIdRef.current, { keepalive: true });
+      }
       emitPeerLeaveOnce();
     };
     window.addEventListener('focus', onVisibilityOrFocus);
@@ -4237,7 +4507,7 @@ export default function Arena3DPage() {
         arenaSyncRef.current = null;
       }
     };
-  }, [showToast, flushSavedSpectatorPositions]);
+  }, [showToast, flushSavedSpectatorPositions, persistLastSeenPresenceToDb]);
 
   useEffect(() => {
     let cancelled = false;
@@ -4413,6 +4683,18 @@ export default function Arena3DPage() {
     return owner ? owner.id : null;
   }, [players, rankedPlayers, specialCatState, specialCatPreview, specialCatClockTick]);
   specialCatActiveOwnerIdRef.current = specialCatActiveOwnerId;
+
+  const roadRageActiveOwnerId = React.useMemo(() => {
+    if (!isRoadRageVehicleActive(roadRageState)) return null;
+    const owner = resolveRoadRageTargetOwner(
+      players,
+      rankedPlayers,
+      roadRageState,
+      specialCatActiveOwnerId
+    );
+    return owner ? owner.id : null;
+  }, [players, rankedPlayers, roadRageState, specialCatActiveOwnerId]);
+  roadRageActiveOwnerIdRef.current = roadRageActiveOwnerId;
 
   // ลายเซ็นเฉพาะฟิลด์ที่ส่งผลต่อโมเดลและตำแหน่ง 3D ในสนาม เพื่อไม่ให้ฉาก 3D ถูกรีเซ็ตหากเปลี่ยนแค่แต้มหรือข้อความพูดคุย
   const sceneSignature = React.useMemo(() => {
@@ -5968,6 +6250,13 @@ export default function Arena3DPage() {
     phatzeCatCtrlRef.current = phatzeCatController;
     phatzeCatController.applyPuppetCommand(specialCatStateRef.current);
 
+    const roadRageVehicleController = createRoadRageVehicleController({
+      scene,
+      labelsContainer,
+    });
+    roadRageCtrlRef.current = roadRageVehicleController;
+    roadRageVehicleController.applyPuppetCommand(roadRageStateRef.current);
+
     const specialCatCoinsController = createSpecialCatCoinsController(scene, sampleIslandGroundY);
     specialCatCoinsCtrlRef.current = specialCatCoinsController;
     specialCatCoinsController.syncCoins(specialCatCoinsDataRef.current);
@@ -6831,6 +7120,7 @@ export default function Arena3DPage() {
         isPetRacingOnTrack,
         isSoakingInOnsen,
         p.id === specialCatActiveOwnerIdRef.current,
+        p.id === roadRageActiveOwnerIdRef.current,
       ]);
     };
 
@@ -6929,6 +7219,7 @@ export default function Arena3DPage() {
         : null;
       const netPower = powerMeta ? powerMeta.netPower : 0;
       const isSoakingInOnsen = onsenSoakersRef.current.has(p.id);
+      const isRoadRageRider = p.id === roadRageActiveOwnerIdRef.current;
       const charParts = buildCharacterMesh({
         colorHex: p.colorHex || style.bodyColor,
         accessory: 'none',
@@ -6944,7 +7235,7 @@ export default function Arena3DPage() {
         equipWeapon: p.equipWeapon || 'weapon_none',
         equipWings: p.equipWings || 'wings_none',
         equipAura: p.equipAura || 'aura_none',
-        equipMount: p.equipMount || 'mount_none',
+        equipMount: isRoadRageRider ? 'mount_none' : p.equipMount || 'mount_none',
         propColors: p.propColors,
         animMode: 'spectator',
         animSeed: idx,
@@ -7806,6 +8097,7 @@ export default function Arena3DPage() {
       uid: initialCurrentUserId,
       paired: initialPaired,
       specialCatOwnerId: specialCatActiveOwnerIdRef.current,
+      roadRageOwnerId: roadRageActiveOwnerIdRef.current,
       soakers: Array.from(onsenSoakersRef.current.keys()).sort((a, b) => a - b),
       players: initialPlayers.map((p) => [
         p.id,
@@ -7845,6 +8137,7 @@ export default function Arena3DPage() {
           uid: nextCurrentUserId,
           paired: nextPaired,
           specialCatOwnerId: specialCatActiveOwnerIdRef.current,
+          roadRageOwnerId: roadRageActiveOwnerIdRef.current,
           soakers: Array.from(onsenSoakersRef.current.keys()).sort((a, b) => a - b),
           players: nextPlayers.map((p) => [
             p.id,
@@ -8720,11 +9013,14 @@ export default function Arena3DPage() {
               isWalking = true;
             } else if (walkTargetRef.current) {
               wasAxisWalkingForCatCoin = false;
+              const arriveThreshold = roadRageVehicleController.isControllingPassenger(c.id)
+                ? 0.95
+                : 0.25;
               const finalDist = Math.hypot(
                 walkTargetRef.current.x - c.rootGroup.position.x,
                 walkTargetRef.current.z - c.rootGroup.position.z
               );
-              if (finalDist > 0.25) {
+              if (finalDist > arriveThreshold) {
                 const steer = isFestivalWorldReplaced
                   ? walkTargetRef.current
                   : resolveIslandBridgeSteerTarget(
@@ -8749,6 +9045,15 @@ export default function Arena3DPage() {
             const isFestivalSeatLocked = Boolean(
               festivalSceneController?.isPlayerMovementLocked?.(c.id)
             );
+            const isCarriedByRoadRage = roadRageVehicleController.isControllingPassenger(c.id);
+            if (isCarriedByRoadRage && !isFestivalSeatLocked) {
+              roadRageLocalSteerRef.current = isWalking
+                ? { dx, dz, sprinting: isSprintHeld }
+                : null;
+              isWalking = false;
+            } else if (c.id === roadRageActiveOwnerIdRef.current) {
+              roadRageLocalSteerRef.current = null;
+            }
             if (isFestivalSeatLocked) {
               isWalking = false;
               walkTargetRef.current = null;
@@ -9669,6 +9974,36 @@ export default function Arena3DPage() {
             } else {
               ejectSpectatorOffTrack(single.mesh, single.info, 'fork');
             }
+          } else if (
+            Date.now() < roadRageGuardChaseUntilRef.current &&
+            isRoadRageVehicleActive(roadRageStateRef.current)
+          ) {
+            // 🚗🚨 พี่ยามวิ่งถือส้อมไล่รถซิ่งหัวร้อนหลังมีชาวเกาะกดฟ้อง หรือโดนเฮียซิ่งบีบแตรกวน!
+            setCharacterExpression(guardParts, 'angry');
+            const nextKey = 'chase-road-rage';
+            if (guardBadgeEl && currentGuardBadgeKey !== nextKey) {
+              currentGuardBadgeKey = nextKey;
+              guardBadgeEl.className = 'player-tag-pill player-tag-pill--alert';
+              guardBadgeEl.textContent = '🚨 ไล่รถซิ่งหัวร้อน!';
+            }
+            const vehPos = roadRageVehicleController.getWorldPosition();
+            const toVehX = vehPos.x - gPos.x;
+            const toVehZ = vehPos.z - gPos.z;
+            const distToVeh = Math.hypot(toVehX, toVehZ);
+            if (distToVeh > 2.6) {
+              const gSpeed = 0.24;
+              gPos.x += (toVehX / distToVeh) * gSpeed;
+              gPos.z += (toVehZ / distToVeh) * gSpeed;
+              guardParts.rootGroup.rotation.y = Math.atan2(-toVehZ, toVehX);
+              guardParts.bounceGroup.position.y = Math.abs(Math.sin(elapsed * 15)) * 0.25;
+              guardParts.legL.rotation.z = Math.sin(elapsed * 15) * 0.72;
+              guardParts.legR.rotation.z = -Math.sin(elapsed * 15) * 0.72;
+              guardParts.armR.rotation.z = 0.62 + Math.sin(elapsed * 19) * 0.55;
+              guardParts.armL.rotation.z = -Math.sin(elapsed * 15) * 0.24;
+            } else {
+              guardParts.rootGroup.rotation.y = Math.atan2(-toVehZ, toVehX);
+              guardParts.armR.rotation.z = 0.8 + Math.sin(elapsed * 20) * 0.45;
+            }
           } else {
             // ค่อยๆ สงบลงตามเวลา แต่ถ้าเกรี้ยวกราดหนัก (>= 5) จะพาลขว้างอาหารใส่คนรอบข้างแม้ไม่ได้ข้ามสนาม!
             guardRageRef.current = Math.max(0, guardRageRef.current - 0.0012);
@@ -10069,6 +10404,209 @@ export default function Arena3DPage() {
           );
         }
 
+        // Update Special Road-Rage Vehicle ("เฮียซิ่งหัวร้อน" — Chauffeur Special Mount)
+        {
+          const nowWallMs = Date.now();
+          const vehicleLive = isRoadRageVehicleActive(roadRageStateRef.current);
+          const vOwnerId = roadRageActiveOwnerIdRef.current;
+          const vOwnerMesh = vOwnerId !== null ? meshMap.get(vOwnerId) ?? null : null;
+          const vehiclePeers: Array<{ id: number; name: string; position: THREE.Vector3 }> = [];
+          for (let mi = 0; mi < meshes.length; mi++) {
+            const other = meshes[mi];
+            if (other.id !== vOwnerId) {
+              vehiclePeers.push({
+                id: other.id,
+                name: other.player.name,
+                position: other.rootGroup.position,
+              });
+            }
+          }
+          const isLocalVehicleOwner = Boolean(
+            vOwnerId !== null &&
+              (walkingSpectatorIdRef.current === vOwnerId || currentUserIdRef.current === vOwnerId)
+          );
+          const isRemoteVehicleOwnerOnline = Boolean(
+            vOwnerId !== null &&
+              !isLocalVehicleOwner &&
+              nowWallMs - (remoteLiveEventAtRef.current[vOwnerId] ?? 0) < 60_000
+          );
+          const ownerSeatBlocked = Boolean(
+            vOwnerMesh &&
+              ((!isFestivalWorldReplaced && onsenSoakersRef.current.has(vOwnerMesh.id)) ||
+                festivalSceneController?.isPlayerMovementLocked?.(vOwnerMesh.id))
+          );
+          const catDbg = phatzeCatController.getDebugState();
+
+          roadRageVehicleController.update({
+            delta,
+            elapsed,
+            nowWallMs,
+            active: vehicleLive,
+            ownerUserId: vOwnerMesh ? vOwnerMesh.id : null,
+            ownerName: vOwnerMesh ? vOwnerMesh.player.name : null,
+            ownerPos: vOwnerMesh ? vOwnerMesh.rootGroup.position : null,
+            ownerRotY: vOwnerMesh ? vOwnerMesh.rootGroup.rotation.y : 0,
+            isLocalOwnerClient: isLocalVehicleOwner,
+            isRemoteOwnerOnline: isRemoteVehicleOwnerOnline,
+            ownerSeatBlocked,
+            localSteerDir: isLocalVehicleOwner ? roadRageLocalSteerRef.current : null,
+            peers: vehiclePeers,
+            calicoCatPos: catDbg.active && catDbg.isVisible ? phatzeCatController.getWorldPosition() : null,
+            guardPos: isFestivalWorldReplaced ? null : guardParts.rootGroup.position,
+            walkBounds: getActiveWalkBounds(),
+            obstacles: getActiveObstacles(),
+            camera,
+            tagLayout,
+            sampleGroundY: sampleActiveGroundY,
+            onVictimProvoked: (ev) => {
+              const localViewerId = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+              if (localViewerId !== null && ev.victimId === localViewerId && !isAnyGameOpenRef.current) {
+                setRoadRageCounterPrompt({
+                  driverName: ev.driverName,
+                  insultLine: ev.line,
+                  expiresAtMs: nowWallMs + ROAD_RAGE_COUNTER_HUD_TTL_MS,
+                  nonce: nowWallMs,
+                });
+              }
+            },
+            onGuardProvoked: () => {
+              roadRageGuardChaseUntilRef.current = nowWallMs + 6_500;
+              guardRageRef.current = Math.min(10, guardRageRef.current + 1.5);
+              playGuardWhistleSfx();
+            },
+          });
+
+          // Seat the Target Player cleanly inside the open passenger spot with ZERO 1-frame lag!
+          if (vOwnerMesh && roadRageVehicleController.isControllingPassenger(vOwnerMesh.id)) {
+            const seatPose = roadRageVehicleController.getPassengerSeatWorldPose();
+            if (seatPose) {
+              const prevX = vOwnerMesh.rootGroup.position.x;
+              const prevZ = vOwnerMesh.rootGroup.position.z;
+              vOwnerMesh.rootGroup.position.set(seatPose.x, seatPose.y, seatPose.z);
+              vOwnerMesh.targetPos.set(seatPose.x, seatPose.y, seatPose.z);
+              vOwnerMesh.rootGroup.rotation.y = seatPose.rotY;
+              vOwnerMesh.bounceGroup.position.set(0, 0, 0);
+              vOwnerMesh.bounceGroup.rotation.set(0, 0, 0);
+              if (vOwnerMesh.charParts?.groundPropGroup) {
+                vOwnerMesh.charParts.groundPropGroup.visible = false;
+              }
+
+              const moveStepDx = seatPose.x - prevX;
+              const moveStepDz = seatPose.z - prevZ;
+              const movedDist = Math.hypot(moveStepDx, moveStepDz);
+              const isCarMoving = movedDist > 0.015;
+
+              const hSc = vOwnerMesh.charParts?.formHeightScale ?? 1;
+              const rSc = vOwnerMesh.rankScale ?? 1;
+              const rLift = (vOwnerMesh.charParts?.riderGroup?.position.y ?? 0) * hSc * rSc;
+              if (vOwnerMesh.id === liveCurrentUserId) {
+                plumbobMesh.position.set(
+                  seatPose.x,
+                  seatPose.y + rLift + 3.55 * hSc * rSc + Math.sin(elapsed * 3.5) * 0.14,
+                  seatPose.z
+                );
+              }
+              if (vOwnerMesh.id === leaderIdRef.current) {
+                crownMesh.position.set(
+                  seatPose.x + 0.05,
+                  seatPose.y + rLift + 2.85 * hSc * rSc + Math.sin(elapsed * 4) * 0.08,
+                  seatPose.z
+                );
+              }
+              if (vOwnerMesh.id === loserIdRef.current && meshes.length > 1) {
+                flameParticles.forEach((fp, fIdx) => {
+                  const t = (elapsed * fp.speed + fp.offset) % 1;
+                  fp.mesh.position.set(
+                    seatPose.x - 0.7 - t * 1.4,
+                    seatPose.y + 0.6 + t * 1.1,
+                    seatPose.z + Math.sin(elapsed * 8 + fIdx) * 0.28
+                  );
+                });
+              }
+              if (vOwnerMesh.tagEl) {
+                const isMeRider = vOwnerMesh.id === liveCurrentUserId;
+                const hasRiderSpeech = Boolean(
+                  vOwnerMesh.speechBubbleEl &&
+                    !vOwnerMesh.speechBubbleEl.classList.contains('hidden')
+                );
+                tagLayout.submit({
+                  el: vOwnerMesh.tagEl,
+                  worldX: seatPose.x,
+                  worldY: seatPose.y + rLift + 2.65 * hSc * rSc,
+                  worldZ: seatPose.z,
+                  category: 'player',
+                  fullWidth: hasRiderSpeech ? 170 : 122,
+                  compactWidth: 96,
+                  height: hasRiderSpeech ? 44 : 26,
+                  nearWalkerRadius: 18,
+                  forceExpanded: isMeRider || hasRiderSpeech,
+                  neverCull: isMeRider,
+                });
+              }
+
+              // Broadcast live passenger position when THIS client is the vehicle's passenger!
+              if (isLocalVehicleOwner) {
+                if (isCarMoving && activeCamMode === 'follow') {
+                  cameraController.notifyTargetMoving(
+                    moveStepDx / movedDist,
+                    moveStepDz / movedDist,
+                    delta
+                  );
+                }
+                savedSpectatorPosRef.current[vOwnerMesh.id] = {
+                  x: seatPose.x,
+                  y: seatPose.y,
+                  z: seatPose.z,
+                  rotY: seatPose.rotY,
+                };
+                if (isCarMoving) {
+                  spectatorPosDirtyRef.current = true;
+                  if (spectatorPosSaveTimerRef.current) {
+                    clearTimeout(spectatorPosSaveTimerRef.current);
+                    spectatorPosSaveTimerRef.current = null;
+                  }
+                } else if (
+                  wasRoadRageCarMovingRef.current &&
+                  spectatorPosDirtyRef.current &&
+                  !spectatorPosSaveTimerRef.current
+                ) {
+                  spectatorPosSaveTimerRef.current = setTimeout(() => {
+                    flushSavedSpectatorPositions();
+                  }, 2500);
+                }
+                if (arenaSyncRef.current) {
+                  if (isCarMoving && now - lastMoveBroadcastAtRef.current >= 120) {
+                    lastMoveBroadcastAtRef.current = now;
+                    const compactMove = encodeCompactIslandMove({
+                      userId: vOwnerMesh.id,
+                      x: seatPose.x,
+                      z: seatPose.z,
+                      vx: moveStepDx / Math.max(delta, 0.016),
+                      vz: moveStepDz / Math.max(delta, 0.016),
+                      rotY: seatPose.rotY,
+                      isWalking: true,
+                    });
+                    broadcastRealtimeEvent('move', { d: compactMove });
+                  } else if (!isCarMoving && wasRoadRageCarMovingRef.current) {
+                    lastMoveBroadcastAtRef.current = now;
+                    const compactStop = encodeCompactIslandMove({
+                      userId: vOwnerMesh.id,
+                      x: seatPose.x,
+                      z: seatPose.z,
+                      vx: 0,
+                      vz: 0,
+                      rotY: seatPose.rotY,
+                      isWalking: false,
+                    });
+                    broadcastRealtimeEvent('move', { d: compactStop });
+                  }
+                }
+                wasRoadRageCarMovingRef.current = isCarMoving;
+              }
+            }
+          }
+        }
+
         if (festivalSceneController) {
           festivalAvatarsMap.clear();
           for (let mi = 0; mi < meshes.length; mi++) {
@@ -10187,19 +10725,32 @@ export default function Arena3DPage() {
           currentUserIdRef.current === specialCatActiveOwnerIdRef.current &&
           !isAnyGameOpenRef.current;
 
-        if (isHijackCamLive) {
+        const activeVehicleCamPrank = activeRoadRagePrankRef.current;
+        const isVehicleHijackCamLive =
+          !isHijackCamLive &&
+          Boolean(activeVehicleCamPrank) &&
+          activeVehicleCamPrank?.action === 'hijack_cam' &&
+          Date.now() < (activeVehicleCamPrank?.untilMs ?? 0) &&
+          !isAnyGameOpenRef.current;
+
+        if (isHijackCamLive || isVehicleHijackCamLive) {
           if (!hijackCamSavedRef.current) {
             hijackCamSavedRef.current = {
               pos: camera.position.clone(),
               target: controls.target.clone(),
             };
           }
-          const catPosNow = phatzeCatController.getWorldPosition();
+          const focusPosNow = isVehicleHijackCamLive
+            ? roadRageVehicleController.getWorldPosition()
+            : phatzeCatController.getWorldPosition();
           const alpha = 1 - Math.exp(-7.5 * delta);
-          camera.position.x += (catPosNow.x - camera.position.x) * alpha;
-          camera.position.y += (catPosNow.y + 2.35 - camera.position.y) * alpha;
-          camera.position.z += (catPosNow.z + 4.9 - camera.position.z) * alpha;
-          camera.lookAt(catPosNow.x, catPosNow.y + 0.85, catPosNow.z);
+          const camOffsetY = isVehicleHijackCamLive ? 3.1 : 2.35;
+          const camOffsetZ = isVehicleHijackCamLive ? 6.2 : 4.9;
+          const lookY = isVehicleHijackCamLive ? 1.55 : 0.85;
+          camera.position.x += (focusPosNow.x - camera.position.x) * alpha;
+          camera.position.y += (focusPosNow.y + camOffsetY - camera.position.y) * alpha;
+          camera.position.z += (focusPosNow.z + camOffsetZ - camera.position.z) * alpha;
+          camera.lookAt(focusPosNow.x, focusPosNow.y + lookY, focusPosNow.z);
         } else {
           if (hijackCamSavedRef.current) {
             if (cameraController.getMode() === 'overview') {
@@ -10362,6 +10913,29 @@ export default function Arena3DPage() {
 
       if (phatzeCatController.handleClick(raycaster)) {
         return;
+      }
+
+      {
+        const clickUid = walkingSpectatorIdRef.current ?? currentUserIdRef.current;
+        const clickPlayer = clickUid ? playersRef.current.find((pl) => pl.id === clickUid) : null;
+        if (
+          roadRageVehicleController.handleClick(
+            raycaster,
+            clickPlayer ? { id: clickPlayer.id, name: clickPlayer.name } : null
+          )
+        ) {
+          if (!isAnyGameOpenRef.current) {
+            const dbg = roadRageVehicleController.getDebugState();
+            const nowClick = Date.now();
+            setRoadRageCounterPrompt({
+              driverName: dbg.driverName,
+              insultLine: dbg.bubbleText || 'จิ้มรถกูหาพ่อมึงเหรอ!! 🤬',
+              expiresAtMs: nowClick + ROAD_RAGE_COUNTER_HUD_TTL_MS,
+              nonce: nowClick,
+            });
+          }
+          return;
+        }
       }
 
       if (
@@ -10642,6 +11216,8 @@ export default function Arena3DPage() {
       fortuneBoothController.dispose();
       phatzeCatController.dispose();
       phatzeCatCtrlRef.current = null;
+      roadRageVehicleController.dispose();
+      roadRageCtrlRef.current = null;
       specialCatCoinsController.dispose();
       specialCatCoinsCtrlRef.current = null;
       window.removeEventListener('keydown', handleSpecialCatKeyGuard);
@@ -10714,6 +11290,7 @@ export default function Arena3DPage() {
     currentUserId,
     onsenSoakerVersion,
     specialCatActiveOwnerId,
+    roadRageActiveOwnerId,
   ]);
 
   // Incremental North Village House Sync (updates village meshes & obstacles without tearing down main THREE.Scene)
@@ -11749,8 +12326,15 @@ export default function Arena3DPage() {
     if (leavingUid && leavingUid > 0) {
       broadcastRealtimeEvent(PEER_LEAVE_REALTIME_EVENT, { userId: leavingUid });
     }
-    // บันทึกพิกัดล่าสุด (รวมถึงตำแหน่ง/สถานะแช่ออนเซ็นถ้ากำลังแช่อยู่) ลง DB ก่อนล้างเซสชัน!
-    flushSavedSpectatorPositions(true, { keepalive: true, syncDb: true, forceDb: true });
+    // บันทึกพิกัดล่าสุด (รวมถึงตำแหน่ง/สถานะแช่ออนเซ็นถ้ากำลังแช่อยู่) และเวลาออนไลน์ล่าสุดลง DB ก่อนล้างเซสชัน!
+    const syncedPose = flushSavedSpectatorPositions(true, {
+      keepalive: true,
+      syncDb: true,
+      forceDb: true,
+    });
+    if (!syncedPose) {
+      persistLastSeenPresenceToDb(currentUserIdRef.current, { keepalive: true });
+    }
     clearTabSession();
     restoredDbPoseForUidRef.current = null;
     lastDbSyncedPoseRef.current = null;
@@ -14614,6 +15198,20 @@ export default function Arena3DPage() {
           activeOwnerPrankRef.current = null;
           setActiveOwnerPrank(null);
         }}
+      />
+
+      <RoadRagePrankOverlay
+        prank={activeRoadRagePrank}
+        onDismiss={() => {
+          activeRoadRagePrankRef.current = null;
+          setActiveRoadRagePrank(null);
+        }}
+      />
+
+      <RoadRageCounterHud
+        prompt={roadRageCounterPrompt}
+        onSelectCounter={handleRoadRageCounterSelect}
+        onDismiss={() => setRoadRageCounterPrompt(null)}
       />
 
       <GuardDanceLoader visible={!initialArenaReady} />

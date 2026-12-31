@@ -8,6 +8,7 @@ import {
   ONLINE_PRESENCE_WATCHED_EVENTS,
   applyRealtimeEventToOnlinePeers,
   countActiveOnlinePeers,
+  extractPresenceUserId,
   isOnlinePeerActive,
   pruneStaleOnlinePeers,
   type OnlinePeerInfo,
@@ -43,8 +44,27 @@ import {
   type DevConsoleParticipant,
 } from '@/src/components/dev/normal_island_console';
 import { DefaultFestivalAdminCard } from '@/src/components/dev/default_festival_admin_card';
+import {
+  RoadRageVehicleConsole,
+  computeOptimisticVehicleSpeechDurationMs,
+  type RoadRageVehiclePatch,
+  type VehicleChatMessage,
+  type VehicleSpeechDurationPreset,
+} from '@/src/components/dev/road_rage_vehicle_console';
+import {
+  DEFAULT_ROAD_RAGE_VEHICLE_STATE,
+  ROAD_RAGE_COUNTER_EVENT,
+  ROAD_RAGE_REALTIME_EVENT,
+  ROAD_RAGE_SPEECH_ACK_EVENT,
+  getRoadRageVehicleMeta,
+  isRoadRageSpeechPinned,
+  isRoadRageVehicleActive,
+  resolveRoadRageTargetOwner,
+  type RoadRageCounterEventPayload,
+  type RoadRageVehiclePuppetState,
+} from '@/lib/road_rage_vehicle';
 
-type ConsoleViewMode = 'chat' | 'control';
+type ConsoleViewMode = 'chat' | 'vehicle' | 'control';
 type SpeechDurationPreset = 'auto' | '8' | '15' | 'pin';
 
 interface ChatMessage {
@@ -145,13 +165,24 @@ function CatDevConsoleInner() {
   const searchParams = useSearchParams();
   const initialSay = searchParams.get('say') || '';
   const initialModeParam = searchParams.get('mode');
+  const initialTabParam = searchParams.get('tab');
 
   const [viewMode, setViewMode] = useState<ConsoleViewMode>(
-    initialModeParam === 'control' ? 'control' : 'chat'
+    initialTabParam === 'vehicle'
+      ? 'vehicle'
+      : initialModeParam === 'control'
+        ? 'control'
+        : 'chat'
   );
   const [activeControlTab, setActiveControlTab] = useState<string>('normal');
 
   const [catState, setCatState] = useState<SpecialCatPuppetState>(DEFAULT_SPECIAL_CAT_PUPPET_STATE);
+  const [vehicleState, setVehicleState] = useState<RoadRageVehiclePuppetState>(
+    DEFAULT_ROAD_RAGE_VEHICLE_STATE
+  );
+  const [vehicleBusy, setVehicleBusy] = useState<boolean>(false);
+  const [vehicleMessages, setVehicleMessages] = useState<VehicleChatMessage[]>([]);
+  const [vehiclePassengerLiveText, setVehiclePassengerLiveText] = useState<string>('');
   const [participants, setParticipants] = useState<DevConsoleParticipant[]>([]);
   const [speechInput, setSpeechInput] = useState(initialSay);
   const [durationPreset, setDurationPreset] = useState<SpeechDurationPreset>('auto');
@@ -168,6 +199,7 @@ function CatDevConsoleInner() {
   const [activeGroundCoins, setActiveGroundCoins] = useState<number | null>(null);
   const [realtimeReady, setRealtimeReady] = useState<boolean>(false);
   const [onlinePeers, setOnlinePeers] = useState<Record<number, OnlinePeerInfo>>({});
+  const [lastSeenHistory, setLastSeenHistory] = useState<Record<number, number>>({});
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [ownerLiveText, setOwnerLiveText] = useState<string>('');
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -180,9 +212,13 @@ function CatDevConsoleInner() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const ownerIdRef = useRef<number | null>(null);
+  const vehicleTargetIdRef = useRef<number | null>(null);
   const ownerStatusDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const vehicleStatusDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenSpeechIdsRef = useRef<Set<number>>(new Set());
   const speechAckMapRef = useRef<Map<number, 'island' | 'owner'>>(new Map());
+  const seenVehicleSpeechIdsRef = useRef<Set<number>>(new Set());
+  const vehicleSpeechAckMapRef = useRef<Map<number, 'island' | 'owner'>>(new Map());
   const initialOwnerSeededRef = useRef<boolean>(false);
 
   // Tick once per second for live speech countdown & expired status transitions
@@ -201,9 +237,24 @@ function CatDevConsoleInner() {
     [participants, catState]
   );
 
+  const resolvedVehicleTarget = useMemo(
+    () =>
+      resolveRoadRageTargetOwner(
+        participants,
+        participants,
+        vehicleState,
+        resolvedOwner?.id ?? null
+      ),
+    [participants, vehicleState, resolvedOwner]
+  );
+
   useEffect(() => {
     ownerIdRef.current = resolvedOwner?.id ?? null;
   }, [resolvedOwner]);
+
+  useEffect(() => {
+    vehicleTargetIdRef.current = resolvedVehicleTarget?.id ?? null;
+  }, [resolvedVehicleTarget]);
 
   // Seed owner's existing island bubble once on load if present
   useEffect(() => {
@@ -237,7 +288,24 @@ function CatDevConsoleInner() {
       if (ownerStatusDebounceRef.current) {
         clearTimeout(ownerStatusDebounceRef.current);
       }
+      if (vehicleStatusDebounceRef.current) {
+        clearTimeout(vehicleStatusDebounceRef.current);
+      }
     };
+  }, []);
+
+  const appendVehicleSystemMessage = useCallback((label: string) => {
+    const now = Date.now();
+    setVehicleMessages((prev) => [
+      ...prev.slice(-79),
+      {
+        id: `vsys-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        sender: 'system',
+        text: label,
+        at: formatTimeTh(now),
+        createdAtMs: now,
+      },
+    ]);
   }, []);
 
   const appendSystemMessage = useCallback((label: string) => {
@@ -263,13 +331,79 @@ function CatDevConsoleInner() {
       events: [
         PHATZE_CAT_REALTIME_EVENT,
         PHATZE_CAT_SPEECH_ACK_EVENT,
+        ROAD_RAGE_REALTIME_EVENT,
+        ROAD_RAGE_SPEECH_ACK_EVENT,
+        ROAD_RAGE_COUNTER_EVENT,
         NY_ADMIN_CONTROL_EVENT,
         ...ONLINE_PRESENCE_WATCHED_EVENTS,
       ],
       onEvent: (ev, payload) => {
-        setOnlinePeers((prev) => applyRealtimeEventToOnlinePeers(prev, ev, payload));
+        const now = Date.now();
+        setOnlinePeers((prev) => applyRealtimeEventToOnlinePeers(prev, ev, payload, now));
+        const presenceUid = extractPresenceUserId(ev, payload);
+        if (presenceUid) {
+          setLastSeenHistory((hist) =>
+            hist[presenceUid] === now ? hist : { ...hist, [presenceUid]: now }
+          );
+        }
         if (ev === NY_ADMIN_CONTROL_EVENT && payload?.control) {
           setNyControl(sanitizeNewYearControlState(payload.control));
+        } else if (ev === ROAD_RAGE_SPEECH_ACK_EVENT) {
+          const sid = Number(payload.speechId ?? 0);
+          if (!sid) return;
+          const level: 'island' | 'owner' = payload.viewerIsOwner ? 'owner' : 'island';
+          const prevLevel = vehicleSpeechAckMapRef.current.get(sid);
+          if (prevLevel === 'owner') return;
+          vehicleSpeechAckMapRef.current.set(sid, level);
+          setVehicleMessages((prev) =>
+            prev.map((m) =>
+              m.speechId === sid && m.ackStatus !== 'owner' ? { ...m, ackStatus: level } : m
+            )
+          );
+        } else if (ev === ROAD_RAGE_REALTIME_EVENT && payload.state) {
+          const incoming = payload.state as RoadRageVehiclePuppetState;
+          setVehicleState(incoming);
+          if (
+            incoming.speechId > 0 &&
+            incoming.speechText &&
+            !seenVehicleSpeechIdsRef.current.has(incoming.speechId)
+          ) {
+            seenVehicleSpeechIdsRef.current.add(incoming.speechId);
+            const tNow = Date.now();
+            setVehicleMessages((prev) => [
+              ...prev.slice(-79),
+              {
+                id: `veh-sync-${incoming.speechId}`,
+                sender: 'driver',
+                text: incoming.speechText,
+                at: formatTimeTh(tNow),
+                createdAtMs: tNow,
+                expiresAtMs: incoming.speechExpiresAt,
+                pinned: isRoadRageSpeechPinned(incoming, tNow),
+                speechId: incoming.speechId,
+                status: 'sent',
+                ackStatus: vehicleSpeechAckMapRef.current.get(incoming.speechId),
+                tts: incoming.speakAloud,
+              },
+            ]);
+          }
+        } else if (ev === ROAD_RAGE_COUNTER_EVENT) {
+          const cPayload = payload as unknown as Partial<RoadRageCounterEventPayload>;
+          const line = String(cPayload.line ?? '').trim();
+          if (!line) return;
+          const tNow = Date.now();
+          setVehicleMessages((prev) => [
+            ...prev.slice(-79),
+            {
+              id: `vcounter-${tNow}-${Math.random().toString(36).slice(2, 6)}`,
+              sender: 'counter',
+              actorName: String(cPayload.actorName ?? 'ผู้เล่นบนเกาะ'),
+              counterKind: cPayload.kind,
+              text: line,
+              at: formatTimeTh(tNow),
+              createdAtMs: tNow,
+            },
+          ]);
         } else if (ev === PHATZE_CAT_SPEECH_ACK_EVENT) {
           const sid = Number(payload.speechId ?? 0);
           if (!sid) return;
@@ -311,8 +445,35 @@ function CatDevConsoleInner() {
           }
         } else if (ev === 'status') {
           const uid = typeof payload.userId === 'number' ? payload.userId : Number(payload.userId);
-          if (!uid || uid !== ownerIdRef.current) return;
           const nextText = String(payload.statusText ?? '').trim();
+          if (uid && uid === vehicleTargetIdRef.current) {
+            setVehiclePassengerLiveText(nextText);
+            if (vehicleStatusDebounceRef.current) {
+              clearTimeout(vehicleStatusDebounceRef.current);
+            }
+            if (nextText) {
+              vehicleStatusDebounceRef.current = setTimeout(() => {
+                const committed = nextText;
+                const tNow = Date.now();
+                setVehiclePassengerLiveText('');
+                setVehicleMessages((prev) => {
+                  const last = prev[prev.length - 1];
+                  if (last && last.sender === 'passenger' && last.text === committed) return prev;
+                  return [
+                    ...prev.slice(-79),
+                    {
+                      id: `vpass-${tNow}-${Math.random().toString(36).slice(2, 6)}`,
+                      sender: 'passenger',
+                      text: committed,
+                      at: formatTimeTh(tNow),
+                      createdAtMs: tNow,
+                    },
+                  ];
+                });
+              }, 1400);
+            }
+          }
+          if (!uid || uid !== ownerIdRef.current) return;
           setOwnerLiveText(nextText);
           if (ownerStatusDebounceRef.current) {
             clearTimeout(ownerStatusDebounceRef.current);
@@ -378,17 +539,18 @@ function CatDevConsoleInner() {
     };
   }, []);
 
-  // Re-probe online players immediately when opening the Dev Control view
+  // Re-probe online players immediately when switching to Dev Control or Vehicle tab
   useEffect(() => {
-    if (viewMode === 'control') {
+    if (viewMode === 'control' || viewMode === 'vehicle') {
       syncRef.current?.requestHello();
     }
   }, [viewMode]);
 
   const loadInitialData = useCallback(async () => {
     try {
-      const [catRes, weightsRes, nyRes] = await Promise.all([
+      const [catRes, vehicleRes, weightsRes, nyRes] = await Promise.all([
         fetch('/api/special-cat', { cache: 'no-store' }),
+        fetch('/api/road-rage-vehicle', { cache: 'no-store' }),
         fetch('/api/weights', { cache: 'no-store' }),
         fetch(`${NEW_YEAR_API_BASE}?kind=control`, { cache: 'no-store' }),
       ]);
@@ -398,6 +560,15 @@ function CatDevConsoleInner() {
           setCatState(d.state);
           if (d.state.speechId > 0) {
             seenSpeechIdsRef.current.add(d.state.speechId);
+          }
+        }
+      }
+      if (vehicleRes.ok) {
+        const vd = await vehicleRes.json();
+        if (vd?.state) {
+          setVehicleState(vd.state);
+          if (vd.state.speechId > 0) {
+            seenVehicleSpeechIdsRef.current.add(vd.state.speechId);
           }
         }
       }
@@ -599,9 +770,121 @@ function CatDevConsoleInner() {
     }
   }, [initialSay, sendChatText]);
 
+  const sendVehicleCommand = useCallback(
+    async (
+      patch: RoadRageVehiclePatch,
+      options?: {
+        systemLabel?: string;
+        optimisticId?: string;
+        silentBusy?: boolean;
+      }
+    ) => {
+      if (!options?.silentBusy) setVehicleBusy(true);
+      try {
+        const res = await fetch('/api/road-rage-vehicle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          if (options?.optimisticId) {
+            setVehicleMessages((prev) =>
+              prev.map((m) => (m.id === options.optimisticId ? { ...m, status: 'error' } : m))
+            );
+          }
+          return false;
+        }
+        const savedState: RoadRageVehiclePuppetState = data.state;
+        if (savedState.speechId > 0) {
+          seenVehicleSpeechIdsRef.current.add(savedState.speechId);
+        }
+        setVehicleState(savedState);
+
+        syncRef.current?.broadcast(ROAD_RAGE_REALTIME_EVENT, {
+          state: savedState,
+          sentAt: Date.now(),
+        });
+
+        if (options?.optimisticId) {
+          const cachedAck = vehicleSpeechAckMapRef.current.get(savedState.speechId);
+          setVehicleMessages((prev) =>
+            prev.map((m) =>
+              m.id === options.optimisticId
+                ? {
+                    ...m,
+                    status: 'sent',
+                    speechId: savedState.speechId,
+                    expiresAtMs: savedState.speechExpiresAt,
+                    pinned: isRoadRageSpeechPinned(savedState),
+                    ...(cachedAck ? { ackStatus: cachedAck } : {}),
+                  }
+                : m
+            )
+          );
+        } else if (options?.systemLabel) {
+          appendVehicleSystemMessage(options.systemLabel);
+        }
+        return true;
+      } catch {
+        if (options?.optimisticId) {
+          setVehicleMessages((prev) =>
+            prev.map((m) => (m.id === options.optimisticId ? { ...m, status: 'error' } : m))
+          );
+        }
+        return false;
+      } finally {
+        if (!options?.silentBusy) setVehicleBusy(false);
+      }
+    },
+    [appendVehicleSystemMessage]
+  );
+
+  const sendVehicleChatText = useCallback(
+    async (rawText: string, ttsEnabled: boolean, preset: VehicleSpeechDurationPreset) => {
+      const text = rawText.trim().slice(0, 140);
+      if (!text) return false;
+      const now = Date.now();
+      const isPin = preset === 'pin';
+      const explicitSec = preset === '8' ? 8 : preset === '15' ? 15 : undefined;
+      const expectedMs = computeOptimisticVehicleSpeechDurationMs(text, preset);
+      const optimisticId = `veh-${now}-${Math.random().toString(36).slice(2, 6)}`;
+
+      setVehicleMessages((prev) => [
+        ...prev.slice(-79),
+        {
+          id: optimisticId,
+          sender: 'driver',
+          text,
+          at: formatTimeTh(now),
+          createdAtMs: now,
+          expiresAtMs: now + expectedMs,
+          pinned: isPin,
+          status: 'sending',
+          tts: ttsEnabled,
+        },
+      ]);
+
+      return sendVehicleCommand(
+        {
+          speechText: text,
+          speakAloud: ttsEnabled,
+          ...(isPin ? { pinSpeech: true } : explicitSec ? { durationSec: explicitSec } : {}),
+        },
+        { optimisticId, silentBusy: true }
+      );
+    },
+    [sendVehicleCommand]
+  );
+
   const isWindowLive = isPhatzeSpecialCatWindowActive(nowTick, {
     scheduleOverride: catState.scheduleOverride,
   });
+  const isVehicleLive = isRoadRageVehicleActive(vehicleState);
+  const activeVehicleMeta = useMemo(
+    () => getRoadRageVehicleMeta(vehicleState.vehicleModel),
+    [vehicleState.vehicleModel]
+  );
 
   const handleSpeakSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -672,6 +955,14 @@ function CatDevConsoleInner() {
     [resolvedOwner, onlinePeers, nowTick]
   );
 
+  const isResolvedVehicleTargetOnline = useMemo(
+    () =>
+      resolvedVehicleTarget
+        ? isOnlinePeerActive(onlinePeers[resolvedVehicleTarget.id], nowTick)
+        : false,
+    [resolvedVehicleTarget, onlinePeers, nowTick]
+  );
+
   // Track latest cat message id so only the current active bubble shows "กำลังโชว์"
   const latestCatMsgId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -689,14 +980,22 @@ function CatDevConsoleInner() {
   return (
     <main className="h-[100dvh] bg-slate-950 text-slate-100 flex flex-col">
       <div className="flex-1 flex flex-col w-full max-w-2xl mx-auto min-h-0 bg-slate-950 sm:border-x sm:border-slate-800/80">
-        {/* Top Header: Clean Mode Toggle (🐱 แชทแมว ↔ 🎛️ ควบคุมเกม) */}
+        {/* Top Header */}
         <header className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-800 bg-slate-900/95 backdrop-blur">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative w-10 h-10 rounded-full bg-gradient-to-br from-pink-500/30 to-amber-400/30 border border-pink-400/70 flex items-center justify-center text-xl shrink-0">
-              {viewMode === 'chat' ? '🐱' : '🎛️'}
+            <div
+              className={`relative w-10 h-10 rounded-full border flex items-center justify-center text-xl shrink-0 ${
+                viewMode === 'vehicle'
+                  ? 'bg-gradient-to-br from-orange-500/30 to-red-500/30 border-orange-400/70'
+                  : 'bg-gradient-to-br from-pink-500/30 to-amber-400/30 border-pink-400/70'
+              }`}
+            >
+              {viewMode === 'chat' ? '🐱' : viewMode === 'vehicle' ? activeVehicleMeta.emoji : '🎛️'}
               <span
                 className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-slate-900 ${
-                  isWindowLive ? 'bg-emerald-400' : 'bg-rose-500'
+                  (viewMode === 'vehicle' ? isVehicleLive : isWindowLive)
+                    ? 'bg-emerald-400'
+                    : 'bg-rose-500'
                 }`}
               />
             </div>
@@ -706,7 +1005,9 @@ function CatDevConsoleInner() {
                   ? resolvedOwner
                     ? `คุยกับ ${resolvedOwner.name}`
                     : 'แชทแทนแมวสามสี'
-                  : 'แผงควบคุมเกม (Dev Console)'}
+                  : viewMode === 'vehicle'
+                    ? `${vehicleState.driverName} (${activeVehicleMeta.shortLabel})`
+                    : 'แผงควบคุมเกม (Dev Console)'}
               </h1>
               <div className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
                 <span>{realtimeReady ? '⚡ เรียลไทม์' : '📡 ซิงก์ DB'}</span>
@@ -730,10 +1031,30 @@ function CatDevConsoleInner() {
                     </span>
                   </>
                 )}
+                {viewMode === 'vehicle' && (
+                  <>
+                    <span>·</span>
+                    <span
+                      className={
+                        vehicleState.targetMode === 'roam'
+                          ? 'text-orange-300 font-bold'
+                          : isResolvedVehicleTargetOnline
+                            ? 'text-emerald-300 font-bold'
+                            : 'text-slate-400'
+                      }
+                    >
+                      {vehicleState.targetMode === 'roam'
+                        ? 'วิ่งเดี่ยว'
+                        : resolvedVehicleTarget
+                          ? `รับ ${resolvedVehicleTarget.name}`
+                          : 'ไม่มีเป้าหมาย'}
+                    </span>
+                  </>
+                )}
                 {viewMode === 'control' && (
                   <>
                     <span>·</span>
-                    <span>{isWindowLive ? '🐱 แมวเปิดอยู่' : '⛔ พักแมว'}</span>
+                    <span>{isWindowLive ? '🐱' : '⛔'} / {isVehicleLive ? '🚗' : '⛔'}</span>
                   </>
                 )}
                 {nyControl.islandYoutubeId && (
@@ -747,55 +1068,119 @@ function CatDevConsoleInner() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={busyAction}
-              onClick={() =>
-                void sendCommand(
-                  { scheduleOverride: isWindowLive ? 'force_off' : 'force_on' },
-                  {
-                    systemLabel: isWindowLive
-                      ? '⛔ ปิดแมวสามสี (กลับไปเล่นปกติ)'
-                      : '🟢 เปิดแมวสามสีออกป่วนแล้ว!',
-                  }
-                )
-              }
-              title={isWindowLive ? 'กดเพื่อปิดแมวสามสีกลับไปเล่นปกติ' : 'กดเพื่อเปิดแมวสามสีอีกครั้ง'}
-              className={`rounded-full border px-2.5 py-1.5 text-[11px] font-black cursor-pointer transition-all active:scale-95 disabled:opacity-50 ${
-                isWindowLive
-                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-300'
-                  : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-300'
-              }`}
-            >
-              {isWindowLive ? '🟢 เปิดอยู่' : '⛔ ปิดแมว'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setPrankMenuOpen(false);
-                setViewMode((m) => (m === 'chat' ? 'control' : 'chat'));
-              }}
-              className={`rounded-full border px-3 py-1.5 text-xs font-black flex items-center gap-1 cursor-pointer transition-all active:scale-95 ${
-                viewMode === 'control'
-                  ? 'bg-pink-500/25 hover:bg-pink-500/35 border-pink-400 text-pink-200'
-                  : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/60 text-sky-200'
-              }`}
-            >
-              {viewMode === 'chat' ? (
-                <>
-                  <span>🎛️</span>
-                  <span>ควบคุมเกม</span>
-                </>
-              ) : (
-                <>
-                  <span>←</span>
-                  <span>แชทแมว</span>
-                </>
-              )}
-            </button>
+            {viewMode === 'vehicle' ? (
+              <button
+                type="button"
+                disabled={vehicleBusy}
+                onClick={() =>
+                  void sendVehicleCommand(
+                    { scheduleOverride: isVehicleLive ? 'force_off' : 'force_on' },
+                    {
+                      systemLabel: isVehicleLive
+                        ? '⛔ เก็บรถซิ่งหัวร้อนเข้าอู่แล้ว'
+                        : '🟢 ปล่อยรถซิ่งหัวร้อนออกป่วนเกาะแล้ว!',
+                    }
+                  )
+                }
+                title={isVehicleLive ? 'กดเพื่อปิดรถซิ่งหัวร้อน' : 'กดเพื่อเปิดรถซิ่งหัวร้อน'}
+                className={`rounded-full border px-2.5 py-1.5 text-[11px] font-black cursor-pointer transition-all active:scale-95 disabled:opacity-50 ${
+                  isVehicleLive
+                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-300'
+                    : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-300'
+                }`}
+              >
+                {isVehicleLive ? '🟢 รถเปิดอยู่' : '⛔ ปิดรถ'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() =>
+                  void sendCommand(
+                    { scheduleOverride: isWindowLive ? 'force_off' : 'force_on' },
+                    {
+                      systemLabel: isWindowLive
+                        ? '⛔ ปิดแมวสามสี (กลับไปเล่นปกติ)'
+                        : '🟢 เปิดแมวสามสีออกป่วนแล้ว!',
+                    }
+                  )
+                }
+                title={isWindowLive ? 'กดเพื่อปิดแมวสามสีกลับไปเล่นปกติ' : 'กดเพื่อเปิดแมวสามสีอีกครั้ง'}
+                className={`rounded-full border px-2.5 py-1.5 text-[11px] font-black cursor-pointer transition-all active:scale-95 disabled:opacity-50 ${
+                  isWindowLive
+                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-300'
+                    : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-300'
+                }`}
+              >
+                {isWindowLive ? '🟢 แมวเปิดอยู่' : '⛔ ปิดแมว'}
+              </button>
+            )}
           </div>
         </header>
+
+        {/* Primary 3-Tab Switcher: [🐱 แมวสามสี] | [🚗 รถหัวร้อน] | [🎛️ ควบคุมเกม] */}
+        <nav
+          aria-label="แท็บหลักคอนโซล"
+          className="shrink-0 grid grid-cols-3 gap-1.5 px-3 py-2 border-b border-slate-800 bg-slate-900/80"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setPrankMenuOpen(false);
+              setViewMode('chat');
+            }}
+            className={`rounded-xl border px-2 py-1.5 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === 'chat'
+                ? 'bg-gradient-to-r from-pink-500/30 to-amber-500/25 border-pink-400 text-pink-100 shadow-sm'
+                : 'bg-slate-950/80 hover:bg-slate-800 border-slate-800 text-slate-300'
+            }`}
+          >
+            <span>🐱</span>
+            <span className="truncate">แมวสามสี</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                isWindowLive ? 'bg-emerald-400' : 'bg-rose-500'
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPrankMenuOpen(false);
+              setViewMode('vehicle');
+            }}
+            className={`rounded-xl border px-2 py-1.5 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === 'vehicle'
+                ? 'bg-gradient-to-r from-orange-500/30 to-red-500/25 border-orange-400 text-orange-100 shadow-sm'
+                : 'bg-slate-950/80 hover:bg-slate-800 border-slate-800 text-slate-300'
+            }`}
+          >
+            <span>🚗</span>
+            <span className="truncate">รถหัวร้อน</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                isVehicleLive ? 'bg-emerald-400' : 'bg-rose-500'
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPrankMenuOpen(false);
+              setViewMode('control');
+            }}
+            className={`rounded-xl border px-2 py-1.5 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === 'control'
+                ? 'bg-sky-500/25 border-sky-400 text-sky-100 shadow-sm'
+                : 'bg-slate-950/80 hover:bg-slate-800 border-slate-800 text-slate-300'
+            }`}
+          >
+            <span>🎛️</span>
+            <span className="truncate">ควบคุมเกม</span>
+          </button>
+        </nav>
 
         {/* MODE 1: CAT CHAT CONSOLE (DEFAULT) */}
         {viewMode === 'chat' ? (
@@ -1170,8 +1555,23 @@ function CatDevConsoleInner() {
               </form>
             </div>
           </>
+        ) : viewMode === 'vehicle' ? (
+          /* MODE 2: ROAD-RAGE VEHICLE CONSOLE TAB */
+          <RoadRageVehicleConsole
+            vehicleState={vehicleState}
+            isVehicleLive={isVehicleLive}
+            busyAction={vehicleBusy}
+            resolvedTarget={resolvedVehicleTarget}
+            participants={participants}
+            onlinePeers={onlinePeers}
+            nowTick={nowTick}
+            messages={vehicleMessages}
+            passengerLiveText={vehiclePassengerLiveText}
+            onSendCommand={sendVehicleCommand}
+            onSendSpeechText={sendVehicleChatText}
+          />
         ) : (
-          /* MODE 2: MODULAR DEV GAME CONTROL PANEL */
+          /* MODE 3: MODULAR DEV GAME CONTROL PANEL */
           <div className="flex-1 flex flex-col min-h-0">
             {/* Console Mode Tabs: [🏝️ เกาะปกติ] + Auto-discovered Festival Tabs */}
             <nav
@@ -1235,9 +1635,18 @@ function CatDevConsoleInner() {
                   onUpdateCat={(patch, logLabel) => sendCommand(patch, { systemLabel: logLabel })}
                   participants={participants}
                   onlinePeers={onlinePeers}
+                  lastSeenHistory={lastSeenHistory}
                   nowTick={nowTick}
                   realtimeReady={realtimeReady}
                   onRefreshParticipants={handleRefreshParticipants}
+                  roadRageResolvedTarget={resolvedVehicleTarget}
+                  roadRageBusy={vehicleBusy}
+                  onLockRoadRageTarget={(uid, name) =>
+                    sendVehicleCommand(
+                      { targetMode: 'user', targetUserId: uid },
+                      { systemLabel: `🚗 ล็อกรถซิ่งไปรับ ${name}` }
+                    )
+                  }
                 />
               ) : activeFestivalTabEntry ? (
                 (() => {
